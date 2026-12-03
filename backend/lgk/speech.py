@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import db, jobs
+from . import components, db, jobs
 
 MODELS = {
     "large-v3-turbo": (
@@ -39,7 +39,7 @@ def installed(name):
 def available():
     return (
         platform.system() == "Darwin" and platform.machine() == "arm64"
-        and importlib.util.find_spec("mlx_whisper") is not None
+        and (components.ready("asr") if components.manifest else importlib.util.find_spec("mlx_whisper") is not None)
         and shutil.which("ffmpeg") is not None
     )
 
@@ -51,7 +51,8 @@ def verified_model():
 
 def status():
     options = []
-    for name, (_, _, weight, size, _) in MODELS.items():
+    for name in ("small", "large-v3-turbo"):
+        _, _, weight, size, _ = MODELS[name]
         folder = model_dir(name)
         downloaded = size if installed(name) else sum(
             path.stat().st_size
@@ -65,7 +66,7 @@ def status():
     return {
         "chip": platform.machine(), "free_bytes": shutil.disk_usage(db.DATA).free,
         "ffmpeg": shutil.which("ffmpeg") is not None,
-        "engine": importlib.util.find_spec("mlx_whisper") is not None,
+        "engine": (components.ready("asr") if components.manifest else importlib.util.find_spec("mlx_whisper") is not None),
         "ready": verified_model(),
         "models": options,
     }
@@ -103,6 +104,7 @@ def download(name):
 async def transcribe(source, name):
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "lgk.speech", str(source), str(model_dir(name)),
+        env={**os.environ, "PYTHONPATH": str(components.path("asr")) + os.pathsep + os.environ.get("PYTHONPATH", "")} if components.manifest else None,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
     )
     try:
@@ -122,6 +124,8 @@ async def transcribe(source, name):
 
 async def install(job_id, payload):
     name = payload["model"]
+    if components.manifest and not components.ready("asr"):
+        await components.install(job_id, {"group": "asr"})
     if not available():
         raise jobs.JobError("ASR_REQUIREMENTS", "本地转写需要 Apple 芯片、MLX 引擎和 FFmpeg。")
     jobs.progress(job_id, "下载与校验")
@@ -143,11 +147,23 @@ async def install(job_id, payload):
 
 
 async def local(job_id, payload):
+    from .platforms import read_vtt
+    import tempfile
+
+    source = db.DATA / "uploads" / payload["file"]
+    with tempfile.TemporaryDirectory() as tmp:
+        subtitle = Path(tmp) / "embedded.vtt"
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-map", "0:s:0",
+            "-c:s", "webvtt", str(subtitle), stderr=asyncio.subprocess.DEVNULL)
+        if await process.wait() == 0 and subtitle.exists():
+            segments = read_vtt(subtitle)
+            if segments:
+                return {"segments": segments}
     name = verified_model()
     if name is None:
         raise jobs.JobError("ASR_NOT_CONFIGURED", "请在设置中启用本地转写。", wait=True)
     jobs.progress(job_id, "本地转写")
-    source = db.DATA / "uploads" / payload["file"]
     segments = await transcribe(source, name)
     return {"model": name, "segments": segments}
 

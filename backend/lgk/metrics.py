@@ -327,6 +327,8 @@ async def refresh(job_id, payload):
         if snapshot["value"] is None or snapshot["posts"] is None:
             raise jobs.JobError("METRICS_UNAVAILABLE", "当前账号没有返回可核对的作品数和播放或曝光数据。")
     except jobs.JobError as exc:
+        if exc.wait:
+            raise
         platforms.record_account(platform, "owner", "attention", error=exc.message)
         raise
     platforms.record_account(platform, "owner", "ok", snapshot["identity"], snapshot["name"])

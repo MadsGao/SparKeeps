@@ -53,7 +53,7 @@ function accountCard(platform, yesterday) {
   const details = snapshot ? [snapshot.period_start && `${snapshot.period_start} 至 ${snapshot.period_end}`,
     snapshot.coverage, `作品 ${dataNumber(snapshot.posts)}`].filter(Boolean).join(" · ") : "";
   return `<div class="acct panel${snapshot ? "" : " off"}">
-    <div class="acct-top">${pfIcon(name)}${account ? `<button title="更新 ${name} 创作数据" aria-label="更新 ${name} 创作数据" onclick="refreshMetrics('${platform}')">${name}</button>` : `<span>${name}</span>`}<small title="${esc(account?.name)}">${esc(account?.name)}</small></div>
+    <div class="acct-top">${pfIcon(name)}${account ? `<button title="更新 ${name} 创作数据" aria-label="更新 ${name} 创作数据" onclick="refreshMetrics('${platform}')">${name} · 立即刷新</button>` : `<span>${name}</span>`}<small title="${esc(account?.name)}">${esc(account?.name)}</small></div>
     <b class="serif"${Number.isFinite(fans) ? ` data-count="${fans >= 10000 ? Math.round(fans / 100) / 100 : fans}" data-unit="${fans >= 10000 ? "万" : ""}"` : ""}>${dataNumber(fans)}</b>
     <span class="m-sub">${gain == null ? "粉丝" : `<span class="${gain > 0 ? "up" : gain < 0 ? "down" : ""}">${dataNumber(gain)}</span> 昨日净增粉丝`}</span>
     <span class="acct-foot" title="${esc(details)}">近 ${dcRange} 天${label} <b>${dataNumber(snapshot?.value)}</b>${snapshot ? `<br>作品 <b>${dataNumber(snapshot.posts)}</b>` : ""}</span>

@@ -31,7 +31,7 @@ item = ET.SubElement(channel, "item")
 ET.SubElement(item, "title").text = args.version
 ET.SubElement(item, f"{{{SPARKLE}}}version").text = str(args.build)
 ET.SubElement(item, f"{{{SPARKLE}}}shortVersionString").text = args.version
-ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = "13.0"
+ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = "13.5"
 ET.SubElement(item, "enclosure", {
     "url": args.url, "length": str(args.archive.stat().st_size),
     "type": "application/octet-stream", f"{{{SPARKLE}}}edSignature": signature,

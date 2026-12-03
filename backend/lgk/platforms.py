@@ -14,7 +14,7 @@ import httpx
 import keyring
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeout, async_playwright
 
-from . import db, jobs
+from . import components, db, jobs
 
 NAMES = {"bilibili": "B 站", "douyin": "抖音", "xhs": "小红书", "x": "X", "youtube": "YouTube"}
 DOMAINS = {
@@ -224,7 +224,20 @@ async def visit(page, url):
         raise jobs.JobError("LOGIN_REQUIRED", "当前平台页面需要登录。")
 
 
+def require_browser(platform, role, *, login=False):
+    if not components.manifest:
+        return
+    chrome = platform == "x" and (login or (profile_dir(platform, role).with_name(role + "-chrome") / ".lgk-connected").exists())
+    if chrome:
+        x_chrome_path()
+    components.require("driver" if chrome else "capture")
+    import os
+    os.environ["LGK_DRIVER_PATH"] = str(components.path("driver") / "driver")
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(components.path("browser"))
+
+
 async def on_page(platform, role, url, read):
+    require_browser(platform, role)
     if (platform, role) in LoginWindows:
         raise jobs.JobError("LOGIN_IN_PROGRESS", "账号正在登录，请完成登录后重试。", retry=True)
     async with BrowserLock, async_playwright() as playwright:
@@ -298,6 +311,7 @@ async def login_x_in_chrome(job_id, role):
 
 async def login(job_id, payload):
     platform, role = payload["platform"], payload["role"]
+    require_browser(platform, role, login=True)
     key = platform, role
     jobs.progress(job_id, "等待在浏览器完成登录")
     LoginWindows.add(key)

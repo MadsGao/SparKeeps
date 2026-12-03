@@ -14,7 +14,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, Response, Up
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, metrics, obsidian, platforms, reading, speech, work_ai
+from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, metrics, obsidian, platforms, reading, speech, work_ai
 
 router = APIRouter(prefix="/api/v1")
 SESSION = "lgk_session"
@@ -584,6 +584,16 @@ def job_retry(job_id: str):
             connection.execute("UPDATE jobs SET state='queued',due=? WHERE id=? AND state='waiting'", (time.time(), job_id))
         return {"job_id": job_id}
     return {"job_id": jobs.submit(row["kind"], json.loads(row["payload"]), row["dedupe"])}
+
+
+@router.get("/components")
+def component_status():
+    return components.status()
+
+
+@router.post("/components/{group}/install", status_code=202)
+def install_component(group: Literal["asr", "driver", "capture"]):
+    return {"job_id": jobs.submit("component", {"group": group}, "component:" + group)}
 
 
 @router.get("/settings/asr")

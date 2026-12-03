@@ -277,6 +277,8 @@ async def monitor(job_id, payload):
     try:
         name, posts, bio, profile_avatar = await platforms.creator_posts(platform, creator["external_id"], creator["url"])
     except jobs.JobError as exc:
+        if exc.wait:
+            raise
         with db.connect(write=True) as connection:
             if not connection.execute("SELECT 1 FROM creators WHERE id=?", (identity,)).fetchone():
                 return

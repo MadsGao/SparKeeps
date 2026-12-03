@@ -52,3 +52,8 @@
 .up::before { content: "▲ "; font-size: .72em; } .down::before { content: "▼ "; font-size: .72em; }
 .toast { position: fixed; left: 50%; bottom: 30px; z-index: 90; transform: translate(-50%, 16px); padding: 11px 18px; border-radius: 999px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+.component-prompt { width:min(360px,90vw); padding:24px; border:1px solid var(--line); border-radius:16px; color:var(--text); background:var(--panel, Canvas); }
+.component-prompt::backdrop { background:rgba(0,0,0,.35); }
+.component-prompt p { margin:12px 0; }
+.component-prompt button + button { margin-left:8px; }

@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import article_video, agents, api, covers, db, image_text, jobs, library, metrics, obsidian, platforms, releases, speech, work_ai
+from . import components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, obsidian, platforms, releases, speech, work_ai
 
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines"))
 os.environ.setdefault("HF_HOME", str(db.DATA / "hf"))
@@ -52,7 +52,7 @@ async def lifespan(app):
                 asyncio.create_task(jobs.work({
                     "login": browser_login, "youtube_login": metrics.youtube_login,
                 })),
-                asyncio.create_task(jobs.work({"install": speech.install})),
+                asyncio.create_task(jobs.work({"install": speech.install, "component": components.install})),
             ]
             try:
                 yield

@@ -91,8 +91,8 @@ function pageSettings() {
           onclick="saveMonitorTranscription(this)"><i></i></button>`)}
       ${row(asr.ready ? "这台 Mac 可以转写" : "启用本地转写", `芯片 ${asr.chip} · FFmpeg ${asr.ffmpeg ? "可用" : "待安装"} · MLX ${asr.engine ? "可用" : "待安装"}`,
         `<select class="btn" id="asr-model" aria-label="本地模型">${asr.models.map((model) => `<option value="${model.name}" ${asr.ready === model.name ? "selected" : ""}>Whisper ${model.name} · ${model.installed ? "已下载" : (model.bytes / 1e9).toFixed(2) + " GB"}</option>`).join("")}</select>
-        <button class="btn primary" onclick="installAsr()" ${asr.engine && asr.ffmpeg ? "" : "disabled"}>${asr.ready ? "验证转写能力" : "启用本地转写"}</button>`)}
-      ${asr.ready ? row("转写本地音视频", "选择本机文件", '<input aria-label="转写本地音视频" type="file" accept="audio/*,video/*" onchange="transcribeFile(this)">') : ""}
+        <button class="btn primary" onclick="installAsr()" ${asr.ffmpeg ? "" : "disabled"}>${asr.ready ? "验证转写能力" : "启用本地转写"}</button>`)}
+      ${row("转写本地音视频", "选择本机文件", '<input aria-label="转写本地音视频" type="file" accept="audio/*,video/*" onchange="transcribeFile(this)">')}
       <div id="asr-progress"></div>
     </section>
 
@@ -157,6 +157,7 @@ async function saveMonitorTranscription(button) {
 function installAsr() {
   run(async () => {
     const model = $("#asr-model").value;
+    if (!await chooseComponent("asr", model)) return;
     const result = await request("/settings/asr/install", "POST", { model });
     showAsrJob(result.job_id, model);
   });

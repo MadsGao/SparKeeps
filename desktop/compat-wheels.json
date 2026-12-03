@@ -1,0 +1,17 @@
+[
+  {
+    "filename": "mlx-0.29.3-cp312-cp312-macosx_13_0_arm64.whl",
+    "url": "https://files.pythonhosted.org/packages/07/f5/14e12e219a2715296150d35f930dc3a6ff319cd60126408e563f03100113/mlx-0.29.3-cp312-cp312-macosx_13_0_arm64.whl",
+    "sha256": "86c62791ce930028d75c41b88b4e3ceb58f5f2e263ff9bfacda998b0c03d9544"
+  },
+  {
+    "filename": "mlx_metal-0.29.3-py3-none-macosx_13_0_arm64.whl",
+    "url": "https://files.pythonhosted.org/packages/41/95/a00054a006df82bb1b5b8f666ae44a676b259146fadbff90fe654309fefc/mlx_metal-0.29.3-py3-none-macosx_13_0_arm64.whl",
+    "sha256": "27b5a4d905202a71e84d9fd559ea0236813f6f960ef494e5cafe9c45df4c9d7c"
+  },
+  {
+    "filename": "numpy-1.26.4-cp312-cp312-macosx_11_0_arm64.whl",
+    "url": "https://files.pythonhosted.org/packages/75/5b/ca6c8bd14007e5ca171c7c03102d17b4f4e0ceb53957e8c44343a9546dcc/numpy-1.26.4-cp312-cp312-macosx_11_0_arm64.whl",
+    "sha256": "03a8c78d01d9781b28a6989f6fa1bb2c4f2d51201cf99d3dd875df6fbd96b23b"
+  }
+]

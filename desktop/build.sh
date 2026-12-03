@@ -36,35 +36,35 @@ ditto "$sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
 cp "$sparkle/LICENSE" "$resources/Sparkle-LICENSE.txt"
 cp desktop/*.service.plist "$contents/Library/LaunchAgents/"
 install -m 755 desktop/service.sh "$resources/service.sh"
-swiftc -parse-as-library -module-cache-path "$cache" -target arm64-apple-macosx13.0 -O -F "$sparkle" -framework Sparkle \
+swiftc -parse-as-library -module-cache-path "$cache" -target arm64-apple-macosx13.5 -O -F "$sparkle" -framework Sparkle \
     -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
     desktop/Lingganku.swift desktop/DesktopUpdates.swift -o "$contents/MacOS/Lingganku"
 swift -module-cache-path "$cache" desktop/Icon.swift desktop/assets/lingganku-logo.png "$resources/Lingganku.icns"
 
 rsync -a --exclude __pycache__ backend/lgk "$resources/project/backend/"
 rsync -a prototype "$resources/project/"
-rsync -a --exclude __pycache__ "$runtime/bin" "$runtime/lib" "$resources/python/"
-rsync -a --exclude __pycache__ "$packages/" "$resources/python/lib/$version/site-packages/"
-for browser in data/browser-engines/chromium-* data/browser-engines/ffmpeg-*; do
-    case "$browser" in
-        */ffmpeg-*) [ "${SPARKEEPS_PUBLIC_BUILD:-0}" != 1 ] || continue ;;
-    esac
-    [ -d "$browser" ]
-    rsync -a "$browser" "$resources/browser-engines/"
-done
+rsync -a --exclude site-packages --exclude __pycache__ "$runtime/bin" "$runtime/lib" "$resources/python/"
+if [ "${SPARKEEPS_PUBLIC_BUILD:-0}" = 1 ]; then
+    "$python" desktop/build_components.py "$resources"
+else
+    rsync -a --exclude __pycache__ "$packages/" "$resources/python/lib/$version/site-packages/"
+    for browser in data/browser-engines/chromium-* data/browser-engines/ffmpeg-*; do
+        rsync -a "$browser" "$resources/browser-engines/"
+    done
+fi
 if [ "${SPARKEEPS_PUBLIC_BUILD:-0}" = 1 ]; then
     ffmpeg="$PWD/dist/ffmpeg-source/runtime"
     [ -x "$ffmpeg/ffmpeg" ] || sh desktop/build_release_ffmpeg.sh
     ditto "$ffmpeg" "$resources/media-tools"
     cp release-page/LICENSE.txt "$resources/SparKeeps-LICENSE.txt"
     cp release-page/THIRD-PARTY.md "$resources/THIRD-PARTY.md"
-    "$python" desktop/collect_notices.py "$resources"
+    "$resources/python/bin/python3" -sB desktop/collect_notices.py "$resources"
 else
     "$python" desktop/build_media_tools.py "$resources/media-tools"
 fi
 "$resources/media-tools/ffmpeg" -version >/dev/null
 "$resources/media-tools/ffprobe" -version >/dev/null
-"$resources/python/bin/python3" -B -c 'import importlib.util; import fastapi, playwright; assert importlib.util.find_spec("mlx_whisper")'
+"$resources/python/bin/python3" -B -c 'import importlib.util; import fastapi, playwright'
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 printf '\n%s\n' "$app"

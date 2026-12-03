@@ -202,7 +202,7 @@ async function refreshPage(force = true) {
   restoreWorkPosition();
 }
 async function retryJob(id) {
-  await run(async () => { await request("/jobs/" + id + "/retry", "POST"); await refreshPage(); toast("已排队"); });
+  await run(async () => { const result = await request("/jobs/" + id + "/retry", "POST"); followJob(result.job_id, refreshPage); await refreshPage(); toast("已排队"); });
 }
 const loadingResearchVideos = new Set();
 
@@ -259,10 +259,79 @@ function followJob(id, finish, update) {
     let job;
     for (;;) {
       job = await request("/jobs/" + id);
+      if (job.state === "waiting" && (job.error_code?.startsWith("COMPONENT_") || job.error_code === "ASR_NOT_CONFIGURED")) {
+        if (await resumeComponentJob(job, update)) continue;
+      }
       if (!["queued", "running"].includes(job.state)) break;
       await update?.(job);
       await sleep(1500);
     }
     await finish?.(job);
   });
+}
+
+async function chooseComponent(group, preferred) {
+  const parts = await request("/components");
+  const names = group === "capture" ? ["driver", "browser"] : [group];
+  const remaining = names.reduce((sum, key) => sum + (parts[key] && !parts[key].installed ?
+    Math.max(0, parts[key].bytes - parts[key].downloaded) : 0), 0);
+  const models = group === "asr" ? (await request("/settings/asr")).models : [];
+  const dialog = document.createElement("dialog");
+  dialog.className = "component-prompt";
+  dialog.innerHTML = `<form method="dialog"><h3>${models.length ? "启用本地转写" : "下载采集组件"}</h3>
+    <p>${models.length ? "模型保存在这台 Mac，下载后可离线转写。" : "所有平台共用一次下载，各自保留登录状态。"}</p>
+    ${models.length ? '<label>转写模型 <select></select></label>' : ""}
+    <p class="muted" role="status"></p><button class="btn" value="later">暂不</button>
+    <button class="btn primary" value="install">下载并继续</button></form>`;
+  const select = dialog.querySelector("select");
+  for (const model of models) select.add(new Option(model.name, model.name));
+  if (select) select.value = preferred || "small";
+  if (preferred && select) select.disabled = true;
+  function size() {
+    const model = models.find(item => item.name === select?.value);
+    const bytes = remaining + (model && !model.installed ? model.bytes - model.downloaded : 0);
+    dialog.querySelector("[role=status]").textContent = "此次需下载 " + (bytes / 1048576).toFixed(1) + " MiB";
+  }
+  size();
+  if (select) select.onchange = size;
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise(resolve => dialog.addEventListener("close", () => {
+    const choice = dialog.returnValue === "install" && (select?.value || true);
+    dialog.remove();
+    resolve(choice);
+  }, {once:true}));
+}
+
+async function resumeComponentJob(job, update) {
+  const needsModel = job.error_code === "ASR_NOT_CONFIGURED";
+  const group = needsModel ? "asr" : job.error_code.slice(10).toLowerCase();
+  const choice = job.kind === "install" && group === "asr" ? true : await chooseComponent(group);
+  if (!choice) return false;
+  const parts = await request("/components");
+  if (!needsModel && Object.keys(parts).length) {
+    const download = await request("/components/" + group + "/install", "POST");
+    for (;;) {
+      const task = await request("/jobs/" + download.job_id);
+      if (task.state === "done") break;
+      if (task.state === "failed") { toast(task.error); return false; }
+      if (update) await update(task);
+      await sleep(700);
+    }
+  }
+  if (needsModel) {
+    const model = await request("/settings/asr/install", "POST", {model:choice});
+    for (;;) {
+      const task = await request("/jobs/" + model.job_id);
+      if (task.state === "done") break;
+      if (task.state === "failed") { toast(task.error); return false; }
+      await update?.(task);
+      await sleep(1000);
+    }
+  }
+  const original = await request("/jobs/" + job.id);
+  if (original.state === "waiting" && original.error_code === job.error_code) {
+    await request("/jobs/" + job.id + "/retry", "POST");
+  }
+  return true;
 }
