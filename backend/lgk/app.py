@@ -1,0 +1,142 @@
+import asyncio
+import fcntl
+import os
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import article_video, agents, api, covers, db, image_text, jobs, library, metrics, obsidian, platforms, releases, speech, work_ai
+
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines"))
+os.environ.setdefault("HF_HOME", str(db.DATA / "hf"))
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
+ASSETS = db.ROOT / "prototype"
+
+
+async def browser_login(job_id, payload):
+    result = await platforms.login(job_id, payload)
+    platform, role = payload["platform"], payload["role"]
+    if role == "owner":
+        for days in (7, 30):
+            jobs.submit("metrics", {"platform": platform, "days": days}, f"metrics:{platform}:{days}")
+    return result
+
+
+def schedule():
+    library.schedule()
+    metrics.schedule()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    db.DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (db.DATA / "service.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        db.initialize()
+        jobs.reset_interrupted()
+        async with agents.server.session_manager.run():
+            tasks = [
+                asyncio.create_task(jobs.work({
+                    "submit": library.resolve_job, "monitor": library.monitor, "monitor_detail": library.monitor_detail, "brief": library.brief,
+                    "process": library.process, "cover": covers.fetch, "gallery": covers.gallery, "analyze": library.analyze,
+                    "selection": library.selected_analysis, "sync": obsidian.run_sync, "metrics": metrics.refresh, "local": speech.local,
+                }, schedule)),
+                asyncio.create_task(jobs.work({"video": library.video})),
+                asyncio.create_task(jobs.work({"image_text": image_text.recognize, "article_video": article_video.transcribe})),
+                *(asyncio.create_task(jobs.work({"work_document": work_ai.generate})) for _ in range(3)),
+                asyncio.create_task(jobs.work({"work_chat": work_ai.answer})),
+                asyncio.create_task(jobs.work({
+                    "login": browser_login, "youtube_login": metrics.youtube_login,
+                })),
+                asyncio.create_task(jobs.work({"install": speech.install})),
+            ]
+            try:
+                yield
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(api.router)
+mcp_app = agents.server.streamable_http_app()
+
+
+@app.middleware("http")
+async def local_access(request: Request, call_next):
+    host = request.headers.get("host", "")
+    if host.rsplit(":", 1)[0] not in {"localhost", "127.0.0.1", "testserver"}:
+        return JSONResponse({"detail": "灵感库仅接受本机访问。"}, 403)
+    origin = request.headers.get("origin")
+    if origin and origin != f"http://{host}":
+        return JSONResponse({"detail": "禁止跨站访问。"}, 403)
+    path = request.url.path
+    if path.startswith("/api/v1/") and path != "/api/v1/session" and not api.session_ok(request):
+        return JSONResponse({"detail": "请先打开灵感库面板并登录。"}, 401)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(request, exc):
+    return JSONResponse({"detail": "请检查所填写的内容。"}, 422)
+
+
+@app.exception_handler(jobs.JobError)
+def job_error(request, exc):
+    return JSONResponse({"detail": exc.message, "code": exc.code}, 404 if exc.code == "NOT_FOUND" else 422)
+
+
+@app.get("/healthz")
+def health():
+    return {"service": "lingganku", "ok": True, "build": os.environ.get("LGK_DESKTOP_BUILD")}
+
+
+app.add_api_route("/release-notes", releases.release_notes, methods=["GET"])
+
+
+@app.get("/agent/setup.md", response_class=PlainTextResponse)
+def agent_setup():
+    return """# 灵感库 MCP
+在同一台 Mac 连接 http://127.0.0.1:8765/mcp，使用 Streamable HTTP。
+请求头 Authorization 设为 Bearer 加上用户交付的专属令牌。
+先调用 lgk_ping。用户私信分享作品时，提取作品链接调用 submit_content。
+可以使用 get_job_status 查询解析、转写与分析是否完成。
+只投递用户指定会话中的分享链接，备注可选。
+"""
+
+
+@app.get("/")
+def index():
+    path = ASSETS / "index.html"
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+
+for directory in ("assets", "css", "js"):
+    app.mount("/" + directory, StaticFiles(directory=ASSETS / directory), name=directory)
+
+
+class Application:
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"] == "/mcp":
+            headers = dict(scope["headers"])
+            token = headers.get(b"authorization", b"").decode("latin1")
+            bearer = token.removeprefix("Bearer ")
+            if bearer == token or not agents.find(bearer):
+                response = JSONResponse({"error": "Agent 令牌无效或已吊销。"}, 401,
+                                        headers={"WWW-Authenticate": "Bearer"})
+                await response(scope, receive, send)
+                return
+            await mcp_app(scope, receive, send)
+            return
+        await app(scope, receive, send)
+
+
+application = Application()

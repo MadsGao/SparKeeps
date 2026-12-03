@@ -1,0 +1,373 @@
+import AppKit
+import ServiceManagement
+import WebKit
+
+@MainActor
+final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+    private let testBuild = Bundle.main.object(forInfoDictionaryKey: "SparKeepsUpdateTest") as? Bool == true
+    private var panelURL: URL { URL(string: testBuild ? "http://127.0.0.1:18765/" : "http://127.0.0.1:8765/")! }
+    private let label = "com.madsgao.lingganku.service"
+    private var service: SMAppService { .agent(plistName: "\(label).plist") }
+    private var serviceTarget: String { "gui/\(getuid())/\(label)" }
+    private let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        backing: .buffered, defer: false)
+    private let status = NSTextField(labelWithString: "正在打开灵感库…")
+    private let web = WKWebView()
+    private let loginMenu = NSMenuItem(title: "登录 Mac 后在后台运行", action: #selector(toggleLogin), keyEquivalent: "")
+    private var foregroundService: Process?
+    private let updates = DesktopUpdates()
+    private var loading = false
+    private var loaded = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let menu = NSMenu()
+        let application = NSMenuItem()
+        application.submenu = NSMenu(title: "灵感库")
+        application.submenu?.addItem(loginMenu)
+        application.submenu?.addItem(withTitle: "检查更新…", action: #selector(checkUpdates), keyEquivalent: "")
+        application.submenu?.addItem(withTitle: "源码与许可证", action: #selector(openSource), keyEquivalent: "")
+        application.submenu?.addItem(withTitle: "重新加载面板", action: #selector(reload), keyEquivalent: "r")
+        application.submenu?.addItem(withTitle: "停止后台服务并退出", action: #selector(stopAndQuit), keyEquivalent: "")
+        application.submenu?.addItem(.separator())
+        application.submenu?.addItem(withTitle: "退出灵感库", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(application)
+
+        let edit = NSMenuItem()
+        edit.submenu = NSMenu(title: "编辑")
+        edit.submenu?.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.submenu?.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.submenu?.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.submenu?.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.submenu?.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        menu.addItem(edit)
+
+        let windows = NSMenuItem()
+        windows.submenu = NSMenu(title: "窗口")
+        windows.submenu?.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windows.submenu?.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        menu.addItem(windows)
+        NSApp.windowsMenu = windows.submenu
+        NSApp.mainMenu = menu
+
+        window.title = "灵感库"
+        window.minSize = NSSize(width: 720, height: 520)
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.setFrameAutosaveName("Lingganku")
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.configuration.userContentController.add(self, name: "desktopUpdates")
+        updates.publish = { [weak self] state in
+            guard let self, let data = try? JSONSerialization.data(withJSONObject: state) else { return }
+            let json = String(decoding: data, as: UTF8.self)
+            self.web.evaluateJavaScript("window.renderDesktopUpdate?.(" + json + ")")
+        }
+        updates.prepareToInstall = { [weak self] in
+            guard let self else { return "请重新打开灵感库后重试。" }
+            return await self.prepareToInstall()
+        }
+        showStatus("正在打开灵感库…")
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        if !testBuild && !UserDefaults.standard.bool(forKey: "configuredBackgroundService") {
+            UserDefaults.standard.set(true, forKey: "configuredBackgroundService")
+            if service.status != .enabled && service.status != .requiresApproval {
+                do { try service.register() }
+                catch { NSLog("无法注册灵感库后台服务 %@", error as NSError) }
+            }
+        }
+        loginMenu.isHidden = testBuild
+        updateMenu()
+        startPanel()
+        updates.start()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) { updateMenu() }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        window.makeKeyAndOrderFront(nil)
+        if !loaded { startPanel() }
+        return true
+    }
+
+    @objc private func openSource() {
+        NSWorkspace.shared.open(URL(string: "https://github.com/MadsGao/SparKeeps")!)
+    }
+
+    @objc private func checkUpdates() {
+        window.makeKeyAndOrderFront(nil)
+        web.evaluateJavaScript("if (!document.querySelector('#early-support')?.open) window.openSupportDialog?.()")
+        updates.command("check")
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, isPanel(url),
+              let action = message.body as? String else { return }
+        updates.command(action)
+    }
+
+    private func prepareToInstall() async -> String? {
+        do {
+            let result = try await web.callAsyncJavaScript(
+                "return await window.prepareDesktopUpdate()", arguments: [:], in: nil, contentWorld: .page
+            )
+            if let reason = result as? String { return reason }
+        } catch {
+            return "请打开已登录的灵感库窗口后重试。"
+        }
+
+        if !testBuild {
+            if service.status == .enabled { _ = launchctl(["kill", "SIGTERM", serviceTarget]) }
+            _ = launchctl(["kill", "SIGTERM", "gui/\(getuid())/com.madsgao.framewise.desktop"])
+        }
+        if let process = foregroundService, process.isRunning { process.terminate() }
+        for _ in 0..<30 {
+            if (try? await isReady()) != true { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return "后台服务仍在运行，请稍后重试。"
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        updates.cancelPendingInstallation()
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let process = foregroundService, process.isRunning { process.terminate() }
+    }
+
+    private func updateMenu() {
+        loginMenu.state = service.status == .enabled ? .on : .off
+        loginMenu.title = service.status == .requiresApproval
+            ? "在系统设置中允许后台运行…" : "登录 Mac 后在后台运行"
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            switch service.status {
+            case .enabled:
+                try service.unregister()
+                reload()
+            case .requiresApproval:
+                SMAppService.openSystemSettingsLoginItems()
+            default:
+                if let process = foregroundService, process.isRunning { process.terminate() }
+                try service.register()
+                if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                reload()
+            }
+            updateMenu()
+        } catch {
+            present("无法更改后台运行设置", error.localizedDescription)
+        }
+    }
+
+    @objc private func reload() {
+        loaded = false
+        startPanel()
+    }
+
+    @objc private func stopAndQuit() {
+        let alert = NSAlert()
+        alert.messageText = "停止灵感库后台服务？"
+        alert.informativeText = "正在执行的任务会中断，Agent 将暂时无法投递。重新打开灵感库即可恢复。"
+        alert.addButton(withTitle: "停止并退出")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if service.status == .enabled && !launchctl(["kill", "SIGTERM", serviceTarget]) && foregroundService == nil {
+            present("无法停止后台服务", "请在系统设置的「登录项与扩展」中检查灵感库。")
+            return
+        }
+        NSApp.terminate(nil)
+    }
+
+    private func present(_ title: String, _ detail: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.runModal()
+    }
+
+    private func showStatus(_ message: String) {
+        let content = NSView()
+        status.removeFromSuperview()
+        status.stringValue = message
+        status.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(status)
+        NSLayoutConstraint.activate([
+            status.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            status.centerYAnchor.constraint(equalTo: content.centerYAnchor)
+        ])
+        window.contentView = content
+    }
+
+    private func launchctl(_ arguments: [String]) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    private func startForegroundService() throws {
+        if foregroundService?.isRunning == true { return }
+        let process = Process()
+        process.executableURL = Bundle.main.resourceURL?.appendingPathComponent("service.sh")
+        if testBuild {
+            let support = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/SparKeeps Update Test").path
+            process.environment = ["LGK_DESKTOP_SUPPORT": support, "LGK_DESKTOP_PORT": "18765",
+                                   "HOME": FileManager.default.homeDirectoryForCurrentUser.path]
+        }
+        try process.run()
+        foregroundService = process
+    }
+
+    private func startPanel() {
+        guard !loading else { return }
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                if !testBuild, try await isReady(), try await !hasCurrentServiceBuild() {
+                    let legacy = "gui/\(getuid())/com.madsgao.framewise.desktop"
+                    if launchctl(["kickstart", "-k", legacy]) == false && service.status == .enabled {
+                        _ = launchctl(["kickstart", "-k", serviceTarget])
+                    }
+                }
+                if try await !hasCurrentServiceBuild() {
+                    showStatus("正在启动灵感库…")
+                    if !testBuild && service.status == .enabled {
+                        _ = launchctl(["kickstart", serviceTarget])
+                    } else {
+                        try startForegroundService()
+                    }
+                    var ready = false
+                    for _ in 0..<40 {
+                        try await Task.sleep(for: .milliseconds(300))
+                        if try await isReady(), try await hasCurrentServiceBuild() {
+                            ready = true
+                            break
+                        }
+                    }
+                    if !ready && !testBuild && service.status == .enabled {
+                        try startForegroundService()
+                        for _ in 0..<15 {
+                            try await Task.sleep(for: .milliseconds(300))
+                            if try await isReady(), try await hasCurrentServiceBuild() {
+                                ready = true
+                                break
+                            }
+                        }
+                    }
+                    if !ready {
+                        showStatus("灵感库服务没有启动。按 ⌘R 重试，或检查「登录项与扩展」。需要恢复时，请从 SparKeeps 发布页下载已验证的旧版。")
+                        return
+                    }
+                }
+                if window.contentView !== web { window.contentView = web }
+                web.load(URLRequest(url: web.url ?? panelURL, cachePolicy: .reloadIgnoringLocalCacheData))
+                loaded = true
+            } catch StartupError.occupied {
+                showStatus("端口 8765 正被其他服务占用。释放端口后按 ⌘R 重试。")
+            } catch {
+                showStatus("无法启动灵感库。按 ⌘R 重试。")
+            }
+        }
+    }
+
+    private enum StartupError: Error { case occupied }
+
+    private func isReady() async throws -> Bool {
+        let url = panelURL.appendingPathComponent("healthz")
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
+        let response = try? await URLSession.shared.data(for: request)
+        guard let (data, _) = response else { return false }
+        guard let health = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              health["service"] as? String == "lingganku", health["ok"] as? Bool == true else {
+            throw StartupError.occupied
+        }
+        return true
+    }
+
+    private func hasCurrentServiceBuild() async throws -> Bool {
+        let url = panelURL.appendingPathComponent("healthz")
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let health = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return false }
+        return health["build"] as? String == build
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        if navigationAction.shouldPerformDownload && (isPanel(url) || url.scheme == "blob") {
+            decisionHandler(.download)
+        } else if isPanel(url) || url.scheme == "about" {
+            decisionHandler(.allow)
+        } else {
+            if ["https", "http"].contains(url.scheme ?? ""), navigationAction.targetFrame?.isMainFrame != false {
+                NSWorkspace.shared.open(url)
+            }
+            decisionHandler(.cancel)
+        }
+    }
+
+    private func isPanel(_ url: URL) -> Bool {
+        url.host == panelURL.host && url.port == panelURL.port && url.scheme == panelURL.scheme
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url, isPanel(url) { webView.load(navigationAction.request) }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping (URL?) -> Void) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggestedFilename
+        panel.beginSheetModal(for: window) { result in
+            completionHandler(result == .OK ? panel.url : nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        loaded = false
+        showStatus("无法打开灵感库面板。按 ⌘R 重试。")
+    }
+}
+
+@main
+struct Main {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = Lingganku()
+        app.setActivationPolicy(.regular)
+        app.delegate = delegate
+        app.run()
+    }
+}

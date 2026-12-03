@@ -1,0 +1,268 @@
+// 原型页面共用的数据接口与视图状态。
+const D = { feed: [], history: [], pendingSearch: null, recent: [], readingCounts: { collected: 0, pending: 0, monitor: 0, shared: 0 },
+  contents: [], favoriteWorks: [], ideas: [], creators: [], authors: {}, details: {},
+  shared: {}, agents: [], approvals: [], runs: [], accounts: {}, overviewAccounts: {}, settings: {} };
+const PLATFORM = { bilibili: "B站", douyin: "抖音", xhs: "小红书", x: "X", youtube: "YouTube" };
+const cr = (id) => D.authors[id] || { pf: "", name: "", hue: 200 };
+const item = (id) => D.details[id] || [...D.feed, ...D.history, ...(D.pendingSearch?.rows || []), ...D.contents, ...D.favoriteWorks, ...subscriptionState(subscriptionFilter).rows].find((entry) => entry.id === id);
+const ideasOf = (fid) => D.ideas.filter((entry) => entry.from === fid);
+const dateText = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString("zh-CN") : "";
+function feedTime(seconds) {
+  if (!seconds) return "";
+  const date = new Date(seconds * 1000);
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+    : date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+async function loadFavoriteWorks() {
+  const works = [];
+  for (;;) {
+    const rows = await request(`/contents?view=assets&offset=${works.length}`);
+    works.push(...rows);
+    if (rows.length < 100) return works;
+  }
+}
+const jobState = { queued: "排队中", running: "处理中", waiting: "等待配置", failed: "失败", done: "已完成" };
+const jobTitle = { submit: "投递链接", process: "转写文案", monitor: "检查博主", install: "启用本地转写",
+  login: "账号登录", youtube_login: "YouTube 授权", sync: "同步 Obsidian", analyze: "AI 整理与分析", cover: "获取视频封面", gallery: "缓存小红书图集", image_text: "识别图中文字",
+  local: "转写本地文件", brief: "生成简介", monitor_detail: "读取订阅作品", metrics: "更新创作数据", video: "加载视频", selection: "分析选中文字",
+  work_document: "生成作品摘要或文稿", work_chat: "回答作品问题" };
+
+async function request(path, method = "GET", body, options = {}) {
+  const json = body !== undefined && !(body instanceof FormData);
+  const response = await fetch("/api/v1" + path, {
+    method, headers: json ? { "Content-Type": "application/json" } : undefined,
+    body: json ? JSON.stringify(body) : body, ...options,
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "请检查输入内容。");
+  return result;
+}
+async function run(action) {
+  try { return await action(); }
+  catch (error) { toast(error.message); }
+}
+function noteCaption(value) {
+  const topics = new Set();
+  const text = (value || "").replace(/[#＃]([^#＃\n]+?)\[话题\][#＃]/g, (_, topic) => {
+    topics.add(topic.trim());
+    return "";
+  }).trim();
+  return { text, topics: [...topics] };
+}
+function normalize(entry) {
+  D.authors[entry.id] = { pf: PLATFORM[entry.platform], name: entry.author, hue: 210, avatar: entry.author_avatar };
+  const analysis = entry.analyses?.find((row) => row.kind === "full");
+  const ai = analysis ? JSON.parse(analysis.body) : {};
+  if (entry.shared || entry.sources?.some((source) => source.kind === "share")) {
+    D.shared[entry.id] = entry.sources?.some((source) => source.agent_id) ? "由外部 Agent 投递" : "主动分享";
+  }
+  const originalBrief = (entry.is_article && entry.description) || entry.brief?.body || entry.description || entry.summary || entry.body || "";
+  const note = entry.platform === "xhs" && entry.kind === "image";
+  const brief = note ? noteCaption(originalBrief).text : originalBrief;
+  const noteTopics = note ? noteCaption(entry.body || entry.summary || originalBrief).topics : [];
+  return { ...entry, kind: entry.is_article ? "article" : entry.platform === "x" && ["text", "image"].includes(entry.kind) ? "xpost" : entry.kind, c: entry.id, ago: feedTime(entry.discovered), tags: [], noteTopics, brief,
+    summary: typeof ai.summary === "string" ? ai.summary : brief, points: ai.points || [], topics: ai.topics || [],
+    briefModel: entry.brief?.model || null, briefLevel: entry.brief?.level || entry.level || null,
+    images: entry.images || [], imageCount: entry.image_count ?? entry.images?.length ?? 0, state: entry.jobs?.some((job) => job.state === "failed") ? "fail" : "",
+    analysis, duration: entry.transcript?.segments?.at(-1)?.end || 0 };
+}
+async function loadDetail(id) {
+  if (!id) return;
+  const detail = normalize(await request("/contents/" + id));
+  const previous = D.details[id]?.reading;
+  if (previous?.version > detail.reading.version) detail.reading = previous;
+  else if (previous?.version === detail.reading.version) {
+    detail.reading.read_at ||= previous.read_at;
+    detail.reading.percent = Math.max(detail.reading.percent, previous.percent);
+  }
+  D.details[id] = detail;
+  return detail;
+}
+function feedRequestPath(view, query) {
+  return "/contents?" + new URLSearchParams({
+    view, q: query, offset: feedState.offset,
+    source: "manual",
+  });
+}
+function pendingSearchPath() {
+  return feedState.pendingQuery || feedState.offset ? feedRequestPath("today", feedState.pendingQuery) : "";
+}
+function filteredFeedPath() {
+  if (route.name === "today" && feedState.history) return feedRequestPath(feedState.historyView, feedState.query);
+  return route.name === "today" || (route.name === "research" && researchFrom() === "today") ? pendingSearchPath() : "";
+}
+async function loadFilteredFeed() {
+  const path = filteredFeedPath();
+  if (!path) return;
+  const entries = await request(path);
+  if (path !== filteredFeedPath()) return;
+  const rows = entries.map(normalize);
+  if (route.name === "today" && feedState.history) D.history = rows;
+  else D.pendingSearch = { path, rows };
+}
+async function loadLibrary() {
+  const selection = route.name === "today" && !feedState.history ? feedList()[feedState.idx]?.id : null;
+  const [feed, contents, ideas, creators, counts, recent, favoriteWorks] = await Promise.all([
+    request("/contents?view=today&source=manual"), request("/contents"), request("/ideas"), request("/creators"),
+    request("/reading/counts"), route.name === "overview" ? request("/contents?view=collected") : null,
+    route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadFavoriteWorks() : null,
+    loadFilteredFeed(),
+  ]);
+  D.readingCounts = counts;
+  if (recent) D.recent = recent.map(normalize);
+  D.feed = feed.map(normalize);
+  if (selection) {
+    const index = feedList().findIndex((entry) => entry.id === selection);
+    if (index >= 0) feedState.idx = index;
+  }
+  D.contents = contents.map(normalize);
+  if (favoriteWorks) D.favoriteWorks = favoriteWorks.map(normalize);
+  D.creators = creators;
+  D.ideas = ideas.map(normalizeIdea);
+}
+function normalizeIdea(entry) {
+  const date = new Date(entry.created * 1000);
+  return { ...entry, from: entry.content_id, t: entry.anchor?.start, star: entry.starred, adopted: !!(entry.analysis_id || entry.work_turn_id),
+    tags: entry.tags || [], day: date.toLocaleDateString("zh-CN"), time: date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) };
+}
+async function loadAgent() {
+  const [state, jobs] = await Promise.all([request("/agents"), request("/jobs")]);
+  setConnectedAgents(state);
+  D.calls = state.calls;
+  D.approvals = state.approvals.filter((approval) => approval.state === "pending");
+  D.runs = jobs;
+}
+function setConnectedAgents(state) {
+  D.agents = state.agents.filter((agent) => !agent.revoked);
+}
+async function loadSettings() {
+  const [accounts, asr, llm, vault, cache, agents, reading, xApi] = await Promise.all([
+    request("/accounts"), request("/settings/asr"), request("/settings/llm"), request("/settings/obsidian"), request("/settings/cache"),
+    request("/agents"), request("/settings/reading"), request("/settings/x-api"),
+  ]);
+  setConnectedAgents(agents);
+  D.settings = { accounts, asr, llm, vault, cache, reading, xApi };
+}
+async function changeRouteData() {
+  if (route.name === "research") {
+    await Promise.all([loadDetail(route.arg), loadLibrary()]);
+    return;
+  }
+  if (route.name === "creators") {
+    const key = route.arg || "";
+    const [creators] = await Promise.all([request("/creators"), loadSubscriptionPage(key)]);
+    D.creators = creators;
+    await Promise.all(subscriptionState(key).rows.filter(row => openPostNotes.has(row.id)).map(row => loadPostNotes(row.id)));
+  }
+  if (["overview", "today", "ideas", "favorites"].includes(route.name)) await loadLibrary();
+  if (["overview", "agent"].includes(route.name)) await loadAgent();
+  if (route.name === "settings") await loadSettings();
+  if (["overview", "data"].includes(route.name)) {
+    const page = route.name;
+    const range = page === "data" ? dcRange : "7";
+    const accounts = await request("/own/overview?days=" + range);
+    if (route.name === page && page === "overview") D.overviewAccounts = accounts;
+    if (route.name === page && page === "data" && dcRange === range) D.accounts = accounts;
+  }
+}
+function liveView() {
+  if (route.name === "overview") return JSON.stringify([D.recent, D.readingCounts, D.overviewAccounts, D.approvals, D.runs.slice(0, 3)]);
+  if (route.name === "agent") return JSON.stringify([D.agents, D.approvals, D.runs]);
+  if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators]);
+  return "";
+}
+async function refreshPage(force = true) {
+  const previous = route.name + route.arg;
+  const before = force ? "" : liveView();
+  await changeRouteData();
+  if (previous !== route.name + route.arg || (!force && before === liveView())) return;
+  const focused = document.activeElement;
+  if (route.name === "research" && researchDetailId === route.arg) {
+    updateResearchView(item(route.arg));
+    if (researchFrom() === "favorites") updateResearchQueue();
+    if (!focused.isConnected && document.activeElement === document.body) focusControl(focused);
+    return;
+  }
+  const search = $(".browse-search");
+  const focusedSearchControl = search?.contains(document.activeElement) ? document.activeElement : null;
+  render(false);
+  if (route.name === "research") {
+    const anchor = workAnchor($("#reader"), item(route.arg)?.kind, true, workFlight?.isText);
+    landWork(anchor);
+    if (anchor instanceof HTMLImageElement && !anchor.complete && workFlight) {
+      const flight = workFlight;
+      anchor.addEventListener("load", () => { if (workFlight === flight) landWork(anchor); }, { once: true });
+    }
+    fadeInPage();
+  }
+  if (search) $(".browse-search")?.replaceWith(search);
+  focusedSearchControl?.focus({ preventScroll: true });
+  if (!focused.isConnected && document.activeElement === document.body) focusControl(focused);
+  restoreWorkPosition();
+}
+async function retryJob(id) {
+  await run(async () => { await request("/jobs/" + id + "/retry", "POST"); await refreshPage(); toast("已排队"); });
+}
+const loadingResearchVideos = new Set();
+
+async function loadResearchVideo(id) {
+  if (loadingResearchVideos.has(id)) return;
+  loadingResearchVideos.add(id);
+  R.floatDismissed = false;
+  await run(async () => {
+    const { job_id } = await request("/contents/" + id + "/video", "POST");
+    toast("正在获取视频");
+    await refreshPage();
+    await followJob(job_id, async (job) => {
+      if (route.name !== "research" || route.arg !== id) return;
+      await refreshPage();
+      if (route.name !== "research" || route.arg !== id) return;
+      if (job.error) {
+        R.seek = null;
+        toast(job.error);
+      } else if (!R.floatDismissed) resumeResearchVideo();
+    });
+  });
+  loadingResearchVideos.delete(id);
+}
+
+async function contentAction(id, action, button) {
+  if (action === "video") return loadResearchVideo(id);
+  await run(async () => {
+    const f = item(id);
+    if (action === "favorite") {
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      try {
+        const result = await request("/contents/" + id, "PATCH", { favorite: !f.favorite });
+        f.favorite = result.favorite;
+        for (const state of subscriptions.values()) {
+          const cached = state.rows.find(row => row.id === id);
+          if (cached) cached.favorite = result.favorite;
+        }
+        await refreshPage();
+        toast(result.favorite ? "已收藏作品" : "已取消收藏作品");
+      } finally { if (button) button.disabled = false; }
+      return;
+    } else {
+      const result = await request("/contents/" + id + "/" + action, "POST", action === "draft" ? { excerpt: pending.quote || ideasOf(id).find((idea) => idea.quote)?.quote } : undefined);
+      if (result.job_id) followJob(result.job_id, () => refreshPage());
+      toast(({ draft: "已创建草稿", transcribe: "转写已排队" })[action]);
+    }
+    await refreshPage();
+  });
+}
+
+function followJob(id, finish, update) {
+  return run(async () => {
+    let job;
+    for (;;) {
+      job = await request("/jobs/" + id);
+      if (!["queued", "running"].includes(job.state)) break;
+      await update?.(job);
+      await sleep(1500);
+    }
+    await finish?.(job);
+  });
+}

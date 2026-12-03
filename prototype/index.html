@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>灵感库</title>
+  <link rel="icon" type="image/png" sizes="96x96" href="assets/lingganku-logo.png">
+  <script>
+    (function () {
+      var t = localStorage.getItem("lgk3-theme");
+      document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    })();
+  </script>
+  <link rel="stylesheet" href="css/tokens.css?v=ef89d628f9">
+  <link rel="stylesheet" href="css/base.css?v=support-motion">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/overview.css">
+  <link rel="stylesheet" href="css/feed.css">
+  <link rel="stylesheet" href="css/posts.css?v=dismiss-error-021">
+  <link rel="stylesheet" href="css/research.css?v=iris-bubbles-023">
+  <link rel="stylesheet" href="css/library.css">
+  <link rel="stylesheet" href="css/opinions.css">
+  <link rel="stylesheet" href="css/ideas.css">
+  <link rel="stylesheet" href="css/data.css">
+  <link rel="stylesheet" href="css/agent.css?v=settings-model-routes">
+  <link rel="stylesheet" href="css/overlays.css">
+  <link rel="stylesheet" href="css/iris.css?v=ac6cca96b2">
+</head>
+<body>
+  <div class="ambient" id="ambient" hidden><div></div><div></div></div>
+  <div class="shell" id="shell">
+    <aside class="rail glass" id="rail"></aside>
+    <div class="main">
+      <header class="topbar glass" id="topbar"></header>
+      <main id="view"></main>
+    </div>
+  </div>
+  <dialog class="support-card" id="early-support" aria-label="支持与更新" onkeydown="event.stopPropagation()" onpaste="event.stopPropagation()">
+    <header class="support-bar">
+      <div class="support-tabs" role="tablist" aria-label="支持与更新" onkeydown="supportTabKey(event)">
+        <button role="tab" id="log-tab" aria-selected="true" aria-controls="log-panel" onclick="selectSupportTab(this)" autofocus>更新日志</button>
+        <button role="tab" id="offer-tab" aria-selected="false" aria-controls="offer-panel" tabindex="-1" onclick="selectSupportTab(this)">早期支持</button>
+      </div>
+      <a href="https://madsgogo.com" target="_blank" rel="noopener noreferrer" class="support-author" aria-label="打开烧麦的作者主页"><img src="assets/shaomai.webp" alt="">作者 <span aria-hidden="true">↗</span></a>
+      <form method="dialog"><button aria-label="关闭弹窗">×</button></form>
+    </header>
+    <div class="desktop-update" id="desktop-update" hidden>
+      <span id="update-version"></span>
+      <button type="button" class="btn" id="update-check">检查更新</button>
+      <label><input type="checkbox" id="update-auto"> 自动下载更新</label>
+      <span role="status" id="update-status"></span>
+      <button type="button" class="btn" id="update-action" hidden></button>
+    </div>
+    <section id="log-panel" class="support-updates" role="tabpanel" aria-labelledby="log-tab" tabindex="0">
+      <nav class="log-dates" aria-label="更新日期"></nav>
+      <select class="log-picker" aria-label="更新日期" onchange="showLogDate(this.value)"></select>
+      <div class="log-reader" tabindex="0" aria-label="更新正文" role="region">
+      <article data-update="2026-12-02-support-tabs">
+        <time datetime="2026-12-02">2026.12.02</time>
+        <div><h3>支持与更新，有了固定入口</h3>
+          <p>从侧栏打开「支持与更新」，就能读到最近的变化。新日志会在入口显示小圆点，读过后自动消失。</p>
+          <p>「早期支持」里可以查看桌面版买断授权的权益。内测期间仍然免费，素材数量不限。</p>
+        </div>
+      </article>
+      <article data-update="2026-11-25-iris" hidden>
+        <time datetime="2026-11-25">2026.11.25</time>
+        <div><h3>阅读时和 Iris 聊两句</h3><p>选中一段文字就能问 Iris。切换素材后，仍可以接着之前的对话聊。</p></div>
+      </article>
+      </div>
+    </section>
+    <section id="offer-panel" class="support-offer" role="tabpanel" aria-labelledby="offer-tab" tabindex="0" inert>
+      <div class="support-pass" onpointermove="lightSupportPass(event)" onpointerleave="this.removeAttribute('style')">
+        <div class="pass-copy">
+          <div class="pass-brand"><img src="assets/lingganku-logo.png" alt="">灵感库</div>
+          <h3>灵感库桌面版 <small>一次买断</small></h3>
+          <div class="pass-price"><span>早期支持价</span><strong>¥29</strong></div>
+          <p>正式上线后恢复正价</p>
+        </div>
+        <figure class="support-payment">
+          <img src="assets/early-support.jpg" width="161" height="163" alt="早期支持付款二维码">
+          <figcaption>扫码付款时，请备注<strong>授权邮箱</strong></figcaption>
+        </figure>
+      </div>
+      <div class="pass-benefits">
+        <h4>正式上线后，你将获得</h4>
+        <ul><li>本地素材不限量保存</li><li>桌面版后续更新</li></ul>
+        <p>云同步计划开源。上线后，你可以自行部署，也可以按年选购官方托管服务，在其他设备上查阅文稿、图片和观点卡片。</p>
+      </div>
+      <div class="support-rules"><p><strong>内测期间免费，素材不限量。</strong><br>正式上线后，免费版满 30 条仅限制新增，已有素材仍可查看和编辑。</p></div>
+    </section>
+  </dialog>
+  <div class="sel-bar glass" id="selBar" role="group" aria-label="选中文字" hidden>
+    <button class="mine" onclick="selAction('hl')">高亮</button><button onclick="selAction('note')">记一笔</button><button class="ai" onclick="selAction('ai')">问 Iris</button>
+  </div>
+  <div class="sel-bar glass" id="markBar" role="group" aria-label="高亮操作" hidden>
+    <button onclick="editIdea(activeMarkId)">编辑灵感</button><button class="mark-delete" onclick="deleteIdea(activeMarkId)">删除</button>
+  </div>
+  <button id="iris-launch" onclick="showIris()" hidden></button>
+  <aside id="iris-global" class="drawer glass" aria-label="助理对话" hidden></aside>
+  <div id="overlay"></div>
+  <div class="toast glass" id="toast" role="status"></div>
+
+  <script src="js/icons.js?v=official-marks"></script>
+  <script src="js/data.js?v=x-api-022"></script>
+  <script src="js/ui.js?v=5686315d6a"></script>
+  <script src="js/shell.js?v=support-motion"></script>
+  <script src="js/overview.js?v=9514451ff1"></script>
+  <script src="js/feed.js?v=4590b83d2b"></script>
+  <script src="js/research.js?v=964c4f5e92"></script>
+  <script type="module" src="js/iris-appearance.js?v=feab3d99a0"></script>
+  <script src="js/iris-profile.js?v=e4ad1363f9"></script>
+  <script src="js/iris-chat.js?v=settings-model-routes"></script>
+  <script src="js/iris.js?v=settings-model-routes"></script>
+  <script src="js/work-ai.js?v=settings-model-routes"></script>
+  <script src="js/reading.js?v=170cca455c"></script>
+  <script src="js/posts.js?v=dismiss-error-021"></script>
+  <script src="js/library.js?v=7ebc531fd2"></script>
+  <script src="js/releases.js?v=1"></script>
+  <script src="js/notes.js?v=composer-enter"></script>
+  <script src="js/ideas.js?v=ac17873eca"></script>
+  <script src="js/data-center.js"></script>
+  <script src="js/agent.js?v=2dc3f854f4"></script>
+  <script src="js/settings.js?v=settings-model-routes"></script>
+  <script src="js/overlays.js?v=d80abe3e50"></script>
+  <script src="js/app.js?v=settings-model-routes"></script>
+</body>
+</html>

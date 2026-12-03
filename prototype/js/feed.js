@@ -1,0 +1,206 @@
+// 内容库的浏览队列与历史共用作品详情页。
+let feedState = { mode: ["masonry", "posts"].includes(S.get("mode")) ? S.get("mode") : "list", idx: 0,
+  history: false, historyView: "read", query: "", pendingQuery: "", offset: 0 };
+let researchQueue = [];
+const feedList = () => feedState.pendingQuery || feedState.offset
+  ? (D.pendingSearch?.path === pendingSearchPath() ? D.pendingSearch.rows : [])
+  : D.feed;
+const sharedNote = (f) => D.shared[f.id] ? `<span class="shared-tag" title="${esc(D.shared[f.id])}">${ic("link")}我分享的</span>` : "";
+const researchHref = (id, from) => `#/research/${id}${from ? "?from=" + from : ""}`;
+
+const FEED_LAYOUTS = [["immersive", "沉浸", "monitor"], ["list", "列表", "list"], ["masonry", "瀑布流", "grid"], ["posts", "帖子", "layers"]];
+const todayFeed = () => feedState.history ? D.history : feedList();
+const activeFeedQuery = () => feedState.history ? feedState.query : feedState.pendingQuery;
+
+function layoutSummary(mode) {
+  const [, label, icon] = FEED_LAYOUTS.find(([key]) => key === mode);
+  return `<summary class="btn sm" aria-label="切换布局，当前${label}">${ic(icon)}<span>${label}</span>${ic("chevron")}</summary>`;
+}
+function layoutOptions(choose, posts = true) {
+  return `<div class="feed-layout-options panel" role="group" aria-label="浏览布局">
+    ${FEED_LAYOUTS.filter(([key]) => posts || key !== "posts").map(([mode, label, icon]) => `<button data-layout="${mode}" onclick="${choose}('${mode}')">${ic(icon)}<span>${label}</span>${ic("check")}</button>`).join("")}
+  </div>`;
+}
+
+function feedControls() {
+  const reading = `<div class="top-mid"><div class="seg glass">
+        <button data-feed-view="pending" onclick="setFeed({history:false,idx:0,offset:0})">待阅</button>
+        <button data-feed-view="history" onclick="setFeed({history:true,idx:0,offset:0})">历史</button>
+      </div></div>`;
+  const filters = `<div class="feed-filters">
+      <div class="seg glass feed-history-status" role="group" aria-label="历史状态" hidden>
+        <button data-history-view="read" onclick="setFeed({historyView:'read',offset:0,idx:0})">已读</button>
+        <button data-history-view="ignored" onclick="setFeed({historyView:'ignored',offset:0,idx:0})">已忽略</button>
+      </div>
+      <form class="feed-search" role="search" onsubmit="event.preventDefault(); searchFeed(this.elements.query.value)">
+        <button type="submit" title="搜索" aria-label="提交搜索">${ic("search")}</button>
+        <input type="search" name="query" placeholder="搜索标题或作者" maxlength="120" autocomplete="off">
+        <button type="button" class="feed-search-clear" title="清除搜索" aria-label="清除搜索" onclick="searchFeed(''); this.form.elements.query.focus()">${ic("x")}</button>
+      </form></div>`;
+  const layout = `<details id="feed-layout" class="feed-layout">
+          ${layoutSummary(feedState.mode)}${layoutOptions("chooseFeedLayout")}
+        </details>`;
+  return {reading, filters, layout};
+}
+
+function renderTodayBar() {
+  const panel = $(".library-controls");
+  const host = panel || $("#topbar");
+  if (!host.querySelector("#feed-layout")) {
+    const {reading, filters, layout} = feedControls();
+    if (panel) {
+      panel.innerHTML = reading + filters + `<div class="library-actions">${layout}${topRight()}</div>`;
+    } else {
+      renderTop(`<div class="crumb"><b>内容库</b></div>${reading}${filters}`);
+      $("#topbar .top-right").insertAdjacentHTML("afterbegin", `<div class="feed-actions">${layout}
+        <div class="feed-creators"><button class="btn sm" onclick="openCreators()">${ic("users")}博主 <span class="muted"></span></button></div></div>`);
+    }
+  }
+  for (const button of $$("[data-feed-view]")) {
+    const active = (button.dataset.feedView === "history") === feedState.history;
+    button.classList.toggle("on", active);
+    button.setAttribute("aria-pressed", active);
+  }
+  $(".feed-history-status").hidden = !feedState.history;
+  for (const button of $$("[data-history-view]")) {
+    const active = button.dataset.historyView === feedState.historyView;
+    button.classList.toggle("on", active);
+    button.setAttribute("aria-pressed", active);
+  }
+  const search = $(".feed-search input");
+  const searchLabel = feedState.history ? "搜索历史" : "搜索待阅";
+  const query = activeFeedQuery();
+  if (search.getAttribute("aria-label") !== searchLabel || search.dataset.query !== query) {
+    search.value = query;
+    search.dataset.query = query;
+    search.setAttribute("aria-label", searchLabel);
+  }
+  const summary = $("#feed-layout summary");
+  const [, label] = FEED_LAYOUTS.find(([mode]) => mode === feedState.mode);
+  if (summary.getAttribute("aria-label") !== "切换布局，当前" + label) summary.outerHTML = layoutSummary(feedState.mode);
+  for (const button of $$("[data-layout]")) {
+    const active = button.dataset.layout === feedState.mode;
+    button.classList.toggle("on", active);
+    if (button.dataset.layout !== "immersive") button.setAttribute("aria-pressed", active);
+    else button.disabled = !todayFeed().length;
+  }
+  const creators = $(".feed-creators");
+  if (creators) {
+    $("span", creators).textContent = D.creators.length;
+    creators.style.setProperty("--creators-width", $("button", creators).offsetWidth + 8 + "px");
+    creators.classList.toggle("collapsed", feedState.history);
+    creators.inert = feedState.history;
+  }
+  const themeButton = $("#topbar .top-right > .ibtn");
+  if (themeButton) themeButton.innerHTML = ic(theme() === "dark" ? "sun" : "moon");
+}
+
+function pageToday() {
+  const history = feedState.history;
+  const list = todayFeed();
+  if (feedState.idx >= list.length) feedState.idx = 0;
+  const posts = feedState.mode === "posts";
+  if (posts) $("#topbar").replaceChildren();
+  const query = activeFeedQuery();
+  const contents = `
+    ${list.length ? (feedState.mode === "posts" ? postStream(list, history ? "history" : "today") : feedState.mode === "list" ? listMode(list) : masonry(list)) : `
+      <section class="brief"><h1 class="serif">${query ? "没有找到匹配的内容。" : history ? "没有符合条件的历史内容。" : "这里还没有待阅内容。"}</h1>
+        ${history || query ? "" : `<p>${posts ? "" : '<button class="btn" onclick="openCreators()">添加博主</button>'} <button class="btn primary" onclick="openIntake()">投递链接</button></p>`}</section>`}
+    ${(feedState.offset || list.length === 100) ? `<div class="feed-pagination">
+      <button class="btn sm" ${feedState.offset ? "" : "disabled"} onclick="setFeed({offset:feedState.offset-100,idx:0})">上一页</button>
+      <button class="btn sm" ${list.length === 100 ? "" : "disabled"} onclick="setFeed({offset:feedState.offset+100,idx:0})">下一页</button></div>` : ""}
+  `;
+  if (!posts) return `<div class="page">${contents}</div>`;
+  return `<div class="subscriptions creator-feed library-posts"><section class="subscription-timeline" aria-label="内容库">
+    <div class="subscription-edge" aria-hidden="true"></div>${contents}</section>
+    <aside class="subscription-panel" aria-label="内容库筛选">
+      <button class="subscription-trigger btn sm" aria-controls="library-controls" aria-expanded="false"
+        onclick="this.setAttribute('aria-expanded',this.getAttribute('aria-expanded')!=='true')">${ic("search")}筛选</button>
+      <div class="library-controls" id="library-controls"></div>
+    </aside></div>`;
+}
+function searchFeed(value) {
+  const query = value.trim();
+  $(".feed-search input").value = query;
+  setFeed({ [feedState.history ? "query" : "pendingQuery"]: query, idx: 0, offset: 0 });
+}
+function setFeed(changes) {
+  Object.assign(feedState, changes);
+  closeFeedLayout();
+  renderTodayBar();
+  run(async () => {
+    await refreshPage();
+    if (route.name === "today") scrollTo(0, 0);
+  });
+}
+function closeFeedLayout(focus = false) {
+  const layout = $(".feed-layout[open]");
+  if (!layout) return;
+  layout.open = false;
+  if (focus) $("summary", layout).focus({ preventScroll: true });
+}
+function chooseFeedLayout(mode) {
+  closeFeedLayout(mode !== "immersive");
+  if (mode === "immersive") return openTodayDetail(feedState.idx);
+  feedState.mode = mode;
+  S.set("mode", mode);
+  render(false);
+}
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest(".feed-layout")) closeFeedLayout();
+});
+
+function openTodayDetail(i) {
+  const list = todayFeed();
+  if (!list[i]) return;
+  feedState.idx = i;
+  researchQueue = list.map((entry) => entry.id);
+  location.hash = researchHref(list[i].id, feedState.history ? "history" : "today");
+}
+
+function listMode(list, from = feedState.history ? "history" : "today", selected = feedState.idx) {
+  return `<div class="list">${list.map((f, i) => { const c = cr(f.c), n = ideasOf(f.id).length; return `
+    <article class="lrow${f.kind === "xpost" && !f.cover ? " post-no-cover" : ""}${i === selected ? " sel" : ""}" data-feed-id="${f.id}">
+      <a class="lmedia" href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')" aria-label="${esc(workTitle(f.title))}">
+        ${f.kind === "text" ? `<div class="ltext serif">${esc(previewText(f.summary || f.title, 90))}</div>` : media(f)}</a>
+      <div class="lbody"><span class="lkind"><span class="kind">${KIND[f.kind]}</span>${["today","history"].includes(from) ? "" : sharedNote(f)}</span>
+        <h3 class="serif"><a href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')">${esc(workTitle(f.title))}</a></h3>
+        ${f.brief && f.kind !== "xpost" ? `<p>${esc(previewText(f.brief, 110))}</p>` : f.noteTopics?.length ? `<p>${tagList(f.noteTopics.slice(0, 2))}</p>` : ""}
+        <div class="lfoot">${avatar(c)}${src(c, f.ago)}${n ? `<span class="mine-count">${ic("pen")}${n} 条灵感</span>` : ""}</div></div>
+      <div class="lacts">${feedItemActions(f, from)}</div>
+    </article>`; }).join("")}</div>`;
+}
+function feedItemActions(f, from) {
+  const label = f.favorite ? "取消收藏作品" : "收藏作品";
+  return `${from === "history" ? `<button class="btn sm" onclick="changeDisposition('${f.id}','restore')">恢复待阅</button>` : ""}
+        <button class="ibtn${from === "favorites" ? " on" : ""}" onclick="contentAction('${f.id}','favorite',this)" aria-pressed="${Boolean(f.favorite)}" title="${label}" aria-label="${label}">${ic(f.favorite ? "bookmarkOn" : "bookmark")}</button>`;
+}
+function openFeedLink(event, index, from) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return true;
+  if (from === "creators") {
+    postQueue(from);
+    location.hash = researchHref(researchQueue[index],from);
+  } else if (from === "favorites") openFavoriteWork(index);
+  else openTodayDetail(index);
+  return false;
+}
+function masonry(list, from = feedState.history ? "history" : "today") {
+  return `<div class="mas">${list.map((f, i) => { const c = cr(f.c); return `
+    <article class="mcard m-${f.kind}" data-feed-id="${f.id}">
+      <a class="mcard-link" href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')">
+      ${f.kind === "text" ? `<p class="m-quote serif">${esc(previewText(f.summary || f.title, 120))}</p>` : f.kind === "xpost" && !f.cover ? "" : media(f)}
+      <div class="m-body"><h3 class="serif">${esc(workTitle(f.title))}</h3><div class="lfoot">${avatar(c)}${src(c, f.ago)}${["today","history"].includes(from) ? "" : sharedNote(f)}</div></div>
+      </a>
+      ${from !== "today" ? `<div class="mcard-actions">${feedItemActions(f, from)}</div>` : ""}
+    </article>`; }).join("")}</div>`;
+}
+function feedKeys(e) {
+  const list = todayFeed();
+  const move = e.key.toLowerCase() === "j" ? 1 : e.key.toLowerCase() === "k" ? -1 : 0;
+  if (move && list.length) {
+    feedState.idx = Math.max(0, Math.min(list.length - 1, feedState.idx + move));
+    $$(".lrow").forEach((row, index) => row.classList.toggle("sel", index === feedState.idx));
+    $("[data-feed-id='" + list[feedState.idx].id + "']")?.scrollIntoView({block:"nearest"});
+  }
+  if (e.key === "Enter" && !e.target.closest("a, button, video") && feedState.mode !== "posts") openTodayDetail(feedState.idx);
+}

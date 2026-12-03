@@ -1,0 +1,295 @@
+// Progress belongs to the work, regardless of where its detail page was opened.
+const READING_SCALE = 10000;
+let readingTracker = null;
+
+function startReading(work) {
+  if (readingTracker?.id === work.id && readingTracker.version === work.reading.version) return;
+  stopReading();
+  readingTracker = {
+    id: work.id, version: work.reading.version, session: crypto.randomUUID(),
+    elapsed: 0, sentElapsed: 0, last: performance.now(), video: null,
+    visibleSince: new Map(), visited: new Set(), pending: new Map(), sending: new Set(),
+  };
+}
+
+function stopReading() {
+  if (!readingTracker) return;
+  queueReadingTime(readingTracker);
+  flushReading(readingTracker);
+  readingTracker = null;
+}
+
+function recordCoverage(tracker, track, from, to) {
+  if (from >= to) return;
+  const ranges = tracker.pending.get(track) || [];
+  const last = ranges.at(-1);
+  if (last && last[0] <= from && last[1] >= from) last[1] = Math.max(last[1], to);
+  else ranges.push([from, to]);
+  tracker.pending.set(track, ranges);
+}
+
+async function flushReading(tracker) {
+  for (const [track, ranges] of [...tracker.pending]) {
+    if (tracker.sending.has(track)) continue;
+    if (!ranges.length && tracker.sentElapsed >= tracker.elapsed) continue;
+    tracker.pending.delete(track);
+    tracker.sending.add(track);
+    const elapsed = Math.floor(tracker.elapsed);
+    let sent = false;
+    try {
+      const status = await request("/contents/" + tracker.id + "/reading", "POST", {
+        version: tracker.version, session: tracker.session, elapsed, track, ranges,
+      }, { keepalive: true });
+      tracker.sentElapsed = Math.max(tracker.sentElapsed, elapsed);
+      sent = true;
+      if (status.version === tracker.version) applyReadingCheckpoint(tracker.id, status);
+    } catch {
+      tracker.pending.set(track, ranges.concat(tracker.pending.get(track) || []));
+    } finally {
+      tracker.sending.delete(track);
+      if (sent && tracker !== readingTracker && tracker.pending.size) flushReading(tracker);
+    }
+  }
+}
+
+function applyReadingCheckpoint(id, status) {
+  const f = D.details[id];
+  if (!f || f.reading.version !== status.version) return;
+  const completed = !f.reading.read_at && !f.reading.ignored && status.read_at;
+  f.reading = { ...f.reading, read_at: status.read_at || f.reading.read_at, percent: Math.max(f.reading.percent, status.percent) };
+  if (route.name === "research" && route.arg === id) updateReadStatus(f);
+  if (completed) run(refreshReadingQueue);
+}
+
+function collectVideo(tracker, now, active, closing = false) {
+  const video = $("#actualVideo");
+  if (!active || !video || (video.paused && !closing) || video.seeking || !Number.isFinite(video.duration) || video.duration <= 0) {
+    tracker.video = null;
+    return;
+  }
+  const previous = tracker.video;
+  const position = video.currentTime;
+  tracker.video = { element: video, position, now };
+  if (!previous || previous.element !== video) return;
+  const wall = (now - previous.now) / 1000;
+  const delta = position - previous.position;
+  if (wall > .7 || delta <= 0 || delta > wall * video.playbackRate + .1) return;
+  const scaled = (seconds) => Math.max(0, Math.min(READING_SCALE, Math.floor(seconds / video.duration * READING_SCALE)));
+  recordCoverage(tracker, "video", scaled(previous.position), scaled(position));
+}
+
+function watchVideoReading(video) {
+  if (!video) return;
+  for (const event of ["playing", "seeking", "seeked", "ratechange", "pause", "ended"]) {
+    video.addEventListener(event, () => {
+      const tracker = readingTracker;
+      const reading = tracker && D.details[tracker.id]?.reading;
+      if (!reading || reading.read_at || reading.ignored || route.arg !== tracker.id || video !== $("#actualVideo")) return;
+      const closing = event === "pause" || event === "ended";
+      if (!closing) tracker.video = null;
+      collectVideo(tracker, performance.now(), document.visibilityState === "visible" && document.hasFocus(), closing);
+      if (closing) tracker.video = null;
+    });
+  }
+}
+
+function visibleReading() {
+  const top = $("#topbar").getBoundingClientRect().bottom;
+  const bottom = innerHeight;
+  const image = $("[data-reading-image]");
+  const readings = [];
+  if (image?.complete && image.naturalWidth) {
+    const rect = image.getBoundingClientRect();
+    if (Math.min(bottom, rect.bottom) - Math.max(top, rect.top) >= Math.min(rect.height, bottom - top) / 2) {
+      const count = item(route.arg).images.length;
+      const index = Number(image.dataset.readingImage);
+      readings.push({ track: "gallery", from: Math.round(index / count * READING_SCALE),
+        to: Math.round((index + 1) / count * READING_SCALE) });
+    }
+  }
+  const text = $("[data-reading-track]");
+  if (!text) return readings;
+  const nodes = $$("[data-reading-text]", text);
+  const lengths = nodes.map((node) => node.textContent.replace(/\s/g, "").length);
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  let offset = 0;
+  nodes.forEach((node, i) => {
+    const length = lengths[i];
+    const rect = node.getBoundingClientRect();
+    if (length && rect.height && rect.top < bottom && rect.bottom > top) {
+      const from = (offset + length * Math.max(0, top - rect.top) / rect.height) / total;
+      const to = (offset + length * Math.min(rect.height, bottom - rect.top) / rect.height) / total;
+      const start = Math.round(from * 1000);
+      const end = Math.round(to * 1000);
+      for (let bucket = start; bucket < end; bucket++) {
+        readings.push({ track: text.dataset.readingTrack, from: bucket * 10, to: (bucket + 1) * 10 });
+      }
+    }
+    offset += length;
+  });
+  return readings;
+}
+
+function sampleReading() {
+  const tracker = readingTracker;
+  const f = tracker && D.details[tracker.id];
+  if (!f || route.name !== "research" || route.arg !== tracker.id || f.reading.ignored || f.reading.read_at) return;
+  const now = performance.now();
+  const foreground = document.visibilityState === "visible" && document.hasFocus();
+  collectVideo(tracker, now, foreground);
+  const visible = foreground && !$("#drawer.on, #overlay.on") ? visibleReading() : [];
+  const since = new Map();
+  for (const { track, from, to } of visible) {
+    const key = track + ":" + from + ":" + to;
+    if (tracker.visited.has(key)) continue;
+    const first = now - tracker.last <= 700 ? (tracker.visibleSince.get(key) ?? now) : now;
+    if (now - first >= 1000) {
+      tracker.visited.add(key);
+      recordCoverage(tracker, track, from, to);
+    } else since.set(key, first);
+  }
+  if (visible.length && tracker.hadVisible) tracker.elapsed += Math.min(300, now - tracker.last);
+  tracker.hadVisible = visible.length > 0;
+  tracker.visibleSince = since;
+  tracker.last = now;
+  if (visible.length) tracker.lastTextTrack = visible[0].track;
+  if (tracker.elapsed - tracker.sentElapsed >= 1000) queueReadingTime(tracker);
+}
+
+function queueReadingTime(tracker) {
+  const track = tracker.lastTextTrack;
+  if (track && tracker.elapsed > tracker.sentElapsed && !tracker.pending.has(track)) tracker.pending.set(track, []);
+}
+setInterval(sampleReading, 250);
+setInterval(() => { if (readingTracker) flushReading(readingTracker); }, 800);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden || !readingTracker) return;
+  readingTracker.video = null;
+  readingTracker.visibleSince.clear();
+  readingTracker.hadVisible = false;
+  queueReadingTime(readingTracker);
+  flushReading(readingTracker);
+});
+window.addEventListener("pagehide", stopReading);
+
+async function refreshReadingQueue() {
+  const [counts, rows] = await Promise.all([
+    request("/reading/counts"), request("/contents?view=today&source=manual"), loadFilteredFeed(),
+  ]);
+  D.readingCounts = counts;
+  D.feed = rows.map(normalize);
+  if (route.name === "research") updateResearchQueue();
+  else if (route.name === "overview") await refreshPage();
+  else if (route.name === "today") render(false);
+}
+
+function updateReadStatus(f) {
+  const { ignored, read_at, percent } = f.reading;
+  const status = $("#research-reading");
+  const bookmark = $("#research-bookmark");
+  const disposition = $("#research-disposition");
+  if (!status || !bookmark || !disposition) return;
+  if (ignored || read_at) {
+    status.innerHTML = `<span class="reading-state">${ignored ? "已忽略" : "✓ 已读"}</span>`;
+  } else {
+    status.innerHTML = `<span class="reading-state"><span class="reading-ring" style="--progress:${percent}%"></span>已浏览 ${percent}%</span>`;
+  }
+  bookmark.setAttribute("aria-pressed", Boolean(f.favorite));
+  bookmark.classList.toggle("saved", Boolean(f.favorite));
+  bookmark.innerHTML = ic(f.favorite ? "bookmarkOn" : "bookmark") + (f.favorite ? "已收藏" : "收藏");
+  disposition.textContent = ignored ? "恢复待阅" : "忽略";
+  disposition.onclick = () => changeDisposition(f.id, ignored ? "restore" : "ignore");
+}
+
+function setWorkDock(nav, open) {
+  nav.classList.toggle("open", open);
+  nav.querySelector(".dock-grip").setAttribute("aria-expanded", String(open));
+  nav.querySelector("#work-directions").inert = !open;
+}
+
+document.addEventListener("pointerdown", event => {
+  const dock = $(".work-dock.open");
+  if (dock && !dock.contains(event.target)) setWorkDock(dock, false);
+});
+
+function updateResearchQueue() {
+  const nav = $(".work-dock");
+  if (!nav) return;
+  const [prev, next] = nav.querySelectorAll("#work-directions button");
+  prev.disabled = !adjacentWork(-1);
+  next.disabled = !adjacentWork(1);
+  nav.hidden = prev.disabled && next.disabled;
+}
+
+function researchFeed() {
+  const from = researchFrom();
+  if (from === "creators") return subscriptionState(subscriptionFilter).rows;
+  if (from === "favorites") return favoriteWorks();
+  return from === "history" ? D.history : feedList();
+}
+
+function hasResearchQueue() {
+  return ["today", "history", "favorites", "creators"].includes(researchFrom());
+}
+
+function adjacentWork(direction) {
+  if (!hasResearchQueue()) return null;
+  const entries = new Set(researchFeed().map((f) => f.id));
+  const current = researchQueue.indexOf(route.arg);
+  if (current < 0) return null;
+  for (let index = current + direction; index >= 0 && index < researchQueue.length; index += direction) {
+    if (entries.has(researchQueue[index])) return researchQueue[index];
+  }
+  return null;
+}
+
+let readerTurn = null;
+function stepResearch(direction) {
+  const id = adjacentWork(direction);
+  if (!id) return false;
+  if (readerTurn) return true;
+  const turn = { id, direction, origin: location.hash, href: researchHref(id, researchFrom()) };
+  readerTurn = turn;
+  run(async () => {
+    try {
+      if (!D.details[id]) await loadDetail(id);
+      if (readerTurn !== turn || location.hash !== turn.origin) return;
+      const reader = $("#reader");
+      if (reader && !reduced) {
+        pageMotion?.cancel();
+        pageMotion = reader.animate([
+          { opacity: 1, transform: "none" },
+          { opacity: .08, transform: `translateX(${-direction * 22}px)` },
+        ], { duration: 125, easing: "ease-in", fill: "forwards" });
+        await pageMotion.finished.catch(() => {});
+      }
+      if (readerTurn !== turn || location.hash !== turn.origin) return;
+      location.replace(turn.href);
+    } finally {
+      if (readerTurn === turn && location.hash !== turn.href) readerTurn = null;
+    }
+  });
+  return true;
+}
+
+async function changeDisposition(id, action) {
+  await run(async () => {
+    const result = await request("/contents/" + id, "PATCH",
+      action === "restore" ? { restore: true } : { ignored: action === "ignore" });
+    const f = D.details[id];
+    if (f) f.reading = result.reading;
+    if (action === "restore" || (action === "ignore" && feedState.historyView === "read")) {
+      D.history = D.history.filter((entry) => entry.id !== id);
+    }
+    const current = route.name === "research" && route.arg === id;
+    if (current) {
+      if (action === "restore") startReading(f);
+      updateReadStatus(f);
+    }
+    await refreshReadingQueue();
+    if (action === "ignore") {
+      if (current && route.name === "research" && route.arg === id && !result.reading.read_at && !stepResearch(1)) backFromResearch();
+      toast("已忽略", { label: "撤销", run: () => changeDisposition(id, "undo") });
+    } else toast(action === "restore" ? "已恢复待阅" : "已撤销忽略");
+  });
+}

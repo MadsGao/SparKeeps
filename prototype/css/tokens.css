@@ -1,0 +1,73 @@
+/* 灵感库 v3 设计令牌 —— 对应 docs/视觉规范.md 第 2～5 节 */
+@font-face { font-family: "Noto Serif SC"; src: url(../assets/fonts/NotoSerifSC-latin-600.woff2) format("woff2"); font-weight: 600; unicode-range: U+0000-00FF, U+2000-206F; font-display: swap; }
+@font-face { font-family: "Noto Serif SC"; src: url(../assets/fonts/NotoSerifSC-latin-700.woff2) format("woff2"); font-weight: 700; unicode-range: U+0000-00FF, U+2000-206F; font-display: swap; }
+@font-face { font-family: "Noto Serif SC"; src: url(../assets/fonts/NotoSerifSC-600.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Noto Serif SC"; src: url(../assets/fonts/NotoSerifSC-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+
+:root {
+  --serif: "Noto Serif SC", "Songti SC", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", sans-serif;
+
+  /* 深色为默认 */
+  --bg: #161618;
+  --surface-1: #1e1f22;
+  --surface-2: #26282b;
+  --paper-bg: #232325;
+  --paper-border: var(--hairline);
+  --paper-shadow: none;
+  --hairline: rgba(255, 255, 255, .08);
+  --hairline-strong: rgba(255, 255, 255, .14);
+  --text-1: #f2f1ee;
+  --text-2: rgba(242, 241, 238, .66);
+  --text-3: rgba(242, 241, 238, .42);
+  --primary-bg: #f2f1ee;
+  --primary-fg: #161618;
+
+  --accent: #e9a23b;
+  --ai: #8fa8c8;
+  --up: #5cc28a;
+  --down: #e07a6a;
+  --warn: #d9b25a;
+
+  --glass: rgba(30, 31, 34, .62);
+  --glass-line: rgba(255, 255, 255, .10);
+  --glass-hi: rgba(255, 255, 255, .06);
+  --float-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  --ambient-filter: blur(90px) saturate(.45) brightness(.38);
+  --ambient-opacity: 1;
+
+  --r-tag: 6px; --r-ctl: 10px; --r-card: 16px; --r-float: 20px;
+}
+
+[data-theme="light"] {
+  --bg: #f3f3f1;
+  --surface-1: #ffffff;
+  --surface-2: #f8f8f6;
+  --paper-bg: #fffefb;
+  --paper-border: rgb(64 48 28 / .075);
+  --paper-shadow: 0 2px 10px rgb(63 44 20 / .025);
+  --hairline: rgba(20, 20, 22, .08);
+  --hairline-strong: rgba(20, 20, 22, .14);
+  --text-1: #1a1a1c;
+  --text-2: rgba(26, 26, 28, .66);
+  --text-3: rgba(26, 26, 28, .42);
+  --primary-bg: #1a1a1c;
+  --primary-fg: #ffffff;
+  --accent: #b8741c; --ai: #4f6a8f; --up: #2e8a57; --down: #b8503f; --warn: #9a7314;
+  --glass: rgba(255, 255, 255, .66);
+  --glass-line: rgba(20, 20, 22, .08);
+  --glass-hi: rgba(255, 255, 255, .7);
+  --float-shadow: 0 20px 50px rgba(20, 20, 22, .12);
+  --ambient-filter: blur(90px) saturate(.5) brightness(1.15);
+  --ambient-opacity: .22;
+}
+
+/* 由意义色派生的浅底 */
+:root, [data-theme="light"] {
+  --accent-wash: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --ai-wash: color-mix(in srgb, var(--ai) 8%, transparent);
+  --ai-soft: color-mix(in srgb, var(--ai) 16%, transparent);
+  --up-soft: color-mix(in srgb, var(--up) 14%, transparent);
+  --down-soft: color-mix(in srgb, var(--down) 14%, transparent);
+}

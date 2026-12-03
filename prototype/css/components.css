@@ -1,0 +1,54 @@
+/* 按钮：中性胶囊 */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--hairline-strong); font-size: 14px; font-weight: 500; white-space: nowrap; transition: background .16s, transform .12s, border-color .16s; }
+.btn:hover { background: var(--hairline); }
+.btn:active { transform: scale(.97); }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: transparent; font-weight: 600; }
+.btn.primary:hover { background: color-mix(in srgb, var(--primary-bg) 88%, var(--bg)); }
+.btn.lg { height: 46px; padding: 0 24px; font-size: 15px; }
+.btn.sm { height: 30px; padding: 0 12px; font-size: 13px; }
+.btn.ghost { border-color: transparent; }
+.btn svg { width: 17px; height: 17px; }
+.btn.saved { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-soft); }
+.ibtn { width: 40px; height: 40px; border-radius: 50%; display: inline-grid; place-items: center; color: var(--text-2); transition: background .16s, color .16s; }
+.ibtn:hover { background: var(--surface-2); color: var(--text-1); }
+.ibtn.solid { background: var(--primary-bg); color: var(--primary-fg); }
+.ibtn svg { width: 19px; height: 19px; }
+.kbd { font-size: 11.5px; min-width: 20px; height: 20px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: 5px; border: 1px solid var(--hairline-strong); color: var(--text-3); }
+
+/* 标签 */
+.tag { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 999px; background: var(--surface-2); color: var(--text-2); font-size: 13px; }
+.kind { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--r-tag); background: var(--surface-2); color: var(--text-2); font-size: 12px; font-weight: 500; }
+.ai-badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--r-tag); background: var(--ai-soft); color: var(--ai); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.ai-badge::before { content: "AI"; font-size: 10px; font-weight: 800; letter-spacing: .02em; }
+.ai-badge.agent::before { content: "Agent"; }
+.ai-badge:empty { padding: 0 6px; }
+.src { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); min-width: 0; }
+.src svg { width: 15px; height: 15px; flex: none; }
+.src .sep::before { content: "，"; color: var(--text-3); }
+.src time { color: var(--text-3); }
+.avatar { position: relative; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; flex: none; overflow: hidden; color: #fff; font-size: 11px; font-weight: 600; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--panel-bg); }
+
+/* 分段控件与标签页 */
+.seg { display: inline-flex; padding: 4px; border-radius: 999px; gap: 2px; }
+.seg button { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 18px; border-radius: 999px; font-size: 14px; color: var(--text-2); transition: background .2s, color .2s; }
+.seg button svg { width: 17px; height: 17px; }
+.seg button.on { background: var(--primary-bg); color: var(--primary-fg); font-weight: 600; }
+.tabs { display: flex; gap: 36px; border-bottom: 1px solid var(--hairline); }
+.tabs button { position: relative; padding: 0 2px 14px; font-size: 16px; color: var(--text-3); transition: color .16s; }
+.tabs button:hover { color: var(--text-2); }
+.tabs button.on { color: var(--text-1); font-weight: 600; }
+.tabs button.on::after { content: ""; position: absolute; left: -6px; right: -6px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--text-1); }
+.tabs .count { font-size: 12px; color: var(--text-3); margin-left: 4px; }
+
+.input { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid transparent; color: var(--text-3); }
+.input:focus-within { border-color: var(--hairline-strong); }
+.input input { flex: 1; border: 0; outline: 0; background: none; color: var(--text-1); }
+.input svg { width: 17px; height: 17px; }
+.panel { background: var(--surface-1); border: 1px solid var(--hairline); border-radius: var(--r-card); }
+.muted { color: var(--text-3); font-size: 13px; }
+.mine-hl { background: linear-gradient(transparent 52%, var(--accent-wash) 52%); border-radius: 2px; }
+.up { color: var(--up); } .down { color: var(--down); }
+.up::before { content: "▲ "; font-size: .72em; } .down::before { content: "▼ "; font-size: .72em; }
+.toast { position: fixed; left: 50%; bottom: 30px; z-index: 90; transform: translate(-50%, 16px); padding: 11px 18px; border-radius: 999px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }

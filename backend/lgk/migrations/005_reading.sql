@@ -1,0 +1,4 @@
+ALTER TABLE contents ADD COLUMN read_at REAL;
+ALTER TABLE contents ADD COLUMN queued_at REAL;
+ALTER TABLE contents ADD COLUMN reading_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contents ADD COLUMN reading TEXT NOT NULL DEFAULT '{}';

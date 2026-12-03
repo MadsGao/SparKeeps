@@ -1,0 +1,49 @@
+/* 灵感卡、列表与沉浸阅读共用内容和操作。 */
+.idea-browser { max-width: 1240px; }
+.idea-list { max-width: 1000px; }
+.iday + .iday { margin-top: 30px; }
+.iday h2 { display: flex; align-items: baseline; gap: 10px; padding: 0 0 12px; font-size: 15px; font-weight: 600; }
+.iday h2 span { font-size: 12px; font-weight: 400; color: var(--text-3); }
+.idea-rows { display: grid; gap: 10px; }
+.icard { display: grid; align-content: start; gap: 12px; min-width: 0; padding: 17px 20px 12px; border-radius: var(--r-card); background: var(--surface-1); border: 1px solid var(--hairline); overflow-wrap: anywhere; transition: border-color .2s; }
+.icard:hover, .icard:focus-within { border-color: var(--hairline-strong); }
+.idea-masonry-cards .icard { break-inside: avoid; margin-bottom: 16px; }
+.ic-text { margin: 0; font-size: 18px; line-height: 1.6; font-weight: 600; color: var(--text-1); white-space: pre-wrap; }
+.ic-quote { margin: 0; padding: 6px 0 6px 12px; border-left: 2px solid var(--accent); font-size: 14px; line-height: 1.65; color: var(--text-2); white-space: pre-wrap; }
+.idea-browser :is(.ic-text, .ic-quote) { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.idea-masonry .ic-text { -webkit-line-clamp: 5; }
+.idea-masonry .ic-quote { -webkit-line-clamp: 4; padding-block: 0; }
+.idea-list :is(.ic-text, .ic-quote) { -webkit-line-clamp: 2; }
+.idea-list .ic-quote { padding-block: 0; }
+.ic-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; padding-top: 7px; border-top: 1px solid var(--hairline); }
+.ic-src { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 140px; min-width: 0; font-size: 12px; color: var(--text-2); }
+.ic-src-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ic-src svg { width: 13px; height: 13px; flex: none; }
+.ic-src .num { flex: none; white-space: nowrap; color: var(--ai); font-weight: 600; }
+.ic-src:hover .ic-src-title { color: var(--text-1); }
+.ic-meta { font-size: 12px; color: var(--text-3); }
+.ic-acts { display: flex; gap: 2px; margin-left: auto; }
+.ic-acts .ibtn { color: var(--text-2); }
+.ic-acts .ibtn.on { color: var(--accent); }
+.ibtn.sm { width: 30px; height: 30px; }
+.ibtn.sm svg { width: 16px; height: 16px; }
+.ibtn.on { color: var(--accent); }
+
+.idea-reader { max-width: 860px; margin-inline: auto; }
+.idea-reader .research-queue { padding: 0 0 18px; flex-wrap: wrap; }
+.idea-reader .icard { padding: 28px 36px 18px; gap: 24px; }
+.idea-reader .ic-text { font-size: 23px; line-height: 1.7; }
+.idea-reader .ic-quote { font-size: 16px; line-height: 1.85; padding-left: 16px; }
+.idea-reader .ic-foot { padding-top: 14px; }
+.favorites .lacts { opacity: 1; }
+.favorites .mcard-actions { justify-content: flex-end; }
+.browse-theme { max-width: 132px; }
+.topbar:has(.browse-search) .subnav a { white-space: nowrap; }
+@media (max-width: 620px) {
+  .topbar:has(.browse-search) .subnav { order: 0; margin-left: 0; }
+  .topbar:has(.browse-search) .top-right { order: 1; min-width: 0; }
+  .topbar:has(.browse-search) .feed-layout-options { right: 0; }
+  .browse-search { width: min(192px, 48vw); }
+  .icard, .idea-reader .icard { padding-inline: 14px; }
+  .idea-reader .ic-text { font-size: 20px; }
+}

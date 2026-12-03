@@ -1,0 +1,908 @@
+import asyncio
+import hashlib
+import hmac
+import io
+import json
+import secrets
+import time
+from pathlib import Path
+from typing import Literal
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import keyring
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from . import article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, metrics, obsidian, platforms, reading, speech, work_ai
+
+router = APIRouter(prefix="/api/v1")
+SESSION = "lgk_session"
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+
+
+def signature(secret, value):
+    return hmac.new(bytes.fromhex(secret), value.encode(), hashlib.sha256).hexdigest()
+
+
+def session_ok(request):
+    auth = db.setting("auth")
+    value, _, signed = request.cookies.get(SESSION, "").partition(".")
+    if not auth or not value.isdigit() or len(value) != 10:
+        return False
+    return int(value) > time.time() and hmac.compare_digest(signed, signature(auth["secret"], value))
+
+
+class Password(BaseModel):
+    password: str = Field(min_length=8, max_length=160)
+
+
+@router.get("/session")
+def session(request: Request):
+    return {"configured": bool(db.setting("auth")), "authenticated": session_ok(request)}
+
+
+@router.post("/session")
+def login(body: Password, response: Response):
+    with db.connect(write=True) as connection:
+        row = connection.execute("SELECT value FROM settings WHERE key='auth'").fetchone()
+        if row:
+            auth = json.loads(row["value"])
+            if not hmac.compare_digest(auth["password"], password_hash(body.password, auth["salt"])):
+                raise HTTPException(401, "本机口令不正确。")
+        else:
+            salt = secrets.token_hex(16)
+            auth = {"salt": salt, "password": password_hash(body.password, salt), "secret": secrets.token_hex(32)}
+            db.set_value(connection, "auth", auth)
+    age = 30 * 86400
+    expiration = str(int(time.time()) + age)
+    response.set_cookie(SESSION, expiration + "." + signature(auth["secret"], expiration),
+                        httponly=True, samesite="strict", max_age=age)
+    return {"authenticated": True}
+
+
+class Submit(BaseModel):
+    url: str = Field(max_length=4096)
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/contents", status_code=202)
+def submit(body: Submit):
+    return {"job_id": library.submit_url(body.url, note=body.note)}
+
+
+@router.get("/contents")
+def contents(view: Literal["all", "today", "assets", "collected", "read", "ignored"] = "all",
+             source: Literal["all", "share", "monitor", "manual"] = "all",
+             offset: int = Query(0, ge=0), q: str = Query("", max_length=120)):
+    return library.list_contents(view, source, offset=offset, query=q.strip())
+
+
+@router.get("/reading/counts")
+def reading_counts():
+    return library.reading_counts()
+
+
+@router.get("/contents/{content_id}")
+def detail(content_id: str):
+    return library.full(content_id)
+
+
+@router.post("/contents/{content_id}/clips/{index}/transcribe")
+def transcribe_article_video(content_id: str, index: int):
+    key = article_video.clip_key(content_id, article_video.clip(content_id, index))
+    with db.connect(write=True) as connection:
+        row = connection.execute("SELECT id FROM jobs WHERE dedupe=? AND state='done'", (key,)).fetchone()
+        job_id = row["id"] if row else jobs.enqueue(connection, "article_video", {"id": content_id, "index": index, "key": key}, key)
+    return {"job_id": job_id}
+
+
+@router.post("/contents/{content_id}/image-text", status_code=202)
+def recognize_image_text(content_id: str):
+    content = library.get(content_id)
+    if content["kind"] != "image" or not json.loads(content["images"]):
+        raise HTTPException(422, "这条作品暂无可识别的图片。")
+    return {"job_id": jobs.submit("image_text", {"id": content_id}, f"image_text:{content_id}")}
+
+
+@router.get("/contents/{content_id}/media")
+def media(content_id: str):
+    result = library.get(content_id)
+    file = db.DATA / "media" / content_id / "video.mp4"
+    if not result["media"] or not file.is_file():
+        raise HTTPException(404, "本地视频暂不可用。")
+    return FileResponse(file, media_type="video/mp4")
+
+
+@router.get("/contents/{content_id}/cover")
+def content_cover(content_id: str):
+    library.get(content_id)
+    cover = covers.local_cover(content_id)
+    if not cover:
+        raise HTTPException(404, "本地封面暂不可用。")
+    path, mime = cover
+    return FileResponse(path, media_type=mime)
+
+
+@router.get("/gallery/{key}")
+def gallery_image(key: str):
+    if len(key) == 64 and all(c in "0123456789abcdef" for c in key):
+        if image := covers.local_image("gallery", key):
+            return FileResponse(image[0], media_type=image[1])
+    raise HTTPException(404, "图片暂不可用。")
+
+
+@router.get("/avatars/{key}")
+def author_avatar(key: str):
+    if len(key) == 64 and all(c in "0123456789abcdef" for c in key):
+        if image := covers.local_image("avatars", key):
+            path, mime = image
+            return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=86400"})
+    raise HTTPException(404, "本地头像暂不可用。")
+
+
+class ContentUpdate(BaseModel):
+    favorite: bool | None = None
+    ignored: bool | None = None
+    restore: bool = False
+
+
+@router.patch("/contents/{content_id}")
+def update_content(content_id: str, body: ContentUpdate):
+    library.get(content_id)
+    with db.connect(write=True) as connection:
+        library.mark(connection, content_id, body.favorite, body.ignored)
+        if body.restore:
+            reading.restore(connection, content_id)
+        row = connection.execute("SELECT * FROM contents WHERE id=?", (content_id,)).fetchone()
+    return {"ok": True, "favorite": bool(row["favorite"]), "reading": reading.state(row)}
+
+
+@router.post("/contents/{content_id}/reading")
+def save_reading(content_id: str, body: reading.Checkpoint):
+    return reading.save(content_id, body)
+
+
+class ReadingSetting(BaseModel):
+    percent: Literal[50, 70, 90]
+
+
+@router.get("/settings/reading")
+def reading_setting():
+    return {"percent": reading.threshold()}
+
+
+@router.put("/settings/reading")
+def save_reading_setting(body: ReadingSetting):
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "read_threshold", body.percent)
+    return body
+
+
+@router.post("/contents/{content_id}/transcribe", status_code=202)
+def process(content_id: str):
+    library.get(content_id)
+    with db.connect(write=True) as connection:
+        return {"job_id": library.enqueue_content(connection, "process", content_id)}
+
+
+@router.post("/contents/{content_id}/video", status_code=202)
+def video(content_id: str):
+    library.get(content_id)
+    with db.connect(write=True) as connection:
+        return {"job_id": library.enqueue_content(connection, "video", content_id)}
+
+
+class SelectedText(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/contents/{content_id}/analyze-selection", status_code=202)
+def analyze_selection(content_id: str, body: SelectedText):
+    library.get(content_id)
+    return {"job_id": jobs.submit("selection", {"id": content_id, "text": body.text})}
+
+
+class WorkDocument(BaseModel):
+    task: Literal["overview", "edited", "translation", "edited_zh"]
+    refresh: bool = False
+    default_api: bool = False
+
+
+@router.post("/contents/{content_id}/work-ai", status_code=202)
+def generate_work_document(content_id: str, body: WorkDocument):
+    with db.connect(write=True) as connection:
+        kind, blocks = work_ai.current_source(content_id, connection)
+        if not blocks or (body.task != "overview" and kind != "transcript" and (kind, body.task) != ("image_text", "edited")):
+            raise HTTPException(409, "请先准备作品原文。")
+        return {"job_id": work_ai.enqueue_document(connection, content_id, kind, blocks, body.task, body.refresh, body.default_api)}
+
+
+@router.get("/iris/engines")
+def iris_engines():
+    return iris_cli.engines()
+
+
+@router.get("/iris/engines/{engine}/models")
+async def iris_models(engine: Literal["codex", "claude", "grok"]):
+    return {"models": await iris_cli.models(engine)}
+
+
+@router.post("/contents/{content_id}/work-chat/{job_id}/cancel")
+async def stop_work_chat(content_id: str, job_id: str):
+    return stop_chat_job("id", content_id, job_id)
+
+
+def stop_chat_job(key, identity, job_id):
+    with db.connect(write=True) as connection:
+        row = connection.execute("""UPDATE jobs SET state='failed',error_code='CANCELLED',error='已停止回复'
+            WHERE id=? AND kind='work_chat' AND json_extract(payload,?)=?
+            AND state IN ('queued','running','waiting') AND NOT EXISTS (SELECT 1 FROM work_ai_turns WHERE id=?)
+            RETURNING id""", (job_id, "$." + key, identity, job_id)).fetchone()
+    if row:
+        iris_turn.stop(job_id)
+    return {"stopped": bool(row)}
+
+
+class WorkQuestion(BaseModel):
+    engine: Literal["codex", "claude", "grok"] | None = None
+    model: str | None = Field(default=None, max_length=160, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$")
+    question: str = Field(min_length=1, max_length=2000)
+    selection: str | None = Field(default=None, max_length=2000)
+
+
+class IrisProfile(BaseModel):
+    name: str = Field(default="Iris", min_length=1, max_length=24)
+    shape: Literal["std", "box", "wisp", "tall"] = "std"
+    prop: Literal["", "crown", "sprout", "glasses", "hat", "phones", "cap"] = ""
+    color: str = Field(default="#e989ab", pattern=r"^#[0-9a-fA-F]{6}$")
+    size: Literal["s", "m", "l"] = "m"
+
+
+@router.get("/iris/profile")
+def iris_profile():
+    return db.setting("iris_profile", IrisProfile().model_dump())
+
+
+@router.put("/iris/profile")
+def update_iris_profile(body: IrisProfile):
+    value = body.model_dump()
+    value["name"] = value["name"].strip()
+    if not value["name"]:
+        raise HTTPException(422, "请输入助理名字。")
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "iris_profile", value)
+    return value
+
+
+class IrisMessage(WorkQuestion):
+    use_settings: bool = False
+    content_id: str | None = None
+    request_id: str = Field(pattern=r"^[0-9a-f-]{32,36}$")
+    selection_time: float | None = Field(default=None, ge=0)
+
+
+@router.get("/iris/passages/{ref}")
+def iris_passage(ref: str, offset: int = Query(0, ge=0)):
+    hit = iris_search.read(ref, offset)
+    if not hit:
+        raise HTTPException(404, "这段资料已更新或移除。")
+    return hit[0]
+
+
+@router.get("/iris/chats")
+def iris_chats():
+    return db.rows("SELECT * FROM iris_chats ORDER BY updated DESC,id")
+
+
+@router.get("/iris/chats/{chat_id}")
+def iris_chat(chat_id: str):
+    if not db.one("SELECT 1 FROM iris_chats WHERE id=?", (chat_id,)):
+        raise HTTPException(404, "找不到这段对话。")
+    return work_ai.conversation(chat_id=chat_id)
+
+
+@router.post("/iris/chats/{chat_id}/messages", status_code=202)
+def send_iris_message(chat_id: str, body: IrisMessage):
+    question = body.question.strip()
+    if not question or not chat_id or len(chat_id) > 90:
+        raise HTTPException(422, "请输入问题。")
+    if body.content_id:
+        library.get(body.content_id)
+    with db.connect(write=True) as connection:
+        existing = connection.execute("""SELECT id FROM jobs WHERE kind='work_chat'
+            AND json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.request_id')=?""",
+            (chat_id, body.request_id)).fetchone()
+        if existing:
+            return {"job_id": existing["id"]}
+        active = connection.execute("""SELECT 1 FROM jobs WHERE kind='work_chat'
+            AND json_extract(payload,'$.chat_id')=? AND state IN ('queued','running','waiting')""", (chat_id,)).fetchone()
+        if active:
+            raise HTTPException(409, "当前对话仍在回复。")
+        connection.execute("""INSERT INTO iris_chats VALUES(?,?,?) ON CONFLICT(id)
+            DO UPDATE SET updated=excluded.updated""", (chat_id, question[:48], time.time()))
+        payload = {**body.model_dump(exclude={"content_id"}), "question": question, "id": body.content_id,
+                   "chat_id": chat_id, "assistant_name": iris_profile()["name"]}
+        if body.use_settings:
+            config = llm.configuration()
+            choice = llm.routes(config)["iris"]
+            source = choice["source"]
+            payload["model"] = choice.get("model") or None
+            if source in iris_cli.NAMES:
+                payload["engine"] = source
+            else:
+                payload["model"] = payload["model"] or config.get("model")
+                payload["engine"] = "api" if config.get("base") and payload["model"] else None
+        return {"job_id": jobs.enqueue(connection, "work_chat", payload, "iris:" + chat_id)}
+
+
+@router.post("/iris/chats/{chat_id}/jobs/{job_id}/cancel")
+async def cancel_iris_message(chat_id: str, job_id: str):
+    return stop_chat_job("chat_id", chat_id, job_id)
+
+
+@router.post("/contents/{content_id}/work-chat", status_code=202)
+def ask_about_work(content_id: str, body: WorkQuestion):
+    library.get(content_id)
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(422, "请输入问题。")
+    with db.connect(write=True) as connection:
+        dedupe = f"work_chat:{content_id}"
+        chat_id = "work-" + content_id
+        active = connection.execute("""SELECT payload FROM jobs WHERE kind='work_chat'
+            AND json_extract(payload,'$.chat_id')=? AND state IN ('queued','running','waiting')""", (chat_id,)
+        ).fetchone()
+        payload = {"id": content_id, "question": question, "selection": body.selection.strip() if body.selection else None}
+        if body.engine:
+            payload.update(engine=body.engine, model=body.model)
+        payload["chat_id"] = chat_id
+        connection.execute("""INSERT INTO iris_chats VALUES(?,?,?) ON CONFLICT(id)
+            DO UPDATE SET updated=excluded.updated""", (payload["chat_id"], question[:48], time.time()))
+        if active and json.loads(active["payload"]) != payload:
+            raise HTTPException(409, "当前问题仍在等待回答。")
+        return {"job_id": jobs.enqueue(connection, "work_chat", payload, dedupe)}
+
+
+@router.get("/search")
+def search(q: str = "", layer: Literal["author", "ai", "user"] | None = None):
+    query = q.strip()[:200]
+    return library.search(query, layer) if query else []
+
+
+@router.get("/subscriptions")
+def subscription_feed(creator: str = "", snapshot: int | None = None, before: float | None = None,
+                      after_id: str = "", limit: int = Query(30, ge=1, le=100)):
+    where = "creator_id IS NOT NULL AND subscription_verified=1" + (" AND creator_id=?" if creator else "")
+    args = (creator,) if creator else ()
+    newest = db.one(f"""SELECT coalesce(max(sources.rowid),0) AS n FROM sources
+                       JOIN contents ON contents.id=sources.content_id
+                       WHERE sources.kind='monitor' AND {where}""", args)["n"]
+    snapshot = newest if snapshot is None else snapshot
+    rows = db.rows(f"""WITH cards AS (
+        SELECT id,creator_id,platform,url,title,author,author_avatar,kind,cover,published,discovered,
+               favorite,body AS post_body,description AS post_description,json_extract(images,'$[0]') AS preview_image,
+               article IS NOT NULL AS is_article,
+               coalesce(CASE WHEN length(published)=10 AND published NOT GLOB '*[^0-9]*' THEN cast(published AS integer) END,
+                   unixepoch(CASE WHEN length(published)=8 THEN substr(published,1,4)||'-'||
+                   substr(published,5,2)||'-'||substr(published,7,2) ELSE published END),
+                   0) AS sort_time,
+               (SELECT count(*) FROM ideas WHERE content_id=contents.id AND deleted IS NULL AND kind='idea'
+                   AND quote IS NULL AND analysis_id IS NULL AND work_turn_id IS NULL) AS comment_count
+        FROM contents WHERE {where} AND coalesce((SELECT min(sources.rowid) FROM sources
+              WHERE content_id=contents.id AND sources.kind='monitor'),0)<=?)
+        SELECT * FROM cards WHERE ? IS NULL OR (sort_time,id)<(?,?)
+        ORDER BY sort_time DESC,id DESC LIMIT ?""", (*args, snapshot, before, before, after_id, limit+1))
+    return {"items": [covers.with_local_images(row) for row in rows[:limit]], "more": len(rows)>limit,
+            "snapshot": snapshot, "latest": newest}
+
+
+@router.post("/contents/{content_id}/original")
+async def original(content_id: str):
+    await library.hydrate_card(content_id)
+    return library.full(content_id)
+
+
+@router.get("/creators")
+def creators():
+    rows = db.rows(
+        """SELECT creators.*,
+                  (SELECT author_avatar FROM contents WHERE creator_id=creators.id AND author_avatar IS NOT NULL
+                   AND author_avatar != '' ORDER BY discovered DESC LIMIT 1) AS avatar,
+                  (SELECT error FROM monitor_runs WHERE creator_id=creators.id ORDER BY checked DESC LIMIT 1) AS error
+           FROM creators ORDER BY name"""
+    )
+    now = time.time()
+    active_weeks = db.rows(
+        """SELECT DISTINCT creator_id, CAST((? - checked) / 604800 AS INTEGER) AS week
+           FROM monitor_runs WHERE new_count > 0 AND checked BETWEEN ? AND ?""",
+        (now, now - 7 * 604800 + 1, now),
+    )
+    by_creator = {}
+    for week in active_weeks:
+        by_creator.setdefault(week["creator_id"], set()).add(week["week"])
+    for creator in rows:
+        creator["avatar"] = creator["profile_avatar"] or creator["avatar"]
+        creator["avatar"] = covers.cached_avatar_url(creator["avatar"]) or creator["avatar"]
+        creator["weeks"] = [week in by_creator.get(creator["id"], ()) for week in range(6, -1, -1)]
+    return rows
+
+
+@router.post("/creators")
+async def add_creator(body: Submit):
+    platform, identity, url = await platforms.creator(body.url.strip())
+    with db.connect(write=True) as connection:
+        row = connection.execute(
+            """INSERT INTO creators(id,platform,external_id,url,name,next_check) VALUES(?,?,?,?,?,?)
+               ON CONFLICT(platform,external_id) DO UPDATE SET url=excluded.url RETURNING id""",
+            (db.uid(), platform, identity, url, identity, time.time() + 86400),
+        ).fetchone()
+        return {"id": row["id"], "job_id": library.enqueue_content(connection, "monitor", row["id"])}
+
+
+class CreatorUpdate(BaseModel):
+    paused: bool | None = None
+    interval_hours: int | None = Field(default=None, ge=6, le=168)
+
+
+@router.delete("/creators/{creator_id}")
+def unsubscribe_creator(creator_id: str):
+    with db.connect(write=True) as connection:
+        connection.execute("DELETE FROM creators WHERE id=?", (creator_id,))
+    return {"ok": True}
+
+
+@router.patch("/creators/{creator_id}")
+def update_creator(creator_id: str, body: CreatorUpdate):
+    with db.connect(write=True) as connection:
+        row = connection.execute(
+            """UPDATE creators SET paused=coalesce(?,paused),interval_hours=coalesce(?,interval_hours)
+               WHERE id=? RETURNING id""", (body.paused, body.interval_hours, creator_id)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "找不到该博主。")
+    return {"ok": True}
+
+
+@router.post("/creators/{creator_id}/check", status_code=202)
+def check_creator(creator_id: str):
+    if not db.one("SELECT id FROM creators WHERE id=?", (creator_id,)):
+        raise HTTPException(404, "找不到该博主。")
+    return {"job_id": jobs.submit("monitor", {"id": creator_id, "manual": True}, f"monitor:{creator_id}")}
+
+
+@router.get("/ideas")
+def ideas(content_id: str | None = None):
+    return library.ideas(content_id)
+
+
+class Idea(BaseModel):
+    content_id: str | None = None
+    text: str = Field(default="", max_length=30000)
+    quote: str | None = Field(default=None, max_length=2000)
+    anchor: dict | None = None
+    analysis_id: str | None = None
+    work_turn_id: str | None = None
+    kind: Literal["idea", "highlight"] = "idea"
+
+
+@router.post("/ideas")
+def idea(body: Idea):
+    if body.content_id:
+        library.get(body.content_id)
+    if body.analysis_id:
+        analysis = db.one("SELECT id FROM analyses WHERE id=? AND content_id=?", (body.analysis_id, body.content_id))
+        if analysis is None:
+            raise HTTPException(404, "找不到可采纳的 AI 分析。")
+    if not body.text.strip() and not (body.quote and body.kind == "highlight"):
+        raise HTTPException(422, "请写下你的想法。")
+    with db.connect(write=True) as connection:
+        if body.work_turn_id and not connection.execute("SELECT 1 FROM work_ai_turns WHERE id=? AND content_id IS ?",
+                                                        (body.work_turn_id, body.content_id)).fetchone():
+            raise HTTPException(404, "找不到可采纳的 Iris 回复。")
+        return {"id": library.save_idea(connection, body.content_id, body.text.strip(),
+                                      body.quote, body.anchor, body.analysis_id, body.kind, body.work_turn_id)}
+
+
+class IdeaUpdate(BaseModel):
+    starred: bool | None = None
+    text: str | None = Field(default=None, max_length=30000)
+
+
+def reindex_idea(connection, idea):
+    if idea["content_id"]:
+        library.reindex(connection, idea["content_id"])
+
+
+@router.patch("/ideas/{idea_id}")
+def update_idea(idea_id: str, body: IdeaUpdate):
+    with db.connect(write=True) as connection:
+        row = connection.execute("SELECT * FROM ideas WHERE id=? AND deleted IS NULL", (idea_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "找不到这条灵感。")
+        text = body.text.strip() if body.text is not None else None
+        if text == "" and not row["quote"]:
+            raise HTTPException(422, "请写下你的想法。")
+        connection.execute("""UPDATE ideas SET starred_at=CASE WHEN ?=0 THEN NULL WHEN ?=1 AND starred=0 THEN ?
+                              ELSE starred_at END, starred=coalesce(?,starred), text=coalesce(?,text) WHERE id=?""",
+                           (body.starred, body.starred, time.time(), body.starred, text, idea_id))
+        if text is not None:
+            reindex_idea(connection, row)
+    return {"ok": True}
+
+
+@router.delete("/ideas/{idea_id}")
+@router.post("/ideas/{idea_id}/restore")
+def change_idea_visibility(idea_id: str, request: Request):
+    deleted = time.time() if request.method == "DELETE" else None
+    with db.connect(write=True) as connection:
+        row = connection.execute("SELECT * FROM ideas WHERE id=?", (idea_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "找不到这条灵感。")
+        if (row["deleted"] is None) != (deleted is None):
+            connection.execute("UPDATE ideas SET deleted=? WHERE id=?", (deleted, idea_id))
+            reindex_idea(connection, row)
+    return {"ok": True}
+
+
+@router.get("/jobs")
+def job_list():
+    return [jobs.public(row) for row in db.rows("SELECT * FROM jobs ORDER BY created DESC LIMIT 50")]
+
+
+@router.get("/jobs/active")
+def active_jobs():
+    return db.rows("""SELECT j.kind,j.state,j.step,c.title FROM jobs j
+                      LEFT JOIN contents c ON c.id=json_extract(j.payload,'$.id')
+                      WHERE j.state IN ('queued','running')
+                      ORDER BY (j.state='running') DESC,j.due,j.created""")
+
+
+@router.post("/desktop/prepare-restart")
+async def prepare_desktop_restart():
+    return {"ready": jobs.prepare_desktop_restart()}
+
+
+@router.get("/jobs/{job_id}")
+def job_detail(job_id: str):
+    row = db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if not row:
+        raise HTTPException(404, "找不到任务。")
+    return jobs.with_preview(row)
+
+
+@router.post("/jobs/{job_id}/retry")
+def job_retry(job_id: str):
+    row = db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if not row or row["state"] not in {"waiting", "failed"}:
+        raise HTTPException(409, "此任务当前不能重试。")
+    if row["state"] == "waiting":
+        with db.connect(write=True) as connection:
+            connection.execute("UPDATE jobs SET state='queued',due=? WHERE id=? AND state='waiting'", (time.time(), job_id))
+        return {"job_id": job_id}
+    return {"job_id": jobs.submit(row["kind"], json.loads(row["payload"]), row["dedupe"])}
+
+
+@router.get("/settings/asr")
+def asr():
+    return {**speech.status(), "auto_transcribe_monitored": db.setting("auto_transcribe_monitored", False)}
+
+
+class ASRPreferences(BaseModel):
+    auto_transcribe_monitored: bool = Field(strict=True)
+
+
+@router.put("/settings/asr")
+def asr_preferences(body: ASRPreferences):
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "auto_transcribe_monitored", body.auto_transcribe_monitored)
+    return body.model_dump()
+
+
+class ASRInstall(BaseModel):
+    model: Literal["large-v3-turbo", "small"]
+
+
+@router.post("/settings/asr/install", status_code=202)
+def install(body: ASRInstall):
+    return {"job_id": jobs.submit("install", body.model_dump(), "install")}
+
+
+@router.post("/settings/asr/transcribe", status_code=202)
+async def local_transcribe(file: UploadFile = File()):
+    folder = db.DATA / "uploads"
+    folder.mkdir(exist_ok=True)
+    filename = db.uid() + Path(file.filename or "").suffix[:10]
+    path = folder / filename
+    try:
+        size = 0
+        with path.open("wb") as stream:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > 1024**3:
+                    raise HTTPException(413, "单个文件需小于 1 GB。")
+                stream.write(chunk)
+        if size == 0:
+            raise HTTPException(422, "文件为空。")
+        return {"job_id": jobs.submit("local", {"file": filename})}
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+
+class XApiSettings(BaseModel):
+    token: str = Field(max_length=4096)
+
+
+@router.get("/settings/x-api")
+def x_api_status():
+    return {"configured": bool(platforms.x_api_token())}
+
+
+@router.put("/settings/x-api")
+def save_x_api(body: XApiSettings):
+    token = body.token.strip()
+    if not token or not token.isascii() or not all(33 <= ord(char) <= 126 for char in token):
+        raise HTTPException(400, "请输入有效的 Bearer Token。")
+    keyring.set_password("lingganku", db.credential_key("x-api"), token)
+    return {"configured": True}
+
+
+@router.delete("/settings/x-api")
+def remove_x_api():
+    if platforms.x_api_token():
+        keyring.delete_password("lingganku", db.credential_key("x-api"))
+    return {"configured": False}
+
+
+class ModelRoute(BaseModel):
+    source: Literal["default", "api", "codex", "claude", "grok"]
+    model: str = Field(default="", max_length=200)
+    migrate: bool = False
+
+
+@router.get("/settings/model-routes")
+def get_model_routes():
+    config = llm.configuration()
+    return {"routes": llm.routes(config), "default_model": config.get("model", ""),
+            "iris_saved": "iris" in db.setting("model_routes", {})}
+
+
+@router.put("/settings/model-routes/{purpose}")
+def set_model_route(purpose: Literal["iris", "summary", "polish", "analysis"], body: ModelRoute):
+    model = body.model.strip()
+    if body.source == "api" and not model:
+        raise HTTPException(422, "请选择或填写要固定使用的 API 模型。")
+    with db.connect(write=True) as connection:
+        saved = db.setting("model_routes", {})
+        if not body.migrate or purpose not in saved:
+            saved[purpose] = {"source": body.source, "model": "" if body.source == "default" else model}
+            db.set_value(connection, "model_routes", saved)
+            jobs.wake(connection, "LLM_NOT_CONFIGURED")
+    return get_model_routes()
+
+
+@router.get("/settings/llm")
+def get_llm():
+    config = llm.configuration()
+    return {**config, "source": "desktop"} if llm.uses_desktop_config() else config
+
+
+class LLMConfig(BaseModel):
+    base: str = Field(max_length=500)
+    model: str = Field(default="", max_length=200)
+    summary: str = Field(default="", max_length=200)
+    polish: str = Field(default="", max_length=200)
+    analysis: str = Field(default="", max_length=200)
+    key: str | None = Field(default=None, max_length=2048)
+
+
+def gateway_key(body, *, saving=False):
+    if body.key:
+        return body.key
+    previous = llm.configuration().get("base", "").rstrip("/")
+    if previous and llm.validated_base(body.base) != previous:
+        if saving and keyring.get_password(llm.SERVICE, llm.secret_name()):
+            raise HTTPException(422, "接口地址已更改，请为新连接填写密钥。")
+        return ""
+    return None
+
+
+@router.put("/settings/llm")
+async def set_llm(body: LLMConfig):
+    if llm.uses_desktop_config():
+        raise HTTPException(409, "请在桌面版设置中修改 AI 配置。")
+    config = body.model_dump(exclude={"key"})
+    config["base"] = llm.validated_base(body.base)
+    if gateway_key(body, saving=True):
+        await asyncio.to_thread(keyring.set_password, llm.SERVICE, llm.secret_name(), body.key)
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "llm", config)
+        jobs.wake(connection, "LLM_NOT_CONFIGURED")
+    return config
+
+
+@router.post("/settings/llm/models")
+async def model_list(body: LLMConfig):
+    config = LLMConfig(**llm.configuration()) if llm.uses_desktop_config() else body
+    response = await llm.request(config.model_dump(), "GET", "/models", key=gateway_key(config))
+    return [item["id"] for item in response.get("data", []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
+
+
+@router.post("/settings/llm/test")
+async def test_llm(body: LLMConfig):
+    if llm.uses_desktop_config():
+        body = LLMConfig(**llm.configuration())
+    await llm.request(body.model_dump(), "POST", "/chat/completions",
+                      {"model": body.model, "messages": [{"role": "user", "content": "回复 OK"}]},
+                      key=gateway_key(body))
+    return {"ok": True}
+
+
+@router.get("/settings/obsidian")
+def obsidian_status():
+    return {"vaults": obsidian.vaults(), "config": db.setting("obsidian")}
+
+
+class Vault(BaseModel):
+    vault: str = Field(min_length=1)
+    assets: str = "灵感库/素材"
+    drafts: str = "创作/草稿"
+
+
+@router.put("/settings/obsidian")
+def save_vault(body: Vault):
+    config = body.model_dump()
+    for field in ("assets", "drafts"):
+        obsidian.directory(body.vault, config[field])
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "obsidian", config)
+        for row in connection.execute("SELECT id FROM contents WHERE favorite=1").fetchall():
+            library.enqueue_content(connection, "sync", row["id"])
+    return config
+
+
+class Draft(BaseModel):
+    excerpt: str | None = Field(default=None, max_length=4000)
+
+
+@router.post("/contents/{content_id}/draft")
+async def create_draft(content_id: str, body: Draft):
+    return obsidian.draft(content_id, body.excerpt)
+
+
+class Cache(BaseModel):
+    days: Literal[0, 7, 30]
+
+
+@router.get("/settings/cache")
+def cache():
+    return {"days": db.setting("cache_days", 7)}
+
+
+@router.put("/settings/cache")
+def save_cache(body: Cache):
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "cache_days", body.days)
+        connection.execute("UPDATE contents SET media_expires=? WHERE media IS NOT NULL",
+                           (time.time() + body.days * 86400 if body.days else None,))
+    return body
+
+
+@router.get("/accounts")
+def accounts():
+    return {"accounts": db.rows("SELECT * FROM accounts"), "youtube_oauth": metrics.youtube_config()}
+
+
+@router.post("/accounts/{platform}/{role}/login", status_code=202)
+def open_login(platform: str, role: Literal["scout", "owner"]):
+    if platform == "youtube":
+        if role == "scout":
+            return {"public": True}
+        return {"job_id": jobs.submit("youtube_login", {}, "youtube_login")}
+    if platform not in platforms.HOME:
+        raise HTTPException(404, "找不到这个平台。")
+    return {"job_id": jobs.submit("login", {"platform": platform, "role": role}, f"login:{platform}:{role}")}
+
+
+@router.get("/own/overview")
+def data_center(days: Literal["7", "30"] = "7"):
+    return metrics.overview(int(days), include_works=True)
+
+
+@router.post("/own/{platform}/refresh", status_code=202)
+def refresh(platform: str, days: Literal["7", "30"] = "7"):
+    if platform not in platforms.NAMES:
+        raise HTTPException(404, "找不到这个平台。")
+    return {"job_id": jobs.submit("metrics", {"platform": platform, "days": int(days)}, f"metrics:{platform}:{days}")}
+
+
+class Agent(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    scopes: list[Literal["read", "analysis"]] = []
+
+
+@router.post("/agents")
+def agent(body: Agent, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return agents.issue(body.name.strip(), ["submit", *sorted(set(body.scopes))])
+
+
+@router.get("/agents")
+def agent_list():
+    return {
+        "agents": db.rows("SELECT id,name,scopes,created,revoked,token_saved FROM agents ORDER BY created DESC"),
+        "calls": db.rows("""SELECT agent_calls.tool,agent_calls.created,agents.name FROM agent_calls
+                            JOIN agents ON agents.id=agent_calls.agent_id ORDER BY agent_calls.created DESC LIMIT 30"""),
+        "approvals": db.rows("""SELECT approvals.*,analyses.body,agents.name,contents.title FROM approvals
+                          JOIN analyses ON analyses.id=approvals.analysis_id
+                          JOIN agents ON agents.id=approvals.agent_id
+                          JOIN contents ON contents.id=approvals.content_id ORDER BY approvals.created DESC LIMIT 30"""),
+    }
+
+
+@router.get("/agents/{agent_id}/token")
+def agent_token(agent_id: str, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return agents.read_token(agent_id)
+
+
+@router.post("/agents/{agent_id}/token")
+def rotate_agent_token(agent_id: str, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return agents.rotate(agent_id)
+
+
+@router.delete("/agents/{agent_id}")
+def revoke(agent_id: str):
+    agents.revoke(agent_id)
+    return {"ok": True}
+
+
+class Approval(BaseModel):
+    approve: bool
+
+
+@router.post("/approvals/{approval_id}")
+def decide(approval_id: str, body: Approval):
+    with db.connect(write=True) as connection:
+        row = connection.execute(
+            """UPDATE approvals SET state=?,decided=? WHERE id=? AND state='pending'
+               RETURNING content_id,analysis_id""",
+            ("approved" if body.approve else "rejected", time.time(), approval_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(409, "此建议已经处理。")
+        if body.approve:
+            analysis = connection.execute("SELECT body FROM analyses WHERE id=?", (row["analysis_id"],)).fetchone()
+            library.save_idea(connection, row["content_id"], analysis["body"], analysis_id=row["analysis_id"])
+    return {"ok": True}
+
+
+@router.get("/export")
+def export_data(format: Literal["json", "markdown"] = "json", source: Literal["all", "share", "monitor"] = "all",
+                view: Literal["all", "today", "assets"] = "all"):
+    entries = library.list_contents(view=view, source=source, limit=-1)
+    free = [item for item in library.ideas() if not item["content_id"]] if source == view == "all" else []
+    output = io.BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+        if format == "json":
+            archive.writestr("lingganku.json", db.pack({
+                "version": 1, "contents": [library.full(item["id"]) for item in entries],
+                "free_ideas": free,
+            }))
+        else:
+            for item in entries:
+                title = obsidian.filename(item["title"])
+                archive.writestr(f"{title} {item['id'][:8]}.md", obsidian.file_body(library.full(item["id"])))
+            if free:
+                archive.writestr("随手灵感.md", "# 随手灵感\n\n" + "\n\n---\n\n".join(
+                    obsidian.sanitize(idea["text"]) for idea in free
+                ))
+    return Response(output.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="lingganku-{format}.zip"'})
