@@ -59,25 +59,17 @@ function pageSettings() {
     </div></div>
     <div class="settings-group"><h2 class="serif">账号与接入</h2><div class="settings-surface">
     <section class="sgroup" id="account-connections"><h3>账号连接</h3>
-      <p class="sdesc">「账号登录」用于浏览和监测作品，「创作者中心」用于读取自己的创作数据。两个入口独立保存登录状态。</p>
+      <p class="sdesc">「账号登录」用于监测作品，建议使用小号登录。「创作者中心」用于读取自己的创作数据。两个入口独立保存登录状态。</p>
       <div class="acc panel"><div class="acc-row acc-head"><span>平台</span><span>账号登录</span><span></span><span>创作者中心</span><span></span></div>
-        ${PFS.map((id) => `<div class="acc-row"><span class="acc-pf">${pfIcon(PLATFORM[id])}${PLATFORM[id]}</span>
+        ${PFS.map((id) => id === "x" ? xAccountRow() : `<div class="acc-row"><span class="acc-pf">${pfIcon(PLATFORM[id])}${PLATFORM[id]}</span>
           ${["scout", "owner"].map((role) => accountCell(accounts, id, role)).join("")}</div>`).join("")}</div>
-      <p class="muted">在 Mac 上，X 登录会打开灵感库专用的 Google Chrome。看到 X 主页后，点左上角红色按钮关闭登录窗口，灵感库会检查登录状态。</p>
       ${!accounts.youtube_oauth ? '<p class="muted">YouTube 创作者中心需要先配置 Google 桌面 OAuth 应用。</p>' : ""}
       <div id="account-progress" aria-live="polite"></div>
     </section>
 
-    <section class="sgroup" id="platform-api"><h3>X 订阅同步</h3>
-      <p class="sdesc">用于后台同步已订阅的 X 博主。令牌保存在本机钥匙串。</p>
-      ${row("X Bearer Token", D.settings.xApi.configured ? "已配置" : "待配置",
-        `<form onsubmit="event.preventDefault();updateXApi(this,false)">
-          <input class="btn" name="token" type="password" autocomplete="off" aria-label="X Bearer Token" placeholder="${D.settings.xApi.configured ? "输入新令牌" : "输入 Bearer Token"}" required>
-          <button class="btn primary">保存</button>
-          ${D.settings.xApi.configured ? '<button type="button" class="btn" onclick="updateXApi(this.form,true)">移除</button>' : ""}
-        </form>`)}
-    </section>
-
+    <section class="sgroup" id="douyin-cli"><header class="agent-section-head"><h3>抖音 CLI 授权</h3>
+      <button class="btn sm" onclick="run(openDouyinAuth)">管理授权</button></header>
+      <p class="sdesc">让 Iris 把你今天在抖音点赞或收藏的视频收进灵感库。自动收录可在 Iris 的「例行任务」中开启。</p></section>
     <section class="sgroup" id="agent-connections">
       <header class="agent-section-head"><h3>外部 Agent 接入</h3><button class="btn sm" onclick="openAgentSetup()">＋ 接入</button></header>
       <div class="panel">${connectedAgentRows()}</div>
@@ -112,14 +104,36 @@ function pageSettings() {
 
   </div>`;
 }
+function xAccountRow() {
+  const {configured, username, fans} = D.settings.xApi;
+  const status = username ? `@${esc(username)} · ${dataNumber(fans)} 位粉丝` : configured ? "已配置 API" : "待授权";
+  return `<div class="acc-row" id="x-account"><span class="acc-pf">${pfIcon(PLATFORM.x)}${PLATFORM.x}</span>
+    <span class="x-account-status">${status}</span>
+    <button class="btn sm${configured ? "" : " primary"}" onclick="openXAuthorization()" aria-label="X ${configured ? "管理授权" : "授权"}">${configured ? "管理授权" : "授权"}</button></div>`;
+}
+
+function openXAuthorization() {
+  const {configured, username} = D.settings.xApi;
+  const sheet = openOverlay(`<form class="intake" onsubmit="event.preventDefault();updateXApi(this,false)">
+    <h3 class="serif">X 授权</h3>
+    <p class="muted">用 Bearer Token 同步博主动态。填写自己的用户名后，还可以查看粉丝数。</p>
+    <label>Bearer Token<span class="input"><input name="token" type="password" autocomplete="off"
+      placeholder="${configured ? "留空沿用已保存令牌" : "输入 Bearer Token"}" ${configured ? "" : "required"}></span></label>
+    <label>我的 X 用户名（选填）<span class="input"><input name="username" placeholder="@用户名"
+      value="${esc(username || "")}" autocomplete="off" spellcheck="false"></span></label>
+    <div class="ik-foot">${configured ? '<button type="button" class="btn" onclick="updateXApi(this.form,true)">移除授权</button>' : ""}
+      <button type="button" class="btn ghost" onclick="closeOverlay()">取消</button>
+      <button class="btn primary">验证并保存</button></div></form>`, "intake-sheet");
+  sheet.querySelector("input").focus();
+}
 function updateXApi(form, remove) {
   run(async () => {
     const result = await request("/settings/x-api", remove ? "DELETE" : "PUT",
-      remove ? undefined : {token: form.elements.token.value});
-    form.reset();
+      remove ? undefined : {token: form.elements.token.value, username: form.elements.username.value.trim()});
+    if (form.isConnected) closeOverlay();
     D.settings.xApi = result;
     render();
-    toast(remove ? "已移除 X API 令牌" : "已保存，下次同步时使用 X API");
+    toast(remove ? "已移除 X API 令牌" : "X API 已验证并保存");
   });
 }
 function settingInput(id, value, placeholder = "", type = "text", list = "") {
@@ -234,3 +248,37 @@ function exportContent(format) {
   link.href = "/api/v1/export?" + query;
   link.click();
 }
+
+async function openDouyinAuth() {
+  const state = await request("/douyin-cli/status");
+  openOverlay(`<div class="intake"><h3 class="serif">抖音 CLI 授权</h3>
+    <p>${state.connected ? "抖音已连接。可以回到 Iris，发送「把我今天在抖音点赞和收藏的视频收进灵感库」。" : "连接后，Iris 可以按你的要求收录抖音点赞和收藏。抖音会请求此版本的默认权限。"}</p>
+    <div class="ik-foot"><button class="btn" onclick="closeOverlay()">关闭</button>
+    <button class="btn primary" onclick="run(() => beginDouyinAuth(this,${!state.installed}))">${state.installed ? "扫码授权" : "安装官方 CLI 并授权"}</button></div></div>`, "intake-sheet");
+}
+
+async function beginDouyinAuth(button, install) {
+  button.disabled = true;
+  try {
+    if (install) await request("/douyin-cli/install", "POST");
+    const data = await request("/douyin-cli/auth/begin", "POST");
+    if (!button.isConnected) return;
+    if (data.status === "success") { closeOverlay(); toast("抖音已授权"); return; }
+    openOverlay(`<div class="intake"><h3 class="serif">用抖音扫一扫</h3>
+      <img style="width:220px;max-width:100%;margin:auto" src="${esc(data.qr)}" alt="本次抖音授权二维码">
+      <p>请在抖音内确认授权。<a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener">CLI 使用说明</a></p>
+      <div class="ik-foot"><button class="btn" onclick="closeOverlay()">取消</button>
+      <button class="btn primary" onclick="run(() => completeDouyinAuth(this))">已确认</button></div></div>`, "intake-sheet");
+  } finally { button.disabled = false; }
+}
+
+async function completeDouyinAuth(button) {
+  button.disabled = true;
+  try {
+    const data = await request("/douyin-cli/auth/complete", "POST");
+    if (!button.isConnected) return;
+    if (data.status === "pending") { toast("仍在等待手机确认"); return; }
+    closeOverlay(); toast("抖音已授权");
+  } finally { button.disabled = false; }
+}
+

@@ -161,7 +161,7 @@ async function changeRouteData() {
   if (["overview", "data"].includes(route.name)) {
     const page = route.name;
     const range = page === "data" ? dcRange : "7";
-    const accounts = await request("/own/overview?days=" + range);
+    const accounts = await request("/own/overview?days=" + range + (page === "data" ? "&performance=true" : ""));
     if (route.name === page && page === "overview") D.overviewAccounts = accounts;
     if (route.name === page && page === "data" && dcRange === range) D.accounts = accounts;
   }

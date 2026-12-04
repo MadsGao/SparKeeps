@@ -5,7 +5,7 @@ import json
 import re
 import time
 
-from . import db, iris_search, iris_turn, jobs, llm
+from . import db, douyin_cli, iris_douyin, iris_schedule, iris_search, iris_turn, jobs, llm
 
 CHUNK_SIZE = 10000
 
@@ -418,7 +418,47 @@ async def answer(job_id, payload):
     cards = None
     iris = bool(engine or payload.get("request_id"))
     evidence = []
-    if iris:
+    local_dispatch = not engine or payload.get("routine_id")
+    sources = douyin_cli.required_sources(question) if iris and local_dispatch else []
+    can_propose = iris and not payload.get("routine_id")
+    proposal = iris_schedule.propose(question) if can_propose and local_dispatch else None
+    auth_gate = None
+    tool_state = {}
+    if sources and not proposal and not payload.get("douyin_plan"):
+        auth_gate = await douyin_cli.access(sources)
+    if auth_gate:
+        model, response = "Iris", {"answer": "连接抖音后，我会继续刚才的请求。"}
+    elif proposal:
+        model = "Iris"
+        response = {"answer": "确认后，我会按这个时间执行。"}
+    elif sources:
+        jobs.progress(job_id, "读取抖音" + "、".join(douyin_cli.SOURCES[s] for s in sources))
+        model = "douyin-open-cli"
+        if plan := payload.get("douyin_plan"):
+            identity = (await douyin_cli.call("auth", "status")).get("open_id")
+            if not identity or identity != plan.get("account"):
+                raise jobs.JobError("DOUYIN_ACCOUNT", "请重新连接原抖音账号。")
+            end = time.time()
+            total = 0
+            for source in sources:
+                posts = await douyin_cli.collect(source, plan["since"][source], end)
+                with db.connect(write=True) as conn:
+                    total += douyin_cli.store_posts(conn, posts, source)
+                    plan["since"][source] = end
+                    conn.execute("UPDATE iris_routines SET legacy_plan=? WHERE id=? AND updated=?",
+                                 (db.pack(plan), payload["routine_id"], payload["updated"]))
+            reply = f"抖音同步完成，新增入库 {total} 条。"
+        else:
+            try:
+                reply = await douyin_cli.today_result(question, sources)
+            except jobs.JobError as exc:
+                if exc.code != "DOUYIN_AUTH":
+                    raise
+                auth_gate, reply = "revoked", "抖音授权已失效，扫码后可以继续收录。"
+        response = {"answer": reply, "citations": []}
+    elif iris and not engine and douyin_cli.asks_cli_info(question):
+        model, response = "douyin-open-cli", {"answer": await douyin_cli.iris_connection_info()}
+    elif iris:
         cards = iris_search.find_cards(question, content_id)
         if cards is None and not content_id:
             cards = iris_search.related_works(question) or None
@@ -465,6 +505,40 @@ async def answer(job_id, payload):
             {**inputs, "source_type": kind, "has_source": bool(blocks), "history": history,
              "selection": payload.get("selection")}, question,
         )
+    if model == "douyin-open-cli" and response.get("action"):
+        action = response["action"]
+        sources = douyin_cli.tool_sources(response)
+        tool = {"action": action, "sources": sources}
+        if action == "douyin_import_listed":
+            previous = next((t["douyin_records"] for t in reversed(recent) if "douyin_records" in t), [])
+            records = douyin_cli.selected_records(response.get("indices"), previous)
+            tool = {"action": action, "records": records, "sources": list(dict.fromkeys(r["source"] for r in records))}
+        if not tool["sources"]:
+            response = {"answer": "请告诉我要处理哪些抖音记录，或先让我列出今天的收藏或点赞。"}
+        else:
+            tool_state = {"douyin_tool": tool, "douyin_window": [douyin_cli.midnight(), time.time()]}
+            jobs.progress(job_id, "检查抖音授权")
+            try:
+                auth_gate = await douyin_cli.access(tool["sources"])
+                reply = "连接抖音后，我会继续刚才的请求。" if auth_gate else await douyin_cli.run_chat_tool(tool_state)
+            except jobs.JobError as exc:
+                if exc.code != "DOUYIN_AUTH":
+                    raise
+                auth_gate, reply = "revoked", "抖音授权已失效，扫码后可继续。"
+            response = {"answer": reply}
+    if can_propose and not proposal and response.get("routine_proposal"):
+        proposal = iris_schedule.from_model(response["routine_proposal"])
+        if proposal and isinstance(response["routine_proposal"].get("tool"), dict):
+            prompt = douyin_cli.task_prompt(response["routine_proposal"]["tool"])
+            if prompt:
+                proposal["prompt"] = prompt
+            else:
+                proposal = None
+        response["answer"] = "确认后，我会按这个时间执行。" if proposal else "请告诉我每周哪几天、几点执行，以及要做的事。"
+    if proposal and (needs := douyin_cli.required_sources(proposal["prompt"])):
+        auth_gate = await douyin_cli.access(needs)
+        if auth_gate:
+            response["answer"] = "这项任务需要读取抖音数据。授权后，你可以继续确认任务。"
     reply = nonempty(response.get("answer"), 16000)
     if not reply:
         raise jobs.JobError("LLM_FORMAT", "模型未返回可用的回答，请重试。")
@@ -479,6 +553,15 @@ async def answer(job_id, payload):
             references.append(reference)
     turn = {"id": job_id, "title": title, "question": question, "selection": payload.get("selection"),
             "answer": reply, "selection_time": payload.get("selection_time"), "citations": references, "version": version, "model": model}
+    if isinstance(response.get("command"), iris_douyin.PreparedCommand):
+        turn["douyin_command"] = {**response["command"], "state": "pending"}
+    turn.update(tool_state)
+    if auth_gate:
+        turn["douyin_gate"] = auth_gate
+        if not proposal and not tool_state:
+            turn["douyin_window"] = [douyin_cli.midnight(), time.time()]
+    if proposal:
+        turn["routine_proposal"] = proposal
     if iris:
         turn.update(engine=engine, cards=cards or [])
     with db.connect(write=True) as connection:

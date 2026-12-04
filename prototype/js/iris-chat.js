@@ -97,7 +97,7 @@ class IrisChatTools extends HTMLElement {
       picker.name = compact ? "" : "iris-tools";
       if (compact) slot.append(picker);
       else menu.before(picker);
-      summary.title = compact ? "更多" : "对话菜单";
+      summary.title = compact ? "更多" : "对话与例行任务";
       summary.setAttribute("aria-label", summary.title);
       summary.innerHTML = ic(compact ? "more" : "list");
     };
@@ -117,23 +117,210 @@ function irisHead() {
     <button class="ibtn" aria-label="关闭抽屉" onclick="closeDrawer()">${ic("x")}</button></div></iris-chat-tools>
     <button class="companion-portrait" title="助理形象" aria-label="助理形象" onclick="run(editIrisLook)">${ghostMarkup()}<strong data-iris-name>${esc(irisProfile.name)}</strong></button></header>`;
 }
-async function loadChatMenu() {
+let irisList = "chats";
+async function loadChatMenu(section = irisList) {
+  irisList = section;
   const menu = $(".chat-options");
   if (!menu) return;
   const requestTag = Symbol();
   menu.requestTag = requestTag;
-  menu.innerHTML = '<button onclick="switchIrisChat()">＋ 新对话</button>';
-  const chats = await request("/iris/chats");
+  const chats = section === "chats";
+  menu.innerHTML = `<div class="iris-list-switch">
+    <button aria-pressed="${chats}" onclick="run(() => loadChatMenu('chats'))">对话</button>
+    <button aria-pressed="${!chats}" onclick="run(() => loadChatMenu('routines'))">例行任务</button></div>
+    ${chats ? '<button class="iris-list-add" onclick="switchIrisChat()">＋ 新对话</button>' : ""}
+    <div class="iris-list-items"></div>`;
+  const entries = await request(chats ? "/iris/chats" : "/iris/routines");
   if (!menu.isConnected || menu.requestTag !== requestTag) return;
-  for (const c of chats) {
+  const list = menu.querySelector(".iris-list-items");
+  for (const entry of entries) {
     const b = document.createElement("button");
-    b.textContent = c.title;
-    b.title = c.title;
-    b.setAttribute("aria-current", String(c.id === activeIrisId));
-    b.onclick = () => switchIrisChat(c.id);
-    menu.append(b);
+    if (chats) {
+      b.textContent = entry.title;
+      b.setAttribute("aria-current", String(entry.id === activeIrisId));
+      b.onclick = () => switchIrisChat(entry.id);
+    } else {
+      b.className = "iris-alarm-row";
+      b.innerHTML = `${ic("alarm")}<time>${esc(entry.clock)}</time><span>${esc(entry.name)}</span>`;
+      b.setAttribute("aria-label", entry.clock + " " + entry.name);
+      b.onclick = () => routineDetail(entry);
+      b.oncontextmenu = event => {
+        event.preventDefault();
+        routineContext(b, entry, event.clientX, event.clientY);
+      };
+    }
+    b.title = chats ? entry.title : entry.name;
+    list.append(b);
   }
-  if (currentFid()) menu.insertAdjacentHTML("beforeend", '<button onclick="openDrawer(\'history\')">作品历史分析</button>');
+  if (!entries.length) list.innerHTML = `<p class="muted">${chats ? "暂无历史对话" : "在对话里告诉 Iris，什么时候做什么。"}</p>`;
+  if (chats && currentFid()) list.insertAdjacentHTML("beforeend", '<button onclick="openDrawer(\'history\')">作品历史分析</button>');
+}
+
+const routineDays = ["一","二","三","四","五","六","日"];
+function routineTime(task) {
+  return (task.weekdays.length === 7 ? "每天" : "周" + task.weekdays.map(d => routineDays[d - 1]).join("、")) + " " + task.clock;
+}
+function routineState(task) {
+  if (task.auth_gate) return "等待抖音授权";
+  return ({queued:"待执行", running:"执行中", done:"已完成", failed:"未完成", waiting:"等待中"})[task.state] || "";
+}
+function routineDetail(task) {
+  const sheet = openOverlay(`<div class="intake"><h3 class="serif">${esc(task.name)}</h3>
+    <b>${esc(routineTime(task))}（北京时间）</b>
+    <p>每周 ${task.weekdays.length} 次${task.enabled ? "" : " · 已暂停"}</p>
+    <p>${esc(task.prompt)}</p>
+    ${task.state ? `<details><summary>最近执行 · ${routineState(task)}</summary><p>${esc(task.answer || task.error || routineState(task))}</p></details>` : ""}
+    ${task.auth_gate ? '<button class="btn primary" data-resume>在对话中继续授权</button>' : ""}
+    <div class="ik-foot"><button class="btn" data-edit>编辑</button><button class="btn" onclick="closeOverlay()">关闭</button></div></div>`, "intake-sheet");
+  const resume = sheet.querySelector("[data-resume]");
+  if (resume) resume.onclick = () => { closeOverlay(); switchIrisChat("routine-" + task.id); };
+  sheet.querySelector("[data-edit]").onclick = () => editIrisRoutine(task);
+}
+
+function routineContext(trigger, task, x, y) {
+  document.querySelector(".iris-routine-context")?.remove();
+  const menu = document.createElement("div"), del = document.createElement("button");
+  menu.className = "iris-routine-context";
+  menu.setAttribute("role","menu");
+  del.setAttribute("role","menuitem");
+  del.textContent = "删除例行任务";
+  menu.append(del);
+  document.body.append(menu);
+  const rect = trigger.getBoundingClientRect();
+  menu.style.left = Math.max(4, Math.min(x || rect.left, innerWidth-menu.offsetWidth-4)) + "px";
+  menu.style.top = Math.max(4, Math.min(y || rect.bottom, innerHeight-menu.offsetHeight-4)) + "px";
+  del.focus();
+  del.onblur = () => queueMicrotask(() => menu.remove());
+  del.onkeydown = event => { if (event.key === "Escape") { menu.remove(); trigger.focus(); } };
+  del.onclick = () => run(async () => {
+    await request("/iris/routines/" + encodeURIComponent(task.id), "DELETE");
+    menu.remove();
+    for (const chat of irisSessions.values()) {
+      const turn = chat.turns.find(t => t.id === task.id);
+      if (turn?.routine_proposal) turn.routine_proposal.state = "deleted";
+    }
+    if (visibleChat()) renderIrisChat(true);
+    await loadChatMenu("routines");
+    toast("已删除例行任务");
+  });
+}
+
+const irisAuthCards = new Map();
+function authCard(turn) {
+  if (!turn.douyin_gate) return "";
+  const view = irisAuthCards.get(turn.id) || {};
+  const install = turn.douyin_gate === "install";
+  const detail = view.error || view.note || (install ? "本机尚未安装抖音 CLI。" :
+    ["revoked","expired"].includes(turn.douyin_gate) ? "抖音授权已过期，请重新扫码。" : "需要抖音授权才能读取你的点赞或收藏。");
+  const action = view.qr ? "complete" : install ? "install" : "begin";
+  const label = view.busy ? "请稍候…" : view.qr ? "已扫码，继续" : install ? "安装并获取二维码" : "获取二维码";
+  return `<section class="iris-proposal iris-auth-card"><header>${pfIcon("抖音")}<b>抖音授权</b></header>
+    <p role="status">${esc(detail)}</p>
+    ${view.qr ? `<img class="iris-auth-qr" src="${esc(view.qr)}" alt="用抖音扫一扫，授权本次读取">
+      <small>请用抖音扫一扫，在手机上确认。<a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener">CLI 使用说明</a></small>` : ""}
+    <div><button class="btn primary" data-auth="${action}" ${view.busy?"disabled":""}>${label}</button>
+    <button class="btn" data-auth="cancel" ${view.busy?"disabled":""}>取消</button></div></section>`;
+}
+async function irisAuthorize(chat, turn, action) {
+  const current = () => chat.turns.find(t => t.id === turn.id) || turn;
+  const view = irisAuthCards.get(turn.id) || {};
+  if (view.busy || !current().douyin_gate) return;
+  view.busy = true;
+  view.error = "";
+  irisAuthCards.set(turn.id, view);
+  const draw = () => { if (chat === irisSession()) renderIrisChat(true); };
+  draw();
+  try {
+    if (action === "install") {
+      await request("/douyin-cli/install", "POST");
+      current().douyin_gate = "authorize";
+      action = "begin";
+    }
+    const data = await request("/iris/routines/authorization/" + encodeURIComponent(turn.id) + "/" + action, "POST");
+    if (data.turn) {
+      const item = current();
+      delete item.douyin_gate;
+      Object.assign(item, data.turn);
+      irisAuthCards.delete(turn.id);
+    } else if (data.gate) {
+      current().douyin_gate = data.gate;
+    } else {
+      if (data.qr) view.qr = data.qr;
+      view.note = action === "complete" ? "还在等待手机确认。请确认后再点「已扫码，继续」。" : "请用抖音扫描下方二维码。";
+    }
+  } catch (error) {
+    view.error = error.message;
+    view.qr = null;
+  } finally { view.busy = false; draw(); }
+}
+
+function douyinCommandCard(turn) {
+  const cmd = turn.douyin_command;
+  if (!cmd || cmd.state !== "pending") return "";
+  return `<section class="iris-proposal"><header><b>抖音操作</b></header><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(cmd.args.join("\n"))}</pre>
+    <div><button class="btn primary" data-cli="confirm">确认执行</button><button class="btn" data-cli="dismiss">取消</button></div></section>`;
+}
+
+function proposalCard(turn) {
+  const task = turn.routine_proposal;
+  if (!task || turn.douyin_gate) return "";
+  const state = {confirmed:"已创建", dismissed:"已取消", deleted:"已删除"}[task.state];
+  return `<section class="iris-proposal"><header>${ic("alarm")}<b>例行任务</b></header>
+    <strong>${esc(routineTime(task))}</strong><small>北京时间 · 每周 ${task.weekdays.length} 次</small>
+    <p>${esc(task.prompt)}</p>${state ? `<footer>${state}</footer>` :
+    '<div><button class="btn primary" data-decision="confirm">确认创建</button> <button class="btn" data-decision="dismiss">取消</button></div>'}</section>`;
+}
+async function decideProposal(button, chat, turn) {
+  button.disabled = true;
+  try {
+    const updated = await request("/iris/routines/proposals/" + encodeURIComponent(turn.id) + "/" + button.dataset.decision, "POST");
+    if (updated.gate) {
+      const item = chat.turns.find(t => t.id === turn.id) || turn;
+      item.douyin_gate = updated.gate;
+      if (chat === irisSession()) renderIrisChat(true);
+      if (updated.gate !== "install") await irisAuthorize(chat, item, "begin");
+      return;
+    }
+    turn.routine_proposal = updated;
+    const current = chat.turns.find(item => item.id === turn.id);
+    if (current) current.routine_proposal = updated;
+    if (chat === irisSession()) renderIrisChat(true);
+    if ($(".chat-menu[open]") && irisList === "routines") await loadChatMenu("routines");
+  } finally { button.disabled = false; }
+}
+
+function editIrisRoutine(task) {
+  const value = task;
+  const sheet = openOverlay(`<form class="intake iris-routine-form">
+    <h3 class="serif">编辑例行任务</h3>
+    <label>任务名称<input class="btn" name="name" required maxlength="100" value="${esc(value.name)}"></label>
+    <label>让 Iris 做什么<textarea name="prompt" required maxlength="2000" rows="3" placeholder="输入执行指令">${esc(value.prompt)}</textarea></label>
+    <label>执行时间（北京时间）<input class="btn" type="time" name="clock" required value="${esc(value.clock)}"></label>
+    <fieldset><legend>重复日期</legend>${routineDays.map((d,i)=>`<label><input type="checkbox" name="day" value="${i+1}" ${value.weekdays.includes(i+1)?"checked":""}>周${d}</label>`).join("")}</fieldset>
+    <label><input name="enabled" type="checkbox" ${value.enabled?"checked":""}> 启用任务</label>
+    <small class="muted">灵感库工作台打开且后台运行时，到点执行。</small>
+    ${value.state ? `<details><summary>最近执行 · ${esc(dateText(value.ran))} · ${routineState(value)}</summary><p class="routine-result">${esc(value.answer || value.error || routineState(value))}</p></details>` : ""}
+    <div class="ik-foot">
+    <button class="btn" type="button" onclick="closeOverlay()">取消</button><button class="btn primary">保存</button></div>
+    </form>`, "intake-sheet");
+  const form = sheet.querySelector("form");
+  form.elements.name.focus();
+  const endpoint = "/iris/routines" + "/" + encodeURIComponent(task.id);
+  async function commit(method, body) {
+    const buttons = [...form.querySelectorAll("button")];
+    buttons.forEach(b => b.disabled = true);
+    try {
+      await request(endpoint, method, body);
+      if (form.isConnected) closeOverlay();
+      await loadChatMenu("routines");
+    } finally { buttons.forEach(b => b.disabled = false); }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    const data = new FormData(form), weekdays = data.getAll("day").map(Number);
+    if (!weekdays.length) return toast("请选择至少一个重复日期");
+    run(() => commit("PUT", {name:data.get("name"), prompt:data.get("prompt"), clock:data.get("clock"), weekdays, enabled:data.has("enabled")}));
+  };
 }
 function switchIrisChat(id = crypto.randomUUID()) {
   const drawer = $(".drawer.on");
@@ -370,7 +557,7 @@ function renderIrisChat(restore = false, arrivedId = null) {
     const refs = (t.citations || []).map((ref,j) => `<button class="work-citation" onclick="run(() => visitTurn(${i},${j}))"><q>${esc(ref.quote)}</q>
       <small>${ref.ref ? esc(ref.title + " · " + ref.label) : ref.source === "transcript" ? mmss(ref.start) : ref.source === "article" ? "正文第 " + (ref.index + 1) + " 段" : "作品简介"} ↗</small></button>`).join("");
     const html = `${questionBubble(t)}
-      <div class="iris-reply"><p class="chat-answer">${esc(t.answer)}</p></div>${resultCards(t.cards, i)}${refs}`;
+      <div class="iris-reply"><p class="chat-answer">${esc(t.answer)}</p></div>${authCard(t)}${douyinCommandCard(t)}${proposalCard(t)}${resultCards(t.cards, i)}${refs}`;
     const node = existing.get(key) || document.createElement("article");
     existing.delete(key);
     if (node.rendered !== html) {
@@ -378,11 +565,30 @@ function renderIrisChat(restore = false, arrivedId = null) {
       node.className = "work-chat-turn";
       node.dataset.turn = key;
       node.innerHTML = html;
+      for (const button of node.querySelectorAll("[data-cli]")) {
+        button.onclick = () => run(async () => {
+          button.disabled = true;
+          try {
+            const updated = await request("/iris/routines/command/" + encodeURIComponent(t.id) + "/" + button.dataset.cli, "POST");
+            Object.assign(t, updated);
+            if (chat === irisSession()) renderIrisChat(true);
+          } finally { button.disabled = false; }
+        });
+      }
+      for (const button of node.querySelectorAll("[data-auth]")) {
+        button.onclick = () => run(() => irisAuthorize(chat, t, button.dataset.auth));
+      }
+      for (const button of node.querySelectorAll("[data-decision]")) {
+        button.onclick = () => run(() => decideProposal(button, chat, t));
+      }
       node.rendered = html;
       if (node !== cursor) log.insertBefore(node, cursor);
       const gallery = $(".gallery", node);
       if (gallery) gallery.scrollLeft = left;
       if (key === arrivedId) arrival = node;
+      if (t.douyin_gate && t.douyin_gate !== "install" && i === chat.turns.length - 1 && !irisAuthCards.has(t.id)) {
+        queueMicrotask(() => { if (node.isConnected && chat === irisSession()) run(() => irisAuthorize(chat,t,"begin")); });
+      }
     } else if (node !== cursor) log.insertBefore(node, cursor);
     cursor = node.nextElementSibling;
   });

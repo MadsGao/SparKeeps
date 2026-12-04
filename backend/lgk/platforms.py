@@ -886,33 +886,38 @@ def x_api_token():
     return keyring.get_password("lingganku", db.credential_key("x-api"))
 
 
-async def x_api_creator_posts(identity, token):
-    async def read(client, path, params):
-        try:
-            response = await client.get(path, params=params)
-            if response.is_error:
-                message = {
-                    401: "X API 令牌无效，请在设置中更新 Bearer Token。",
-                    402: "X API 额度不足，请检查开发者账户余额。",
-                    403: "X API 拒绝读取，请检查应用权限及账号可见性。",
-                    404: "X API 找不到这个博主，请检查用户名。",
-                    429: "X API 已达到频率限制，请稍后重试。",
-                }.get(response.status_code, f"X API 读取失败（{response.status_code}）。")
-                raise jobs.JobError("X_API_ERROR", message)
-            result = response.json()
-            if result.get("errors") and not result.get("data"):
-                raise jobs.JobError("X_API_ERROR", "X API 未返回可读取的数据，请检查账号及应用权限。")
-            return result
-        except (httpx.HTTPError, ValueError) as exc:
-            raise jobs.JobError("X_API_ERROR", "暂时无法读取 X API，请稍后重试。") from exc
+async def x_api_read(client, path, params):
+    try:
+        response = await client.get(path, params=params)
+        if response.is_error:
+            message = {
+                401: "X API 令牌无效，请在设置中更新 Bearer Token。",
+                402: "X API 额度不足，请检查开发者账户余额。",
+                403: "X API 拒绝读取，请检查应用权限及账号可见性。",
+                404: "X API 找不到这个博主，请检查用户名。",
+                429: "X API 已达到频率限制，请稍后重试。",
+            }.get(response.status_code, f"X API 读取失败（{response.status_code}）。")
+            raise jobs.JobError("X_API_ERROR", message)
+        result = response.json()
+        if result.get("errors") and not result.get("data"):
+            raise jobs.JobError("X_API_ERROR", "X API 未返回可读取的数据，请检查账号及应用权限。")
+        return result
+    except (httpx.HTTPError, ValueError) as exc:
+        raise jobs.JobError("X_API_ERROR", "暂时无法读取 X API，请稍后重试。") from exc
 
-    async with httpx.AsyncClient(base_url="https://api.x.com/2/", timeout=15,
-                                 headers={"Authorization": f"Bearer {token}"}) as client:
-        lookup = await read(client, f"users/by/username/{identity}", {"user.fields": "description,profile_image_url"})
+
+def x_api_client(token):
+    return httpx.AsyncClient(base_url="https://api.x.com/2/", timeout=15,
+                             headers={"Authorization": f"Bearer {token}"})
+
+
+async def x_api_creator_posts(identity, token):
+    async with x_api_client(token) as client:
+        lookup = await x_api_read(client, f"users/by/username/{identity}", {"user.fields": "description,profile_image_url"})
         user = lookup.get("data") or {}
         if not user.get("id") or not user.get("username"):
             raise jobs.JobError("X_API_ERROR", "X API 未返回博主资料。")
-        result = await read(client, f"users/{user['id']}/tweets", {
+        result = await x_api_read(client, f"users/{user['id']}/tweets", {
             "max_results": 20, "exclude": "retweets,replies", "tweet.fields": "created_at,note_tweet,attachments",
             "expansions": "attachments.media_keys", "media.fields": "type,url,preview_image_url",
         })
@@ -936,8 +941,9 @@ async def x_api_creator_posts(identity, token):
 async def creator_posts(platform, identity, url):
     if platform == "x":
         token = await asyncio.to_thread(x_api_token)
-        if token:
-            return await x_api_creator_posts(identity, token)
+        if not token:
+            raise jobs.JobError("X_API_REQUIRED", "请在设置中配置 X API 以同步博主。")
+        return await x_api_creator_posts(identity, token)
     if platform == "bilibili":
         return await bilibili_creator_posts(identity, url)
     if platform == "douyin":

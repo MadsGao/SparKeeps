@@ -80,6 +80,7 @@
 
 #account-connections { scroll-margin-top: 76px; }
 
+.x-account-status { grid-column: 2 / 5; overflow-wrap: anywhere; }
 .account-cell-status { display: grid; min-width: 0; gap: 3px; }
 .account-cell-status b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 

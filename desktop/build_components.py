@@ -1,6 +1,7 @@
 """Build the public runtime and its independently installable archives."""
 import hashlib
 import json
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,10 @@ import zipfile
 from pathlib import Path
 
 resources = Path(sys.argv[1]).resolve()
-output = Path("dist/light-7").resolve()
+with Path("desktop/Info.plist").open("rb") as stream:
+    info = plistlib.load(stream)
+version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+output = Path(f"dist/light-{build}").resolve()
 output.mkdir(exist_ok=True)
 site = resources / "python/lib/python3.12/site-packages"
 if sys.version_info[:2] != (3, 12):
@@ -21,15 +25,15 @@ manifest = {}
 
 
 def archive(name, directory):
-    filename = f"SparKeeps-0.1.2-7-{name}-arm64.tar.gz"
+    filename = f"SparKeeps-{version}-{build}-{name}-arm64.tar.gz"
     path = output / filename
     with tarfile.open(path, "w:gz", compresslevel=5) as tar:
         for child in sorted(directory.iterdir()):
             tar.add(child, arcname=child.name)
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    manifest[name] = dict(version="7", minimum="13.5", bytes=path.stat().st_size,
-                          sha256=digest, url=f"https://github.com/MadsGao/SparKeeps/releases/download/v0.1.2/{filename}")
+    manifest[name] = dict(version=build, minimum="13.5", bytes=path.stat().st_size,
+                          sha256=digest, url=f"https://github.com/MadsGao/SparKeeps/releases/download/v{version}/{filename}")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -52,8 +56,8 @@ with tempfile.TemporaryDirectory() as tmp:
     browser = root / "browser"
     browser.mkdir()
     revision = json.loads((driver / "driver/package/browsers.json").read_text())["browsers"]
-    build = next(item["revision"] for item in revision if item["name"] == "chromium")
-    folder = Path("data/browser-engines") / f"chromium-{build}"
+    chromium_revision = next(item["revision"] for item in revision if item["name"] == "chromium")
+    folder = Path("data/browser-engines") / f"chromium-{chromium_revision}"
     shutil.copytree(folder, browser / folder.name, symlinks=True)
     archive("browser", browser)
     asr = root / "asr"

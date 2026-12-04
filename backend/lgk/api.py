@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import secrets
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, Response, Up
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, metrics, obsidian, platforms, reading, speech, work_ai
+from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, metrics, work_reports, obsidian, platforms, reading, speech, work_ai
 
 router = APIRouter(prefix="/api/v1")
 SESSION = "lgk_session"
@@ -295,7 +296,7 @@ def iris_passage(ref: str, offset: int = Query(0, ge=0)):
 
 @router.get("/iris/chats")
 def iris_chats():
-    return db.rows("SELECT * FROM iris_chats ORDER BY updated DESC,id")
+    return db.rows("SELECT * FROM iris_chats WHERE id NOT LIKE 'routine-%' ORDER BY updated DESC,id")
 
 
 @router.get("/iris/chats/{chat_id}")
@@ -646,28 +647,47 @@ async def local_transcribe(file: UploadFile = File()):
 
 
 class XApiSettings(BaseModel):
-    token: str = Field(max_length=4096)
+    token: str = Field(default="", max_length=4096)
+    username: str | None = Field(default=None, max_length=64)
 
 
 @router.get("/settings/x-api")
 def x_api_status():
-    return {"configured": bool(platforms.x_api_token())}
+    profile = db.setting("x-profile") or {}
+    return {"configured": bool(platforms.x_api_token()), "username": profile.get("identity", ""),
+            "fans": profile.get("fans")}
 
 
 @router.put("/settings/x-api")
-def save_x_api(body: XApiSettings):
-    token = body.token.strip()
-    if not token or not token.isascii() or not all(33 <= ord(char) <= 126 for char in token):
-        raise HTTPException(400, "请输入有效的 Bearer Token。")
-    keyring.set_password("lingganku", db.credential_key("x-api"), token)
-    return {"configured": True}
+async def save_x_api(body: XApiSettings):
+    async with metrics.x_settings_lock:
+        entered = (body.username if body.username is not None else
+                    (db.setting("x-profile") or {}).get("identity", "")).strip()
+        username = entered.removeprefix("@")
+        if entered and not re.fullmatch(r"[A-Za-z0-9_]{1,15}", username):
+            raise HTTPException(400, "请输入有效的 X 用户名。")
+        token = body.token.strip() or platforms.x_api_token()
+        if not token or not all(33 <= ord(char) <= 126 for char in token):
+            raise HTTPException(400, "请输入有效的 Bearer Token。")
+        try:
+            profile = await metrics.x_profile(username or "XDevelopers", token)
+        except jobs.JobError as exc:
+            raise HTTPException(400, exc.message) from exc
+        if body.token.strip():
+            keyring.set_password("lingganku", db.credential_key("x-api"), token)
+        with db.connect(write=True) as connection:
+            db.set_value(connection, "x-profile", profile if username else None)
+        return x_api_status()
 
 
 @router.delete("/settings/x-api")
-def remove_x_api():
-    if platforms.x_api_token():
-        keyring.delete_password("lingganku", db.credential_key("x-api"))
-    return {"configured": False}
+async def remove_x_api():
+    async with metrics.x_settings_lock:
+        if platforms.x_api_token():
+            keyring.delete_password("lingganku", db.credential_key("x-api"))
+        with db.connect(write=True) as connection:
+            db.set_value(connection, "x-profile", None)
+        return x_api_status()
 
 
 class ModelRoute(BaseModel):
@@ -821,8 +841,18 @@ def open_login(platform: str, role: Literal["scout", "owner"]):
 
 
 @router.get("/own/overview")
-def data_center(days: Literal["7", "30"] = "7"):
-    return metrics.overview(int(days), include_works=True)
+def data_center(days: Literal["7", "30"] = "7", performance: bool = False):
+    return metrics.overview(int(days), include_works=True, performance=performance)
+
+
+@router.get("/own/{platform}/works/{work_id}/report")
+def work_report(platform: str, work_id: str):
+    return work_reports.cached(platform, work_reports.current_owner(platform, work_id), work_id)
+
+
+@router.post("/own/{platform}/works/{work_id}/report")
+async def refresh_work_report(platform: str, work_id: str):
+    return await work_reports.refresh(platform, work_id)
 
 
 @router.post("/own/{platform}/refresh", status_code=202)

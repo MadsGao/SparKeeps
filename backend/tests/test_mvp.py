@@ -358,7 +358,67 @@ def test_bili_archives_counts_only_recent_works():
     assert snapshot["value"] == 23
     assert snapshot["metric"] == "cumulative_views"
     assert snapshot["coverage"] == "1 条区间发布作品的累计播放量"
-    assert snapshot["works"] == [{"title": "近期发布的作品", "day": metrics.creator_day(now.timestamp()), "views": 23}]
+    assert {w["id"] for w in snapshot["inventory"]} == {"BVrecent", "BVold"}
+    assert snapshot["works"] == [{"id": "BVrecent", "title": "近期发布的作品", "day": metrics.creator_day(now.timestamp()),
+                                  "kind": "视频", "published": now.timestamp(), "views": 23}]
+
+
+def test_work_history_is_scoped_and_handles_legacy_counts(database):
+    from datetime import date
+    from lgk import work_metrics
+
+    today = date(2026, 12, 4)
+    day = today.isoformat()
+    work = work_metrics.publication("123", "同标题", 42, day, "视频", views=100)
+    with db.connect(write=True) as conn:
+        for captured, views in [(3601, 98), (3700, 100), (3699, 99), (7201, 101)]:
+            work_metrics.record(conn, "douyin", {"identity": "me", "works": [{**work, "views": views}],
+                                                 "captured_at": captured})
+        for platform, identity in [("bilibili", "me"), ("douyin", "other")]:
+            work_metrics.record(conn, platform, {"identity": identity, "works": [{**work, "views": 12}],
+                                                 "captured_at": 4000})
+        work_metrics.record(conn, "douyin", {"identity": "me", "captured_at": 7201, "works": [
+            {**work, "id": "456", "views": None}, {**work, "id": "old", "day": "2026-11-01"}]})
+    legacy = {"captured_at": 3600, "works": [{"title": "同标题", "day": day, "views": 30},
+                                             {"title": "缓存作品", "day": day, "views": 0}]}
+    rows = work_metrics.recent("douyin", "me", legacy, 7, today)
+    assert len(rows) == 3
+    assert next(r for r in rows if r.get("id") == "123")["history"] == [[3601, 98], [3699, 99], [3700, 100], [7201, 101]]
+    assert next(r for r in rows if r.get("id") == "456")["history"] == []
+    assert next(r for r in rows if r["title"] == "缓存作品")["history"] == [[3600, 0]]
+
+
+def test_owner_post_metrics_preserve_missing_and_zero(monkeypatch):
+    import httpx
+    from lgk import metrics
+
+    def respond(request):
+        path = request.url.path
+        if path.endswith("/tweets"):
+            assert request.url.params["exclude"] == "retweets,replies"
+            return httpx.Response(200, json={"data": [{"id": "1", "created_at": "2026-12-03T23:30:00Z",
+                "text": "短文", "public_metrics": {"like_count": 0}, "note_tweet": {"text": "完整文字"}}]})
+        if path.endswith("/playlistItems"):
+            return httpx.Response(200, json={"items": [{"contentDetails": {"videoId": "abc"}}]})
+        assert path.endswith("/videos") and request.url.params["id"] == "abc"
+        return httpx.Response(200, json={"items": [{"id": "abc",
+            "snippet": {"title": "视频标题", "publishedAt": "2026-12-03T23:30:00Z"}, "statistics": {"viewCount": "0"}}]})
+
+    def client(*_):
+        return httpx.AsyncClient(base_url="https://api.x.com/2/", transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(platforms, "x_api_client", client)
+    tweet, = asyncio.run(metrics.x_works("owner", "test"))
+    assert (tweet["kind"], tweet["title"], tweet["likes"], tweet["day"]) == ("文字", "完整文字", 0, "2026-12-04")
+    assert "views" not in tweet
+
+    async def uploads():
+        async with client() as session:
+            return await metrics.youtube_works(session, "uploads")
+
+    video, = asyncio.run(uploads())
+    assert (video["id"], video["views"], video["day"]) == ("abc", 0, "2026-12-04")
+    assert "comments" not in video
 
 
 def test_iris_search_respects_scope_dates_and_deletion(database):
@@ -464,3 +524,35 @@ def test_douyin_subscription_cards_require_matching_author():
     video, photo = platforms.douyin_profile_cards(payload, "creator")
     assert (video.external_id, video.cover, video.published) == ("101", cover, "1760000000")
     assert (photo.external_id, photo.kind, photo.cover) == ("104", "image", cover)
+
+
+def test_old_work_growth_and_on_demand_report_cache(database, monkeypatch):
+    from datetime import datetime
+    from lgk import metrics, work_metrics, work_reports
+
+    now = time.time()
+    old = work_metrics.publication("old", "去年的视频", 1, "2025-01-01", "视频", views=1)
+    platforms.record_account("douyin", "owner", "ok", "me", "我的账号")
+    with db.connect(write=True) as conn:
+        for t, v in [(now-86400, 11), (now, 18)]:
+            work_metrics.record(conn, "douyin", {"identity":"me", "captured_at":t, "works":[{**old, "views":v}]})
+        work_metrics.record(conn, "douyin", {"identity":"me", "captured_at":now, "works":[{**old,"id":"new"}]})
+    today = datetime.now(metrics.CREATOR_TZ).date()
+    g = work_metrics.growth("douyin", "me", 7, today)
+    assert (g["tracked"],g["comparable"],[w["id"] for w in g["works"]]) == (2,1,["old"])
+    assert g["works"][0]["history"] == [[now-86400,11],[now,18]]
+    assert not work_metrics.recent("douyin","me",None,7,today)
+    calls = []
+    async def read(platform, role, url, action):
+        calls.append(platform)
+        await asyncio.sleep(.01)
+        return work_reports.daily_points([("2026-12-01", "1044.000000"), ("2026-12-02", 0)])
+    monkeypatch.setattr(platforms, "on_page", read)
+    async def look():
+        return await asyncio.gather(work_reports.refresh("douyin","old"),work_reports.refresh("douyin","old"))
+    first, second = asyncio.run(look())
+    assert first == second and first["series"] == [["2026-12-01",1044],["2026-12-02",0]]
+    assert calls == ["douyin"]
+    platforms.record_account("douyin","owner","ok","another","另一个账号")
+    with pytest.raises(jobs.JobError):
+        asyncio.run(work_reports.refresh("douyin","old"))

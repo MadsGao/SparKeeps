@@ -149,3 +149,28 @@ body:has(.drawer.iris-closing):not(:has(#overlay.on)) #iris-launch {
   @keyframes f-ghfk { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 }
 iris-ghost[thumbnail] .bob { animation:none; }
+
+.iris-list-switch { display:flex; gap:4px; }
+.iris-list-switch button { flex:1; text-align:center; }
+.iris-list-switch [aria-pressed=true] { background:var(--surface-2); font-weight:650; }
+.iris-list-items { display:grid; max-height:220px; overflow:auto; }
+.iris-list-items p { margin:6px 8px; }
+.iris-list-items button :is(b,small) { display:block; overflow:hidden; text-overflow:ellipsis; }
+.iris-list-items small { color:var(--text-2); }
+.iris-routine-form { max-height:76dvh; overflow:auto; }
+.iris-routine-form label:has(> :is(textarea,input:not([type=checkbox]))) { display:grid; gap:5px; }
+.iris-routine-form textarea { border:1px solid var(--hairline); border-radius:8px; padding:8px; background:var(--surface-2); color:inherit; font:inherit; }
+.iris-routine-form fieldset { display:flex; flex-wrap:wrap; gap:8px; border:0; padding:0; }
+.iris-routine-form .routine-result { white-space:pre-wrap; }
+
+.iris-list-items .iris-alarm-row { display:flex; align-items:center; gap:7px; }
+.iris-alarm-row svg,.iris-proposal header svg { width:16px; height:16px; flex:none; }
+.iris-alarm-row time { font-variant-numeric:tabular-nums; }
+.iris-alarm-row span { overflow:hidden; text-overflow:ellipsis; }
+.iris-routine-context { position:fixed; z-index:9999; padding:5px; border:1px solid var(--hairline); border-radius:9px; background:var(--surface-1); box-shadow:0 4px 18px #0002; }
+.iris-routine-context button { padding:6px 10px; }
+.iris-proposal { display:grid; gap:7px; padding:12px; margin:8px 0; border:1px solid var(--hairline); border-radius:12px; background:var(--surface-1); }
+.iris-proposal header { display:flex; align-items:center; gap:6px; }
+.iris-proposal p { margin:0; overflow-wrap:anywhere; }
+
+.iris-auth-qr { display:block; width:min(200px,100%); height:auto; justify-self:center; background:white; border-radius:8px; }

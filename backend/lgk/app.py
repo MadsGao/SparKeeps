@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, obsidian, platforms, releases, speech, work_ai
+from . import routines, douyin_cli, components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, obsidian, platforms, releases, speech, work_ai
 
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines"))
 os.environ.setdefault("HF_HOME", str(db.DATA / "hf"))
@@ -22,7 +22,7 @@ async def browser_login(job_id, payload):
     platform, role = payload["platform"], payload["role"]
     if role == "owner":
         for days in (7, 30):
-            jobs.submit("metrics", {"platform": platform, "days": days}, f"metrics:{platform}:{days}")
+            jobs.submit("metrics", {"platform": platform, "days": days, "summary_only": days == 7}, f"metrics:{platform}:{days}")
     return result
 
 
@@ -40,11 +40,13 @@ async def lifespan(app):
         jobs.reset_interrupted()
         async with agents.server.session_manager.run():
             tasks = [
+                asyncio.create_task(routines.tick()),
                 asyncio.create_task(jobs.work({
                     "submit": library.resolve_job, "monitor": library.monitor, "monitor_detail": library.monitor_detail, "brief": library.brief,
                     "process": library.process, "cover": covers.fetch, "gallery": covers.gallery, "analyze": library.analyze,
                     "selection": library.selected_analysis, "sync": obsidian.run_sync, "metrics": metrics.refresh, "local": speech.local,
                 }, schedule)),
+                asyncio.create_task(jobs.work({"iris_routine": routines.execute, "douyin_routine": douyin_cli.daily})),
                 asyncio.create_task(jobs.work({"video": library.video})),
                 asyncio.create_task(jobs.work({"image_text": image_text.recognize, "article_video": article_video.transcribe})),
                 *(asyncio.create_task(jobs.work({"work_document": work_ai.generate})) for _ in range(3)),
@@ -64,6 +66,8 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(api.router)
+app.include_router(routines.router)
+app.include_router(douyin_cli.router)
 mcp_app = agents.server.streamable_http_app()
 
 

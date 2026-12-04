@@ -68,7 +68,7 @@ const AFTER = {
   data: () => { countUp(); drawLines(); },
   settings: () => {
     const section = new URLSearchParams(location.hash.split("?")[1]).get("section");
-    const target = { accounts: "#account-connections", asr: "#local-transcription", models: "#model-settings" }[section];
+    const target = { accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", models: "#model-settings" }[section];
     if (target) $(target)?.scrollIntoView({ block: "start" });
   },
 };
@@ -402,10 +402,16 @@ function navigate() {
   if (next !== "research" || researchDetailId || workFlight?.cardBox) fadeInPage();
 }
 window.addEventListener("hashchange", navigate);
+let routinePresence;
+function connectRoutinePanel() {
+  if (!routinePresence) routinePresence = new EventSource("/api/v1/iris/routines/presence");
+}
+window.addEventListener("pagehide", () => { routinePresence?.close(); routinePresence = null; });
+window.addEventListener("pageshow", event => { if (event.persisted) run(startPanel); });
 async function startPanel() {
   const session = await request("/session");
   if (session.authenticated) {
-    applyColors(); render(); startTaskMonitor(); await startIris();
+    applyColors(); render(); connectRoutinePanel(); startTaskMonitor(); await startIris();
     return;
   }
   renderTop('<div class="crumb"><b>灵感库</b></div>');
@@ -420,7 +426,7 @@ async function startPanel() {
 async function signIn(form) {
   await run(async () => {
     await request("/session", "POST", { password: new FormData(form).get("password") });
-    closeOverlay(); applyColors(); render(); startTaskMonitor(); await startIris();
+    closeOverlay(); applyColors(); render(); connectRoutinePanel(); startTaskMonitor(); await startIris();
   });
 }
 run(startPanel);
