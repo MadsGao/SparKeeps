@@ -1,5 +1,5 @@
 // 原型页面共用的数据接口与视图状态。
-const D = { feed: [], history: [], pendingSearch: null, recent: [], readingCounts: { collected: 0, pending: 0, monitor: 0, shared: 0 },
+const D = { ideaTags: new Set(), feed: [], history: [], pendingSearch: null, recent: [], readingCounts: { collected: 0, pending: 0, monitor: 0, shared: 0 },
   contents: [], favoriteWorks: [], ideas: [], creators: [], authors: {}, details: {},
   shared: {}, agents: [], approvals: [], runs: [], accounts: {}, overviewAccounts: {}, settings: {} };
 const PLATFORM = { bilibili: "B站", douyin: "抖音", xhs: "小红书", x: "X", youtube: "YouTube" };
@@ -103,12 +103,13 @@ async function loadFilteredFeed() {
 }
 async function loadLibrary() {
   const selection = route.name === "today" && !feedState.history ? feedList()[feedState.idx]?.id : null;
-  const [feed, contents, ideas, creators, counts, recent, favoriteWorks] = await Promise.all([
+  const [feed, contents, ideas, creators, counts, recent, favoriteWorks, tags] = await Promise.all([
     request("/contents?view=today&source=manual"), request("/contents"), request("/ideas"), request("/creators"),
     request("/reading/counts"), route.name === "overview" ? request("/contents?view=collected") : null,
     route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadFavoriteWorks() : null,
-    loadFilteredFeed(),
+    request("/idea-tags"), loadFilteredFeed(),
   ]);
+  for (const tag of tags) D.ideaTags.add(tag);
   D.readingCounts = counts;
   if (recent) D.recent = recent.map(normalize);
   D.feed = feed.map(normalize);

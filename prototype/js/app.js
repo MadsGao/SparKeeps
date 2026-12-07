@@ -59,10 +59,10 @@ function render(load = true) {
   if (load && changed) run(refreshPage);
 }
 const AFTER = {
+  ideas: mountLibraryNote,
   today: renderTodayBar,
   creators: mountSubscriptions,
   overview: () => { countUp(); drawLines(); },
-  ideas: () => ideasMounted(ideaLibrary),
   favorites: tab => { if (tab === "ideas") ideasMounted(favoriteState.ideas); },
   research: (id) => researchMounted(id),
   data: () => { countUp(); drawLines(); },

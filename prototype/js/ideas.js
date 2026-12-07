@@ -1,19 +1,101 @@
 // 灵感卡片与收藏页共用同一套操作。
 const OP_THEMES = { amber: "琥珀", graphite: "石墨", ivory: "暖白", mist: "雾蓝", moss: "苔绿" }; // 只在分享图里使用
 const opSize = (t) => t.length <= 12 ? "xl" : t.length <= 22 ? "lg" : "md";
-const ideaLibrary = { query: "", theme: "", mode: S.get("iview", "masonry") === "masonry" ? "masonry" : "list" };
+const ideaLibrary = { query: "", tag: "", toolsOpen: false, writing: false, draft: "", saving: false };
 
-function ideaCard(x, from, reading = false) {
+function ideaTile(x) {
+  // Some older selections include the player’s “定位原片” control on its own line.
+  const excerpt = (x.quote || x.text || "").replace(/^\s*\d{1,3}:\d{2}(?::\d{2})?\s*·\s*定位原片[^\S\n]*$\n?/gm, "").trim() || x.quote || x.text;
+  return `<button type="button" class="idea-tile" id="excerpt-${esc(x.id)}" data-idea-id="${esc(x.id)}"
+    aria-haspopup="dialog" onclick="openIdeaDetail(this.dataset.ideaId)">${esc(excerpt)}</button>`;
+}
+
+function openIdeaDetail(id, from = "ideas") {
+  const idea = D.ideas.find(entry => entry.id === id);
+  if (!idea) return;
+  const sheet = openOverlay(`<button class="ibtn idea-detail-close" onclick="closeOverlay()" aria-label="关闭">${ic("x")}</button>
+    ${ideaCard(idea, from, true, true)}`, "idea-detail");
+  sheet.setAttribute("aria-label", "灵感详情");
+  sheet.setAttribute("aria-modal", "true");
+}
+
+function ideaCommentRow(comment) {
+  const date = new Date(comment.created * 1000);
+  const stamp = date.toLocaleString("zh-CN", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `<div class="idea-comment"><p>${esc(comment.text)}</p><time datetime="${date.toISOString()}">${esc(stamp)}</time></div>`;
+}
+
+function ideaCommentThread(idea) {
+  const comments = [...(idea.comments || [])];
+  if (idea.quote && idea.text) comments.push({ text: idea.text, created: idea.created });
+  return `<section class="idea-thread" aria-label="我的留言">
+    <div class="comment-reveal" inert><div class="comment-clip"><form class="iris-composer" onsubmit="event.preventDefault(); sendIdeaComment(this)">
+      <div class="iris-input"><textarea rows="1" maxlength="30000" placeholder="写下你的想法…" aria-label="写留言" oninput="updateCommentInput(this)"></textarea>
+      <button type="submit" disabled title="发送留言" aria-label="发送留言">${ic("right")}</button></div>
+    </form></div></div><div class="idea-comments" aria-live="polite">${comments.map(ideaCommentRow).join("")}</div></section>`;
+}
+
+function openCommentInput(button) {
+  const panel = button.closest(".icard").querySelector(".comment-reveal");
+  panel.inert = !panel.inert;
+  button.setAttribute("aria-expanded", String(!panel.inert));
+  if (!panel.inert) panel.querySelector("textarea").focus({ preventScroll: true });
+}
+
+function updateCommentInput(input) {
+  input.style.height = "auto";
+  input.style.height = Math.min(94, input.scrollHeight) + "px";
+  input.form.querySelector("button").disabled = !input.value.trim() || input.readOnly;
+}
+
+function sendIdeaComment(form) {
+  const input = form.querySelector("textarea");
+  const text = input.value.trim();
+  if (!text || input.readOnly) return;
+  const id = form.closest(".icard").dataset.ideaId;
+  input.readOnly = true;
+  updateCommentInput(input);
+  run(async () => {
+    try {
+      const comment = await request("/ideas/" + id + "/comments", "POST", { text });
+      const idea = D.ideas.find(entry => entry.id === id);
+      if (idea && !idea.comments?.some(entry => entry.id === comment.id)) (idea.comments ??= []).unshift(comment);
+      const list = form.closest(".idea-thread").querySelector(".idea-comments");
+      list.insertAdjacentHTML("afterbegin", ideaCommentRow(comment));
+      list.firstElementChild.classList.add("just-added");
+      input.value = "";
+      if (form.isConnected && !form.closest("[inert]")) input.focus();
+    } finally {
+      input.readOnly = false;
+      updateCommentInput(input);
+    }
+  });
+}
+
+function ideaCard(x, from, reading = false, detail = false) {
   const f = x.from && item(x.from);
   const title = x.title || f?.title || "来源作品";
   const platform = cr(f?.c).pf || PLATFORM[x.platform] || x.platform;
   const params = new URLSearchParams({ from, idea: x.id });
   const source = `#/research/${encodeURIComponent(x.from)}?${params}`;
+  const sourceLink = x.from ? `<a class="ic-src" href="${esc(source)}" title="${esc(title)}">${platform ? pfIcon(esc(platform)) : ""}<span class="ic-src-title">${esc(title)}</span>${x.t != null ? `<span class="num">${mmss(x.t)}</span>` : ""}${ic("external")}</a>` : '<span class="ic-meta">随手记</span>';
+  if (detail) {
+    return `<article class="icard" data-idea-id="${esc(x.id)}">
+      <header class="idea-origin">${sourceLink}</header>
+      <p class="idea-detail-excerpt">${esc(x.quote || x.text || "")}</p>
+      <div class="idea-detail-actions" role="group" aria-label="灵感操作">
+        <button class="ibtn sm comment-action" onclick="openCommentInput(this)" aria-expanded="false" title="评论" aria-label="评论">${ic("comment")}</button>
+        ${ideaBookmark(x)}
+        <button class="ibtn sm share-action" onclick="openShare('${x.id}')" title="分享" aria-label="分享">${ic("share")}</button>
+        <button class="ibtn sm mark-delete" onclick="deleteIdea('${x.id}')" title="删除" aria-label="删除">${ic("trash")}</button>
+      </div>
+      ${ideaCommentThread(x)}
+    </article>`;
+  }
   return `<article class="icard" data-idea-id="${esc(x.id)}">
     ${x.text ? `<p class="ic-text serif">${esc(x.text)}</p>` : ""}
     ${x.quote ? `<blockquote class="ic-quote">${esc(x.quote)}</blockquote>` : ""}
-    <footer class="ic-foot">
-    ${x.from ? `<a class="ic-src" href="${esc(source)}" title="${esc(title)}">${platform ? pfIcon(esc(platform)) : ""}<span class="ic-src-title">${esc(title)}</span>${x.t != null ? `<span class="num">${mmss(x.t)}</span>` : ""}${ic("external")}</a>` : '<span class="ic-meta">随手记</span>'}
+    <footer class="ic-foot">${sourceLink}
     <div class="ic-acts">
       ${reading ? "" : `<button class="ibtn sm" onclick="openIdeaReader('${x.id}',this)" title="沉浸阅读" aria-label="沉浸阅读">${ic("read")}</button>`}
       ${x.text ? `<button class="ibtn sm" onclick="openShare('${x.id}')" title="生成分享图">${ic("share")}</button>` : ""}
@@ -36,20 +118,82 @@ function toggleIdeaFavorite(id, button) {
     try {
       await request("/ideas/" + id, "PATCH", { starred: favorite });
       await refreshPage();
+      if (button.isConnected && button.closest(".idea-detail")) {
+        button.outerHTML = ideaBookmark({ ...x, star: favorite });
+        $(".idea-detail .idea-bookmark")?.focus({ preventScroll: true });
+      }
       toast(favorite ? "已收藏灵感" : "已取消收藏灵感");
     } finally { button.disabled = false; }
   });
 }
-function freeIdea() {
-  openOverlay(`<form class="intake" onsubmit="event.preventDefault(); saveFreeIdea(this)">
-    <h3 class="serif">随手记一笔</h3><label class="input"><input name="text" required placeholder="写下此刻的想法"></label>
-    <button class="btn primary">保存为灵感</button></form>`, "intake-sheet");
-  $(".sheet input")?.focus();
+const libraryNoteSize = new ResizeObserver(entries => {
+  for (const { target } of entries) {
+    const dock = target.closest(".tag-dock");
+    if (target.isConnected && target.offsetWidth) {
+      dock.style.setProperty("--extended-outline", tagOutline(32, 32 + target.offsetHeight, -22, target.offsetWidth - 22, true));
+    }
+  }
+});
+
+function mountLibraryNote() {
+  libraryNoteSize.disconnect();
+  libraryNoteSize.observe($("#library-note"));
 }
+
+function toggleLibraryNote(open) {
+  ideaLibrary.writing = open;
+  const button = $(".excerpt-compose");
+  const panel = $("#library-note");
+  if (!button || !panel) return;
+  button.setAttribute("aria-expanded", String(open));
+  button.title = open ? "收起记一笔" : "记一笔";
+  button.setAttribute("aria-label", button.title);
+  panel.inert = !open;
+  (open ? panel.querySelector("textarea") : button).focus({ preventScroll: true });
+}
+
+function updateLibraryDraft(input) {
+  ideaLibrary.draft = input.value;
+  input.form.querySelector("button").disabled = ideaLibrary.saving || !input.value.trim();
+}
+
+function libraryNoteKeys(event) {
+  if (event.isComposing) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    toggleLibraryNote(false);
+  } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    event.target.form.requestSubmit();
+  }
+}
+
 function saveFreeIdea(form) {
+  const text = ideaLibrary.draft.trim();
+  if (!text || ideaLibrary.saving) return;
+  const input = form.elements.text;
+  ideaLibrary.saving = input.readOnly = true;
+  updateLibraryDraft(input);
   run(async () => {
-    await request("/ideas", "POST", { text: new FormData(form).get("text") });
-    closeOverlay(); await refreshPage(); toast("已保存为灵感");
+    try {
+      await request("/ideas", "POST", { text });
+      ideaLibrary.draft = "";
+      const panel = $("#library-note");
+      if (panel) {
+        panel.querySelector("textarea").value = "";
+        if (ideaLibrary.writing) toggleLibraryNote(false);
+      } else ideaLibrary.writing = false;
+      toast("已保存为灵感");
+      await loadLibrary();
+      refreshLibraryResults();
+    } finally {
+      ideaLibrary.saving = false;
+      const current = $("#library-note textarea");
+      if (current) {
+        current.readOnly = false;
+        updateLibraryDraft(current);
+      }
+    }
   });
 }
 
@@ -57,8 +201,22 @@ function ideaMatches(idea, query) {
   return favoriteMatches(query.toLowerCase(), [idea.text, idea.quote, idea.title, ...idea.tags]);
 }
 
+function libraryTags() {
+  return [...D.ideaTags].sort((a, b) => a.localeCompare(b, "zh-CN"));
+}
+
+function filterIdeaTag(button) {
+  ideaLibrary.tag = ideaLibrary.tag === button.dataset.tag ? "" : button.dataset.tag;
+  for (const tag of $$(".library-tags button")) {
+    const selected = tag.dataset.tag === ideaLibrary.tag;
+    tag.setAttribute("aria-pressed", String(selected));
+    tag.classList.toggle("tag-just-lit", selected);
+  }
+  refreshLibraryResults(true);
+}
+
 function libraryIdeas() {
-  return D.ideas.filter((idea) => (!ideaLibrary.theme || idea.tags.includes(ideaLibrary.theme)) && ideaMatches(idea, ideaLibrary.query));
+  return D.ideas.filter(idea => (!ideaLibrary.tag || idea.tags.includes(ideaLibrary.tag)) && ideaMatches(idea, ideaLibrary.query)).sort((a, b) => b.created - a.created);
 }
 
 const favoriteState = {
@@ -106,18 +264,70 @@ function mountBrowseLayout(mode, hasItems) {
   }
 }
 
-function pageIdeas() {
+function libraryResults() {
   const list = libraryIdeas();
-  const mode = ideaLibrary.reader && list.length ? "immersive" : ideaLibrary.mode;
-  const themes = [...new Set(D.ideas.flatMap((idea) => idea.tags))];
-  renderTop('<div class="crumb"><b>灵感</b></div>');
-  $("#topbar .top-right").insertAdjacentHTML("afterbegin", `${browseSearch(ideaLibrary.query, "搜索灵感、原话或来源")}
-    ${themes.length ? `<select class="btn sm browse-theme" aria-label="筛选主题" onchange="filterIdeaTheme(this.value)">
-      <option value="">全部主题</option>${themes.map((theme) => `<option${theme === ideaLibrary.theme ? " selected" : ""}>${esc(theme)}</option>`).join("")}</select>` : ""}
-    ${browseLayout(mode)}<button class="btn sm" onclick="freeIdea()">${ic("pen")}记一笔</button>`);
-  mountBrowseLayout(mode, list.length);
-  if (!list.length) return `<div class="page ideas"><section class="brief"><h1 class="serif">${ideaLibrary.query || ideaLibrary.theme ? "没有找到匹配的灵感。" : "这里还没有灵感。"}</h1></section></div>`;
-  return renderIdeas(list, ideaLibrary, "ideas");
+  const empty = ideaLibrary.query || ideaLibrary.tag ? "没有找到匹配的灵感。" : "这里还没有灵感。";
+  return list.map(ideaTile).join("") || `<p class="ic-meta">${empty}</p>`;
+}
+
+function refreshLibraryResults(animate = false) {
+  const list = $(".excerpt-list");
+  if (!list) return;
+  const previous = list.getAnimations().find(animation => animation.id === "idea-filter");
+  const style = getComputedStyle(list);
+  const currentFrame = { opacity: style.opacity, transform: style.transform };
+  previous?.cancel();
+
+  if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    list.inert = false;
+    list.innerHTML = libraryResults();
+    return;
+  }
+  list.inert = true;
+  const exit = list.animate([currentFrame, { opacity: 0, transform: "translateY(-4px)" }],
+    { id: "idea-filter", duration: 120, easing: "ease-in", fill: "forwards" });
+  exit.onfinish = () => {
+    if (exit.playState !== "finished" || !list.isConnected) return;
+    list.innerHTML = libraryResults();
+    list.inert = false;
+    exit.cancel();
+    list.animate([{ opacity: 0, transform: "translateY(7px)" }, { opacity: 1, transform: "none" }],
+      { id: "idea-filter", duration: 230, easing: "cubic-bezier(.2,.8,.25,1)" });
+  };
+}
+
+function pageIdeas() {
+  const tags = libraryTags();
+  if (!tags.includes(ideaLibrary.tag)) ideaLibrary.tag = "";
+  renderTop("");
+  return `<div class="creator-feed idea-journal">
+    <section class="subscription-timeline" aria-label="灵感摘录">
+      <div class="subscription-edge" aria-hidden="true"></div>
+      <div class="excerpt-list">${libraryResults()}</div>
+    </section>
+    <aside class="subscription-panel excerpt-tools" aria-label="灵感工具">
+      <button class="btn sm subscription-trigger" aria-expanded="${ideaLibrary.toolsOpen}" aria-controls="excerpt-controls"
+        onclick="ideaLibrary.toolsOpen = !ideaLibrary.toolsOpen; this.setAttribute('aria-expanded', ideaLibrary.toolsOpen)">${ic("search")} 工具</button>
+      <div id="excerpt-controls"><div class="library-write-row">
+        ${browseSearch(ideaLibrary.query, "搜索灵感")}
+        <div class="tag-dock library-write-dock" style='--round-outline:${tagOutline(0, 0, 0, 0, false)}'>
+          <button type="button" class="tag-toggle excerpt-compose" aria-controls="library-note" aria-expanded="${ideaLibrary.writing}"
+            aria-label="${ideaLibrary.writing ? "收起记一笔" : "记一笔"}" title="${ideaLibrary.writing ? "收起记一笔" : "记一笔"}" onclick="toggleLibraryNote(!ideaLibrary.writing)">${ic("pen")}</button>
+          <svg class="tag-skin" width="44" height="44" aria-hidden="true">
+            <defs><clipPath id="library-note-clip"><path class="tag-shape" transform="translate(22 22) rotate(90)"/></clipPath></defs>
+            <path class="tag-shape" transform="translate(22 22) rotate(90)"/>
+          </svg>
+          <div class="tag-window"><form id="library-note" class="library-note-form" aria-label="随手记" ${ideaLibrary.writing ? "" : "inert"} onsubmit="event.preventDefault(); saveFreeIdea(this)">
+              <textarea name="text" rows="4" maxlength="30000" aria-label="此刻的想法" placeholder="记下此刻的想法…" ${ideaLibrary.saving ? "readonly" : ""}
+                oninput="updateLibraryDraft(this)" onkeydown="libraryNoteKeys(event)">${esc(ideaLibrary.draft)}</textarea>
+              <button type="submit" aria-label="保存为灵感" title="保存为灵感" ${ideaLibrary.saving || !ideaLibrary.draft.trim() ? "disabled" : ""}>${ic("right")}</button>
+            </form></div>
+          </div></div>
+        ${tags.length ? `<section class="library-tags" aria-label="按标签筛选"><h3>标签</h3><div class="tag-choices">${tags.map(tag =>
+          `<button data-tag="${esc(tag)}" aria-pressed="${ideaLibrary.tag === tag}" onclick="filterIdeaTag(this)"># ${esc(tag)}<span class="tag-light" aria-hidden="true"></span></button>`).join("")}</div></section>` : ""}
+      </div>
+    </aside></div>`;
+
 }
 
 function pageFavorites(tab) {
@@ -149,17 +359,17 @@ function browseState() {
 function searchBrowse(value) {
   const state = browseState();
   state.query = value.trim();
+  if (state === ideaLibrary) {
+    const input = $("#excerpt-controls input[type=search]");
+    if (value === "") input.value = "";
+    refreshLibraryResults();
+    input.focus({ preventScroll: true });
+    scrollTo(0, 0);
+    return;
+  }
   if (state.reader) state.reader.position = null;
   render(false);
   $(".browse-search input").focus({ preventScroll: true });
-  scrollTo(0, 0);
-}
-
-function filterIdeaTheme(theme) {
-  ideaLibrary.theme = theme;
-  if (ideaLibrary.reader) ideaLibrary.reader.position = null;
-  render(false);
-  $(".browse-theme")?.focus({ preventScroll: true });
   scrollTo(0, 0);
 }
 

@@ -47,3 +47,113 @@
   .icard, .idea-reader .icard { padding-inline: 14px; }
   .idea-reader .ic-text { font-size: 20px; }
 }
+
+.excerpt-list { display: grid; align-content: start; min-width: 0; gap: 12px; }
+.idea-tile {
+  width: 100%; min-width: 0; padding: 20px 28px;
+  text-align: start; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--text-1); background: var(--surface-1);
+  border: 1px solid var(--hairline); border-radius: 12px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / .045), 0 3px 8px -5px rgb(0 0 0 / .085);
+  cursor: pointer; transition: border-color .15s;
+}
+.idea-tile, .idea-detail-excerpt {
+  font-family: "Songti SC", "STSong", SimSun, serif;
+  font-size: 18px; line-height: 1.72; font-weight: 400;
+}
+.idea-tile:hover { border-color: var(--hairline-strong); }
+.idea-tile:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#excerpt-controls { display: grid; gap: 10px; }
+#excerpt-controls .browse-search { width: 100%; }
+@media (min-width: 901px) {
+  .creator-feed.idea-journal { max-width: 1180px; margin-inline: auto;
+    grid-template-columns: minmax(0, 2.15fr) minmax(240px, 1fr); gap: var(--gutter); }
+}
+.library-write-row {
+  --note-height: 142px;
+  container-type: inline-size; display: flex; align-items: flex-start; gap: 10px;
+}
+#excerpt-controls .library-write-row .browse-search { flex: 1; height: 44px; }
+.library-write-row:has(.excerpt-compose[aria-expanded=true]) { padding-bottom: calc(var(--note-height) + 10px); }
+.excerpt-compose { display: grid; place-items: center; }
+.library-write-dock .tag-window { clip-path: url(#library-note-clip); }
+.library-write-dock .library-note-form {
+  position: absolute; right: 0; top: calc(100% + 10px); width: 100cqw;
+  height: var(--note-height); pointer-events: auto;
+}
+.library-write-dock .library-note-form[inert] { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .library-write-row { transition: padding-bottom 370ms cubic-bezier(.38,.05,.22,1); }
+}
+@media (max-width: 900px) {
+  #excerpt-controls { position: absolute; right: 0; top: calc(100% + 6px); width: min(320px, calc(100vw - 32px));
+    padding: 12px; border-radius: 10px; background: var(--surface-1); border: 1px solid var(--hairline); box-shadow: var(--float-shadow); }
+  .subscription-trigger[aria-expanded=false] + #excerpt-controls { display: none; }
+  .idea-tile { padding: 18px 20px; }
+}
+.sheet.idea-detail { width: 660px; background: var(--surface-1); }
+.idea-detail-close { position: absolute; top: 12px; right: 12px; }
+.idea-detail .icard { border: 0; padding: 22px 12px 4px; gap: 20px; }
+.idea-detail-excerpt, .idea-comment p { white-space: pre-wrap; margin: 0; }
+.idea-detail-excerpt { font-size: 20px; line-height: 1.75; color: var(--text-1); }
+.idea-comment { border-inline-start: 2px solid var(--hairline-strong); padding-inline-start: 14px; }
+.idea-comment h3 { font-size: 13px; color: var(--text-2); margin: 0 0 4px; }
+.idea-comment p { font-size: 16px; line-height: 1.65; }
+.idea-thread { min-width: 0; margin-top: -20px; }
+.idea-comments { display: grid; gap: 14px; padding-top: 18px; }
+.idea-comments:empty { display: none; }
+.comment-reveal { display: grid; grid-template-rows: 1fr; }
+.comment-reveal[inert] { grid-template-rows: 0fr; opacity: 0; }
+.comment-clip { min-height: 0; overflow: hidden; }
+.comment-clip .iris-composer { margin: 14px 2px 4px; }
+@media (prefers-reduced-motion: no-preference) {
+  .comment-reveal { transition: grid-template-rows 240ms cubic-bezier(.2,.8,.25,1), opacity 160ms ease-out; }
+  .comment-clip .iris-composer { transition: transform 220ms cubic-bezier(.2,.8,.25,1); }
+  .comment-reveal[inert] .iris-composer { transform: translateY(-5px); }
+  .idea-detail-actions .ibtn svg { transition: transform 230ms cubic-bezier(.2,1.55,.4,1); }
+  .idea-detail-actions .ibtn:active svg { transform: scale(.84); transition-duration: 65ms; }
+  .idea-detail-actions .ibtn { transition: background-color 140ms, color 140ms; }
+}
+.idea-comment { overflow-wrap: anywhere; }
+.idea-comment time { display: block; margin-top: 4px; font-size: 12px; color: var(--text-2); }
+@media (prefers-reduced-motion: no-preference) {
+  .idea-comment.just-added { animation: idea-comment-in 420ms cubic-bezier(.2,.8,.25,1); }
+  @keyframes idea-comment-in {
+    from { opacity: .25; transform: translateY(14px) scale(.96); }
+    45% { opacity: 1; }
+    to { transform: none; }
+  }
+}
+
+.idea-origin { display: flex; align-items: center; min-width: 0; padding-inline-end: 30px; }
+.idea-detail-actions {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  justify-items: center; padding-top: 10px; border-top: 1px solid var(--hairline);
+}
+.idea-detail-actions .ibtn { width: 56px; max-width: 100%; height: 44px; border-radius: 999px; color: var(--text-2); }
+.idea-detail-actions .ibtn svg { width: 24px; height: 24px; }
+.idea-detail-actions .comment-action { --action-color: light-dark(#3265ab, #8ebeff); }
+.idea-detail-actions .idea-bookmark { --action-color: light-dark(#996519, #f0bb68); }
+.idea-detail-actions .share-action { --action-color: light-dark(#287451, #88d8ab); }
+.idea-detail-actions .mark-delete { --action-color: light-dark(#b34250, #ff97a4); }
+.idea-detail-actions .ibtn:is(:hover, :active, :focus-visible, [aria-pressed=true], [aria-expanded=true]) {
+  color: var(--action-color); background: color-mix(in srgb, var(--action-color) 12%, transparent);
+}
+.library-tags { padding-top: 12px; border-top: 1px solid var(--hairline); min-width: 0; }
+.library-tags h3 { margin: 0; font-size: 12px; color: var(--text-2); }
+.library-tags .tag-choices { gap: 7px; max-height: min(42vh, 360px); }
+.library-note-form textarea {
+  display: block; width: 100%; height: 100%; resize: none; padding: 12px 44px 12px 14px;
+  border: 0; outline: 0; border-radius: 16px; background: transparent; color: var(--text-1);
+  font: inherit; font-size: 14px; line-height: 1.65;
+}
+.library-note-form button {
+  position: absolute; bottom: 8px; right: 6px;
+  justify-self: end; display: grid; place-items: center; width: 32px; height: 32px;
+  border-radius: 50%; background: var(--text-1); color: var(--surface-1);
+}
+.library-note-form button:disabled { color: var(--text-3); background: var(--surface-2); }
+.library-note-form button svg { width: 17px; height: 17px; transform: rotate(-90deg); }
+@media (max-width: 900px) {
+  #excerpt-controls { max-height: 70dvh; overflow-y: auto; }
+}

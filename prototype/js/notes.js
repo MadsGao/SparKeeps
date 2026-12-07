@@ -11,7 +11,7 @@ function ideaLine(x) {
     ${x.quote ? `<button class="n-quote" onclick="locateIdea('${x.id}', true)">“${esc(x.quote)}”${x.t != null ? `<span class="num">${mmss(x.t)}</span>` : ""}</button>` : ""}
     <footer class="idea-footer"><span>${x.day} ${x.time}${x.adopted ? "，采纳自 AI 建议" : ""}</span>
       ${ideaBookmark(x)}
-      <button class="btn sm ghost" onclick="editIdea('${x.id}')">编辑</button><button class="btn sm ghost mark-delete" onclick="deleteIdea('${x.id}')">删除</button></footer>
+      <button class="btn sm ghost" aria-haspopup="dialog" onclick="openIdeaDetail('${x.id}', researchFrom() || 'today')">编辑</button><button class="btn sm ghost mark-delete" onclick="deleteIdea('${x.id}')">删除</button></footer>
   </article>`;
 }
 
@@ -35,6 +35,7 @@ function visibleSelectionRect(range) {
 }
 
 function readSelection() {
+  if (selectionDraft) return;
   const bar = $("#selBar");
   const selection = getSelection(), quote = selection.toString().trim();
   bar.hidden = true;
@@ -82,14 +83,13 @@ for (const bar of $$(".sel-bar")) bar.addEventListener("mousedown", (e) => e.pre
 function selAction(k) {
   const selection = selectedText;
   if (!selection || selection.fid !== currentFid()) return;
+  if (k === "note") {
+    openSelectionNote(selection);
+    return;
+  }
   $("#selBar").hidden = true;
   selectedText = null;
   getSelection().removeAllRanges();
-  if (k === "note") {
-    pending = selection;
-    openDrawer("notes", true);
-    return;
-  }
   if (k === "ai") {
     openDrawer("ai", true, selection);
     return;
@@ -104,6 +104,248 @@ function selAction(k) {
   });
 }
 
+const selectionForm = $("#selection-note");
+const selectionInput = selectionForm.querySelector("textarea");
+const tagPicker = $("#selection-tags");
+const tagDock = tagPicker.closest(".tag-dock");
+const noteCapsule = selectionForm.querySelector(".note-capsule");
+const tagQuery = tagPicker.querySelector("input");
+const tagToggle = selectionForm.querySelector(".tag-toggle");
+const noteSubmit = selectionForm.querySelector(".note-submit");
+noteSubmit.innerHTML = ic("right");
+const noteDismiss = selectionForm.querySelector(".note-dismiss");
+noteDismiss.innerHTML = ic("x");
+noteDismiss.onclick = dismissSelectionNote;
+let selectionDraft = null;
+
+function openSelectionNote(selection) {
+  const bar = $("#selBar");
+  const rect = bar.getBoundingClientRect();
+  const range = getSelection().rangeCount ? getSelection().getRangeAt(0).cloneRange() : null;
+  selectionDraft = { selection, range, tags: new Set(), rect, saving: false };
+  selectedText = null;
+  if (range && window.Highlight && window.CSS?.highlights) CSS.highlights.set("note-selection", new Highlight(range));
+  bar.hidden = true;
+  getSelection().removeAllRanges();
+  selectionForm.hidden = false;
+  positionSelectionNote();
+  if (!reduced) {
+    const box = noteCapsule.getBoundingClientRect();
+    const timing = { duration: 320, easing: "cubic-bezier(.18,.84,.24,1)" };
+    noteCapsule.animate([
+      { width: rect.width + "px", transform: `translate(${rect.left-box.left}px,${rect.top-box.top}px)` },
+      { width: box.width + "px", transform: "none" }
+    ], timing);
+    for (const control of noteCapsule.children) control.animate([{ opacity: 0 }, { opacity: 1 }],
+      { duration: 150, delay: 75, fill: "backwards" });
+    tagDock.animate([{ opacity: 0, transform: "translateX(-18px) scale(.72)" }, { opacity: 1, transform: "none" }],
+      { ...timing, delay: 65, fill: "backwards" });
+  }
+  selectionInput.focus({ preventScroll: true });
+}
+
+// Draw in the opening direction. The far edge of the circle unfolds into the
+// rounded panel; matching commands let CSS reverse an in-flight transition.
+function tagOutline(near, far, top, bottom, expanded) {
+  const radius = 16;
+  const end = (x, y) => expanded ? `${x} ${y}` : "22 0";
+  const start = "M15.56 -15.56";
+  const upper = expanded ? `C23 -8 ${near} -4 ${near} -16` : "C20 -11 22 -6 22 0";
+  const lower = expanded ? `C${near} 4 23 8 15.56 15.56` : "C22 6 20 11 15.56 15.56";
+  return `path("${start} ${upper}
+    L${end(near, top + radius)} Q${end(near, top)} ${end(near + radius, top)}
+    L${end(far - radius, top)} Q${end(far, top)} ${end(far, top + radius)}
+    L${end(far, bottom - radius)} Q${end(far, bottom)} ${end(far - radius, bottom)}
+    L${end(near + radius, bottom)} Q${end(near, bottom)} ${end(near, bottom - radius)}
+    L${end(near, 16)} ${lower} A22 22 0 1 1 15.56 -15.56 Z")`.replace(/\s+/g, " ");
+}
+
+tagDock.style.setProperty("--round-outline", tagOutline(0, 0, 0, 0, false));
+
+function positionSelectionNote() {
+  if (!selectionDraft) return;
+  const { range, rect } = selectionDraft;
+  const anchor = range && visibleSelectionRect(range);
+  if (anchor) positionNoteBar(selectionForm, anchor);
+  else {
+    selectionForm.style.left = Math.max(8, Math.min(innerWidth - selectionForm.offsetWidth - 8, rect.left + (rect.width - selectionForm.offsetWidth) / 2)) + "px";
+    selectionForm.style.top = Math.max(8, Math.min(innerHeight - selectionForm.offsetHeight - 8, rect.top)) + "px";
+  }
+  const box = tagDock.getBoundingClientRect();
+  const side = innerWidth - box.right >= tagPicker.offsetWidth + 22 ? "right" :
+    (box.top > innerHeight - box.bottom ? "above" : "below");
+  tagDock.dataset.side = side;
+  const centerY = box.top + box.height / 2;
+  const halfHeight = tagPicker.offsetHeight / 2;
+  const shift = Math.max(8 + halfHeight - centerY, Math.min(0, innerHeight - 8 - halfHeight - centerY));
+  tagPicker.style.setProperty("--shift-y", shift + "px");
+  const width = tagPicker.offsetWidth, height = tagPicker.offsetHeight;
+  // Use layout dimensions so the dock's entrance transform cannot shrink the target.
+  const near = tagDock.offsetWidth / 2 + 10;
+  const bounds = side === "right" ? [near, near + width, shift - halfHeight, shift + halfHeight] :
+    side === "below" ? [near, near + height, -22, width - 22] :
+      [near, near + height, 22 - width, 22];
+  for (const shape of tagDock.querySelectorAll(".tag-shape")) shape.setAttribute("transform", `translate(22 22) rotate(${side === "right" ? 0 : side === "below" ? 90 : -90})`);
+  tagDock.style.setProperty("--extended-outline", tagOutline(...bounds, true));
+}
+
+new ResizeObserver(positionSelectionNote).observe(tagPicker);
+
+function dismissSelectionNote() {
+  const draft = selectionDraft;
+  if (!draft || draft.saving || selectionForm.inert) return;
+  if (reduced) return closeSelectionNote();
+
+  const panelWasOpen = !tagPicker.inert;
+  selectionForm.inert = true;
+  tagPicker.inert = true;
+  tagToggle.setAttribute("aria-expanded", "false");
+  const box = selectionForm.getBoundingClientRect();
+  const width = Math.min(draft.rect.width, box.width);
+  const left = (box.width - width) / 2;
+  const timing = { duration: 260, delay: panelWasOpen ? 140 : 0, easing: "cubic-bezier(.3,0,.45,1)", fill: "forwards" };
+
+  for (const control of noteCapsule.children) control.animate({ opacity: 0 }, { duration: 110, fill: "forwards" });
+  tagDock.animate({ opacity: 0, transform: `translateX(-${left}px) scale(.74)` }, timing);
+  const exit = noteCapsule.animate([
+    {},
+    { width: width + "px", height: draft.rect.height + "px", transform: `translateX(${left}px)`, opacity: .85, offset: .78 },
+    { width: width + "px", height: draft.rect.height + "px", transform: `translateX(${left}px)`, opacity: 0 }
+  ], timing);
+  exit.finished.then(() => {
+    if (selectionDraft === draft) closeSelectionNote();
+  }, () => {});
+}
+
+function closeSelectionNote() {
+  selectionDraft = null;
+  selectionForm.hidden = true;
+  selectionForm.inert = false;
+  for (const animation of selectionForm.getAnimations({ subtree: true })) animation.cancel();
+  selectionForm.reset();
+  selectionInput.style.height = "";
+  selectionInput.readOnly = false;
+  noteDismiss.disabled = tagToggle.disabled = false;
+  delete tagToggle.dataset.count;
+  noteSubmit.disabled = true;
+  tagPicker.inert = true;
+  tagToggle.setAttribute("aria-expanded", "false");
+  window.CSS?.highlights?.delete("note-selection");
+}
+
+function renderTagChoices() {
+  const query = tagQuery.value.trim();
+  const tags = [...new Set([...libraryTags(), ...selectionDraft.tags])];
+  const matches = tags.filter(tag => tag.toLowerCase().includes(query.toLowerCase()));
+  const option = (tag, label) => `<button type="button" data-tag="${esc(tag)}" aria-pressed="${selectionDraft.tags.has(tag)}">${esc(label)}<span class="tag-light" aria-hidden="true"></span></button>`;
+  tagPicker.querySelector(".tag-choices").innerHTML = matches.map(tag => option(tag, "# " + tag)).join("") +
+    (query && !tags.includes(query) ? option(query, "新建「" + query + "」") : "");
+}
+
+function toggleSelectionTags(open) {
+  tagPicker.inert = !open;
+  tagToggle.setAttribute("aria-expanded", String(open));
+  if (open) {
+    tagQuery.value = "";
+    renderTagChoices();
+    positionSelectionNote();
+    tagQuery.focus();
+  } else selectionInput.focus({ preventScroll: true });
+}
+
+tagToggle.onclick = () => toggleSelectionTags(tagPicker.inert);
+tagQuery.oninput = renderTagChoices;
+selectionInput.onfocus = () => {
+  tagPicker.inert = true;
+  tagToggle.setAttribute("aria-expanded", "false");
+};
+tagPicker.onclick = async event => {
+  const button = event.target.closest("button[data-tag]");
+  if (!button || !selectionDraft) return;
+  const tags = selectionDraft.tags, tag = button.dataset.tag;
+  const originalQuery = tagQuery.value;
+  if (!D.ideaTags.has(tag)) {
+    if (tags.size >= 32) return toast("最多选择 32 个标签");
+    const draft = selectionDraft;
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const saved = await request("/idea-tags", "POST", { name: tag });
+      D.ideaTags.add(saved.name);
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message);
+      return;
+    }
+    if (selectionDraft !== draft || draft.saving) return;
+  }
+  if (tags.has(tag)) tags.delete(tag);
+  else if (tags.size < 32) tags.add(tag);
+  else return toast("最多选择 32 个标签");
+  if (tags.size) tagToggle.dataset.count = tags.size;
+  else delete tagToggle.dataset.count;
+  if (tagQuery.value !== originalQuery || tagPicker.inert) return;
+  let choice = button;
+  if (tagQuery.value || !choice.isConnected || choice.disabled) {
+    tagQuery.value = "";
+    renderTagChoices();
+    choice = tagPicker.querySelector(`button[data-tag="${CSS.escape(tag)}"]`);
+  }
+  if (choice) {
+    choice.setAttribute("aria-pressed", String(tags.has(tag)));
+    choice.classList.toggle("tag-just-lit", tags.has(tag));
+  }
+  tagQuery.focus();
+};
+
+selectionInput.oninput = () => {
+  selectionInput.style.height = "auto";
+  selectionInput.style.height = Math.min(100, selectionInput.scrollHeight) + "px";
+  noteSubmit.disabled = !selectionInput.value.trim();
+  positionSelectionNote();
+};
+
+selectionForm.onkeydown = event => {
+  if (event.isComposing || event.keyCode === 229 || event.key !== "Enter" || event.shiftKey) return;
+  if (event.target === tagQuery) {
+    event.preventDefault();
+    const exact = [...tagPicker.querySelectorAll("button")].find(button => button.dataset.tag === tagQuery.value.trim());
+    (exact || tagPicker.querySelector("button"))?.click();
+  } else if (event.target === selectionInput) {
+    event.preventDefault();
+    if (!noteSubmit.disabled) selectionForm.requestSubmit();
+  }
+};
+selectionForm.onsubmit = event => {
+  event.preventDefault();
+  const draft = selectionDraft, text = selectionInput.value.trim();
+  if (!text || !draft || draft.saving || draft.selection.fid !== currentFid()) return;
+  draft.saving = true;
+  const selection = draft.selection;
+  toggleSelectionTags(false);
+  selectionInput.readOnly = noteDismiss.disabled = tagToggle.disabled = noteSubmit.disabled = true;
+  run(async () => {
+    try {
+      await request("/ideas", "POST", { content_id: selection.fid, text, quote: selection.quote,
+        anchor: selectedAnchor(selection), tags: [...draft.tags] });
+      if (draft === selectionDraft) closeSelectionNote();
+      await refreshPage();
+      toast("已保存到灵感库");
+    } finally {
+      if (draft === selectionDraft) {
+        draft.saving = false;
+        selectionInput.readOnly = false;
+        noteDismiss.disabled = tagToggle.disabled = noteSubmit.disabled = false;
+      }
+    }
+  });
+};
+
+document.addEventListener("pointerdown", event => {
+  if (!selectionDraft || selectionForm.contains(event.target)) return;
+  if (!tagPicker.inert) toggleSelectionTags(false);
+  if (!selectionForm.inert && !selectionInput.value && !selectionDraft.tags.size && !selectionDraft.saving) closeSelectionNote();
+});
 // —— 作品详情抽屉 ——
 const drawerState = { id: null, side: "notes", trigger: null, draft: "", signature: "" };
 const splitBelow = matchMedia("(max-width: 600px)");
@@ -423,6 +665,12 @@ document.addEventListener("keydown", (e) => {
     e.stopImmediatePropagation();
     editIdea(mark.dataset.mark.split(" ")[0]);
   }
+  if (e.key === "Escape" && selectionDraft && !e.isComposing) {
+    if (!tagPicker.inert) toggleSelectionTags(false);
+    else if (!selectionDraft.saving) dismissSelectionNote();
+    e.stopImmediatePropagation();
+    return;
+  }
   if (e.key === "Escape" && (!$("#selBar").hidden || !$("#markBar").hidden)) {
     $("#selBar").hidden = true;
     hideMarkBar();
@@ -431,6 +679,7 @@ document.addEventListener("keydown", (e) => {
 }, true);
 for (const event of ["scroll", "resize"]) addEventListener(event, () => {
   const bar = $("#selBar");
+  positionSelectionNote();
   if (!bar.hidden) {
     const selection = getSelection();
     const rect = selection?.rangeCount && !selection.isCollapsed && visibleSelectionRect(selection.getRangeAt(0));
@@ -440,6 +689,7 @@ for (const event of ["scroll", "resize"]) addEventListener(event, () => {
   hideMarkBar();
 }, { passive: true });
 addEventListener("hashchange", () => {
+  closeSelectionNote();
   $("#selBar").hidden = true;
   hideMarkBar();
 });
@@ -513,6 +763,7 @@ function deleteIdea(id) {
   hideMarkBar();
   run(async () => {
     await request(`/ideas/${id}`, "DELETE");
+    if ($(".idea-detail")) closeOverlay();
     await refreshPage();
     toast("已删除灵感", { label: "撤销", run: () => run(async () => {
       await request(`/ideas/${id}/restore`, "POST");

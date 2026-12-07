@@ -92,6 +92,24 @@
   <div class="sel-bar glass" id="selBar" role="group" aria-label="选中文字" hidden>
     <button class="mine" onclick="selAction('hl')">高亮</button><button onclick="selAction('note')">记一笔</button><button class="ai" onclick="selAction('ai')">问 Iris</button>
   </div>
+  <form id="selection-note" aria-label="选区速记" hidden>
+    <div class="note-capsule">
+    <button type="button" class="note-dismiss" aria-label="取消速记" title="取消速记"></button>
+    <textarea rows="1" maxlength="30000" aria-label="此刻的想法" placeholder="记下此刻的想法…"></textarea>
+    <button class="note-submit" type="submit" aria-label="保存灵感" disabled></button>
+    </div>
+    <div class="tag-dock" data-side="right">
+      <button type="button" class="tag-toggle" aria-label="选择标签" aria-expanded="false" aria-controls="selection-tags">#</button>
+      <svg class="tag-skin" width="44" height="44" aria-hidden="true">
+        <defs><clipPath id="tag-outline-clip"><path class="tag-shape"/></clipPath></defs>
+        <path class="tag-shape"/>
+      </svg>
+      <div class="tag-window"><div id="selection-tags" inert>
+      <input type="text" maxlength="40" placeholder="搜索或新建标签" aria-label="搜索或新建标签">
+      <div class="tag-choices"></div>
+      </div></div>
+    </div>
+  </form>
   <div class="sel-bar glass" id="markBar" role="group" aria-label="高亮操作" hidden>
     <button onclick="editIdea(activeMarkId)">编辑灵感</button><button class="mark-delete" onclick="deleteIdea(activeMarkId)">删除</button>
   </div>

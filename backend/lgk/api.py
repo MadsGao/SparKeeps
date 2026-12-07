@@ -480,7 +480,27 @@ def ideas(content_id: str | None = None):
     return library.ideas(content_id)
 
 
+class IdeaTag(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+@router.get("/idea-tags")
+def idea_tags():
+    return [row["name"] for row in db.rows("SELECT name FROM idea_tag_catalog ORDER BY name")]
+
+
+@router.post("/idea-tags")
+def create_idea_tag(body: IdeaTag):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "请输入标签名称。")
+    with db.connect(write=True) as connection:
+        connection.execute("INSERT OR IGNORE INTO idea_tag_catalog(name) VALUES (?)", (name,))
+    return {"name": name}
+
+
 class Idea(BaseModel):
+    tags: list[str] = Field(default_factory=list, max_length=32)
     content_id: str | None = None
     text: str = Field(default="", max_length=30000)
     quote: str | None = Field(default=None, max_length=2000)
@@ -494,6 +514,9 @@ class Idea(BaseModel):
 def idea(body: Idea):
     if body.content_id:
         library.get(body.content_id)
+    tags = list(dict.fromkeys(tag.strip() for tag in body.tags))
+    if any(not tag or len(tag) > 40 for tag in tags):
+        raise HTTPException(422, "标签名称需为 1 至 40 个字符。")
     if body.analysis_id:
         analysis = db.one("SELECT id FROM analyses WHERE id=? AND content_id=?", (body.analysis_id, body.content_id))
         if analysis is None:
@@ -505,7 +528,24 @@ def idea(body: Idea):
                                                         (body.work_turn_id, body.content_id)).fetchone():
             raise HTTPException(404, "找不到可采纳的 Iris 回复。")
         return {"id": library.save_idea(connection, body.content_id, body.text.strip(),
-                                      body.quote, body.anchor, body.analysis_id, body.kind, body.work_turn_id)}
+                                      body.quote, body.anchor, body.analysis_id, body.kind, body.work_turn_id, tags)}
+
+
+class IdeaComment(BaseModel):
+    text: str = Field(min_length=1, max_length=30000)
+
+
+@router.post("/ideas/{idea_id}/comments", status_code=201)
+def add_idea_comment(idea_id: str, body: IdeaComment):
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(422, "请写下留言。")
+    with db.connect(write=True) as connection:
+        if not connection.execute("SELECT 1 FROM ideas WHERE id=? AND deleted IS NULL", (idea_id,)).fetchone():
+            raise HTTPException(404, "找不到这条灵感。")
+        comment = {"id": db.uid(), "idea_id": idea_id, "text": text, "created": time.time()}
+        connection.execute("INSERT INTO idea_comments VALUES (:id,:idea_id,:text,:created)", comment)
+    return comment
 
 
 class IdeaUpdate(BaseModel):

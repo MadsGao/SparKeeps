@@ -238,16 +238,24 @@ def ideas(content_id=None):
              LEFT JOIN contents ON contents.id=ideas.content_id WHERE ideas.deleted IS NULL"""
     where, args = (" AND content_id=?", (content_id,)) if content_id else ("", ())
     result = db.rows(sql + where + " ORDER BY ideas.created DESC", args)
+    by_id = {idea["id"]: idea for idea in result}
     for idea in result:
+        idea["comments"] = []
+        idea["tags"] = json.loads(idea["tags"])
         idea["anchor"] = json.loads(idea["anchor"]) if idea["anchor"] else None
+    for comment in db.rows("""SELECT c.* FROM idea_comments c JOIN ideas ON ideas.id=c.idea_id
+                              WHERE ideas.deleted IS NULL""" + where + " ORDER BY c.created DESC, c.rowid DESC", args):
+        if comment["idea_id"] in by_id:
+            by_id[comment["idea_id"]]["comments"].append(comment)
     return result
 
 
-def save_idea(connection, content_id, text, quote=None, anchor=None, analysis_id=None, kind="idea", work_turn_id=None):
+def save_idea(connection, content_id, text, quote=None, anchor=None, analysis_id=None, kind="idea", work_turn_id=None, tags=()):
     idea_id = db.uid()
+    connection.executemany("INSERT OR IGNORE INTO idea_tag_catalog(name) VALUES (?)", ((tag,) for tag in tags))
     connection.execute(
-        "INSERT INTO ideas(id,content_id,text,quote,anchor,analysis_id,kind,created,work_turn_id) VALUES (?,?,?,?,?,?,?,?,?)",
-        (idea_id, content_id, text, quote, db.pack(anchor) if anchor else None, analysis_id, kind, time.time(), work_turn_id),
+        "INSERT INTO ideas(id,content_id,text,quote,anchor,analysis_id,kind,created,work_turn_id,tags) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (idea_id, content_id, text, quote, db.pack(anchor) if anchor else None, analysis_id, kind, time.time(), work_turn_id, db.pack(tags)),
     )
     if content_id:
         reindex(connection, content_id)

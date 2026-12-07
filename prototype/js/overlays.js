@@ -182,9 +182,9 @@ const SIZES = { xhs: ["小红书", "3/4"], sq: ["朋友圈", "1/1"], wide: ["X /
 function openShare(id) { SH.i = id; SH.theme = D.ideas.find((x) => x.id === id).theme || "graphite"; openOverlay(`<div class="share"><div class="sh-stage" id="shStage"></div><div class="sh-ctl" id="shCtl"></div></div>`, "share-sheet"); drawShare(); }
 function drawShare() {
   const o = D.ideas.find((x) => x.id === SH.i), f = item(o.from), c = cr(f?.c);
-  $("#shStage").innerHTML = `<div class="sh-card op t-${SH.theme} s-${opSize(o.text)}" style="aspect-ratio:${SIZES[SH.size][1]}">
-    <p class="op-text serif">${esc(o.text)}</p>
-    ${o.quote ? `<blockquote class="op-quote">“${esc(o.quote)}”` : `<blockquote class="op-quote">`}<cite>${pfIcon(c.pf)}${esc(c.name)}</cite></blockquote>
+  $("#shStage").innerHTML = `<div class="sh-card op t-${SH.theme} s-${opSize(o.text || o.quote || "")}" style="aspect-ratio:${SIZES[SH.size][1]}">
+    <p class="op-text serif">${esc(o.text || o.quote)}</p>
+    ${o.text && o.quote ? `<blockquote class="op-quote">“${esc(o.quote)}”` : `<blockquote class="op-quote">`}<cite>${pfIcon(c.pf)}${esc(c.name)}</cite></blockquote>
     <footer><span class="sh-brand"><img src="assets/lingganku-logo.png" alt="">灵感库</span><time>${o.day}</time></footer></div>`;
   $("#shCtl").innerHTML = `<h3 class="serif">生成分享图</h3>
     <div class="sh-g"><span>尺寸</span><div class="chips">${Object.entries(SIZES).map(([k, [l]]) => `<button class="chip${SH.size === k ? " on" : ""}" onclick="SH.size='${k}'; drawShare()">${l}</button>`).join("")}</div></div>
@@ -218,8 +218,8 @@ function exportShare(copy) {
       }
       ctx.fillText(line, 70, y); y += size * 1.6;
     }
-    print(idea.text, 45, canvas.height * .53);
-    if (idea.quote) print("“" + idea.quote + "”", 26, canvas.height * .78);
+    print(idea.text || idea.quote || "", 45, canvas.height * .53);
+    if (idea.text && idea.quote) print("“" + idea.quote + "”", 26, canvas.height * .78);
     y = canvas.height - 45;
     const f = item(idea.from);
     print(`灵感库 · ${cr(f?.c).name || idea.day}`, 24, canvas.height);

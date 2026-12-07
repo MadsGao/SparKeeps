@@ -33,7 +33,9 @@ def test_upgrade_keeps_turns_jobs_and_adopted_notes(workspace):
         conn.execute("UPDATE jobs SET state='done' WHERE id=?", (job,))
         turn = {"id": job, "question": "旧问题", "answer": "旧回答", "citations": [{"quote": "树影"}]}
         conn.execute("INSERT INTO work_ai_turns VALUES(?,?,?,?)", (job, work, db.pack(turn), 1))
-        note = library.save_idea(conn, work, "已采纳", work_turn_id=job)
+        note = db.uid()
+        conn.execute("INSERT INTO ideas(id, content_id, text, kind, created, work_turn_id) VALUES (?, ?, ?, ?, ?, ?)",
+                     (note, work, "已采纳", "idea", 1, job))
         queued = jobs.enqueue(conn, "work_chat", {"id": work, "question": "尚未回答"})
     db.initialize()
     db.initialize()
