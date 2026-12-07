@@ -278,8 +278,9 @@ async function chooseComponent(group, preferred) {
     Math.max(0, parts[key].bytes - parts[key].downloaded) : 0), 0);
   const models = group === "asr" ? (await request("/settings/asr")).models : [];
   const dialog = document.createElement("dialog");
-  dialog.className = "component-prompt";
-  dialog.innerHTML = `<form method="dialog"><h3>${models.length ? "启用本地转写" : "下载采集组件"}</h3>
+  dialog.className = group === "asr" ? "component-prompt" : "component-prompt capture-prompt";
+  dialog.setAttribute("aria-labelledby", "component-prompt-title");
+  dialog.innerHTML = `<form method="dialog"><h3 id="component-prompt-title">${models.length ? "启用本地转写" : "下载采集组件"}</h3>
     <p>${models.length ? "模型保存在这台 Mac，下载后可离线转写。" : "所有平台共用一次下载，各自保留登录状态。"}</p>
     ${models.length ? '<label>转写模型 <select></select></label>' : ""}
     <p class="muted" role="status"></p><button class="btn" value="later">暂不</button>

@@ -497,10 +497,7 @@ button.work-citation:hover { background: var(--ai-wash); }
 #selection-tags { pointer-events: auto; }
 #selection-tags[inert] { pointer-events: none; }
 .tag-toggle { z-index: 1; }
-.tag-shape { d: var(--round-outline); }
-.tag-dock:has(.tag-toggle[aria-expanded=true]) .tag-shape { d: var(--extended-outline); }
 @media (prefers-reduced-motion: no-preference) {
-  .tag-shape { transition: d 370ms cubic-bezier(.38,.05,.22,1); }
   .tag-toggle { transition: color 150ms; }
 }
 #selection-tags input { width: 100%; background: var(--surface-2); color: var(--text-1); border: 0; border-radius: 8px; padding: 8px; font: inherit; font-size: 13px; }

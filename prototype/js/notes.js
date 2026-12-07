@@ -144,23 +144,36 @@ function openSelectionNote(selection) {
   selectionInput.focus({ preventScroll: true });
 }
 
-// Draw in the opening direction. The far edge of the circle unfolds into the
-// rounded panel; matching commands let CSS reverse an in-flight transition.
-function tagOutline(near, far, top, bottom, expanded) {
-  const radius = 16;
-  const end = (x, y) => expanded ? `${x} ${y}` : "22 0";
-  const start = "M15.56 -15.56";
-  const upper = expanded ? `C23 -8 ${near} -4 ${near} -16` : "C20 -11 22 -6 22 0";
-  const lower = expanded ? `C${near} 4 23 8 15.56 15.56` : "C22 6 20 11 15.56 15.56";
-  return `path("${start} ${upper}
-    L${end(near, top + radius)} Q${end(near, top)} ${end(near + radius, top)}
-    L${end(far - radius, top)} Q${end(far, top)} ${end(far, top + radius)}
-    L${end(far, bottom - radius)} Q${end(far, bottom)} ${end(far - radius, bottom)}
-    L${end(near + radius, bottom)} Q${end(near, bottom)} ${end(near, bottom - radius)}
-    L${end(near, 16)} ${lower} A22 22 0 1 1 15.56 -15.56 Z")`.replace(/\s+/g, " ");
+// Paint the same SVG geometry into the surface and the clip. WKWebView
+// supports the SVG d attribute even on systems without the CSS d property.
+const dockMotion = new WeakMap();
+function paintDock(dock, near, far, top, bottom) {
+  const open = dock.querySelector(".tag-toggle").getAttribute("aria-expanded") === "true";
+  let motion = dockMotion.get(dock);
+  if (!motion) {
+    motion = { progress: open ? 1 : 0, frame: 0 };
+    dockMotion.set(dock, motion);
+  }
+  cancelAnimationFrame(motion.frame);
+  const from = motion.progress, to = Number(open);
+  const started = performance.now();
+  const duration = reduced ? 0 : 370 * Math.abs(to - from);
+  const shapes = dock.querySelectorAll(".tag-shape");
+  function draw(now) {
+    const t = duration ? Math.min(1, Math.max(0, (now - started) / duration)) : 1;
+    const p = motion.progress = from + (to - from) * t * t * (3 - 2 * t);
+    const point = (x, y, cx = 22, cy = 0) => `${cx + (x - cx) * p} ${cy + (y - cy) * p}`;
+    const d = `M15.56 -15.56 C${point(23,-8,20,-11)} ${point(near,-4,22,-6)} ${point(near,-16)}
+      L${point(near,top+16)} Q${point(near,top)} ${point(near+16,top)}
+      L${point(far-16,top)} Q${point(far,top)} ${point(far,top+16)}
+      L${point(far,bottom-16)} Q${point(far,bottom)} ${point(far-16,bottom)}
+      L${point(near+16,bottom)} Q${point(near,bottom)} ${point(near,bottom-16)}
+      L${point(near,16)} C${point(near,4,22,6)} ${point(23,8,20,11)} 15.56 15.56 A22 22 0 1 1 15.56 -15.56 Z`;
+    for (const shape of shapes) shape.setAttribute("d", d);
+    if (t < 1 && dock.isConnected) motion.frame = requestAnimationFrame(draw);
+  }
+  draw(started);
 }
-
-tagDock.style.setProperty("--round-outline", tagOutline(0, 0, 0, 0, false));
 
 function positionSelectionNote() {
   if (!selectionDraft) return;
@@ -186,7 +199,7 @@ function positionSelectionNote() {
     side === "below" ? [near, near + height, -22, width - 22] :
       [near, near + height, 22 - width, 22];
   for (const shape of tagDock.querySelectorAll(".tag-shape")) shape.setAttribute("transform", `translate(22 22) rotate(${side === "right" ? 0 : side === "below" ? 90 : -90})`);
-  tagDock.style.setProperty("--extended-outline", tagOutline(...bounds, true));
+  paintDock(tagDock, ...bounds);
 }
 
 new ResizeObserver(positionSelectionNote).observe(tagPicker);
@@ -200,6 +213,7 @@ function dismissSelectionNote() {
   selectionForm.inert = true;
   tagPicker.inert = true;
   tagToggle.setAttribute("aria-expanded", "false");
+  positionSelectionNote();
   const box = selectionForm.getBoundingClientRect();
   const width = Math.min(draft.rect.width, box.width);
   const left = (box.width - width) / 2;
@@ -230,6 +244,7 @@ function closeSelectionNote() {
   noteSubmit.disabled = true;
   tagPicker.inert = true;
   tagToggle.setAttribute("aria-expanded", "false");
+  positionSelectionNote();
   window.CSS?.highlights?.delete("note-selection");
 }
 
@@ -258,6 +273,7 @@ tagQuery.oninput = renderTagChoices;
 selectionInput.onfocus = () => {
   tagPicker.inert = true;
   tagToggle.setAttribute("aria-expanded", "false");
+  positionSelectionNote();
 };
 tagPicker.onclick = async event => {
   const button = event.target.closest("button[data-tag]");

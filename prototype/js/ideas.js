@@ -127,13 +127,14 @@ function toggleIdeaFavorite(id, button) {
   });
 }
 const libraryNoteSize = new ResizeObserver(entries => {
-  for (const { target } of entries) {
-    const dock = target.closest(".tag-dock");
-    if (target.isConnected && target.offsetWidth) {
-      dock.style.setProperty("--extended-outline", tagOutline(32, 32 + target.offsetHeight, -22, target.offsetWidth - 22, true));
-    }
-  }
+  for (const { target } of entries) paintLibraryNote(target);
 });
+
+function paintLibraryNote(panel) {
+  if (panel.isConnected && panel.offsetWidth) {
+    paintDock(panel.closest(".tag-dock"), 32, 32 + panel.offsetHeight, -22, panel.offsetWidth - 22);
+  }
+}
 
 function mountLibraryNote() {
   libraryNoteSize.disconnect();
@@ -149,6 +150,7 @@ function toggleLibraryNote(open) {
   button.title = open ? "收起记一笔" : "记一笔";
   button.setAttribute("aria-label", button.title);
   panel.inert = !open;
+  paintLibraryNote(panel);
   (open ? panel.querySelector("textarea") : button).focus({ preventScroll: true });
 }
 
@@ -310,7 +312,7 @@ function pageIdeas() {
         onclick="ideaLibrary.toolsOpen = !ideaLibrary.toolsOpen; this.setAttribute('aria-expanded', ideaLibrary.toolsOpen)">${ic("search")} 工具</button>
       <div id="excerpt-controls"><div class="library-write-row">
         ${browseSearch(ideaLibrary.query, "搜索灵感")}
-        <div class="tag-dock library-write-dock" style='--round-outline:${tagOutline(0, 0, 0, 0, false)}'>
+        <div class="tag-dock library-write-dock">
           <button type="button" class="tag-toggle excerpt-compose" aria-controls="library-note" aria-expanded="${ideaLibrary.writing}"
             aria-label="${ideaLibrary.writing ? "收起记一笔" : "记一笔"}" title="${ideaLibrary.writing ? "收起记一笔" : "记一笔"}" onclick="toggleLibraryNote(!ideaLibrary.writing)">${ic("pen")}</button>
           <svg class="tag-skin" width="44" height="44" aria-hidden="true">

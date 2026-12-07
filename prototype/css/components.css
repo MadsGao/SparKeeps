@@ -57,3 +57,20 @@
 .component-prompt::backdrop { background:rgba(0,0,0,.35); }
 .component-prompt p { margin:12px 0; }
 .component-prompt button + button { margin-left:8px; }
+
+.capture-prompt {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  max-height: calc(100dvh - 32px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .capture-prompt[open] { animation: capture-prompt-in 220ms cubic-bezier(.25,.8,.25,1); }
+  .capture-prompt[open]::backdrop { animation: capture-scrim-in 160ms ease-out; }
+  @keyframes capture-prompt-in {
+    from { opacity: 0; transform: translateY(7px) scale(.985); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes capture-scrim-in { from { opacity: 0; } }
+}
