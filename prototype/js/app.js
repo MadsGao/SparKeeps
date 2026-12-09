@@ -433,7 +433,7 @@ run(startPanel);
 setInterval(() => {
   if (route.name === "agent" && !$("#overlay.on")) run(() => refreshPage(false));
   if (route.name === "overview" && !$("#overlay.on, .preview-details[open]")) run(() => refreshPage(false));
-  if (route.name === "today" && !$("#overlay.on") && !document.activeElement?.matches("input, textarea") &&
+  if (route.name === "today" && !feedChangingView && !$("#overlay.on") && !document.activeElement?.matches("input, textarea") &&
       !getSelection()?.toString()) run(() => refreshPage(false));
   if (route.name === "research" && !$("#overlay.on") && !getSelection()?.toString()) run(refreshResearchDocument);
 }, 5000);

@@ -40,6 +40,26 @@ async function loadPostNotes(id) {
 function postNoteList(notes) {
   return notes.map(n => `<div><p>${esc(n.text)}</p><small>${esc(n.day)} <button onclick="editIdea('${n.id}')">编辑</button> <button onclick="deleteIdea('${n.id}')">删除</button></small></div>`).join("");
 }
+
+function postCommentThread(id, notes) {
+  const draft = postDrafts.get(id) || "";
+  const rows = [...notes].sort((a, b) => b.created - a.created);
+  return `<form class="iris-composer" onsubmit="event.preventDefault();savePostComment('${id}',this)">
+    <div class="iris-input">
+      <textarea rows="1" aria-label="我的评论" placeholder="写下你的想法…" name="text" required maxlength="30000" oninput="postDrafts.set('${id}',this.value);updateCommentInput(this)">${esc(draft)}</textarea>
+      <button type="submit" title="发送评论" aria-label="发送评论" ${draft.trim() ? "" : "disabled"}>${ic("right")}</button>
+    </div>
+  </form>
+  <div class="post-comment-list" aria-live="polite">${rows.map(note => `
+    <div class="post-comment">
+      <span class="post-comment-avatar" aria-hidden="true">我</span>
+      <div>
+        <div class="post-comment-meta"><strong>我</strong><time datetime="${new Date(note.created * 1000).toISOString()}">${esc(feedTime(note.created))}</time></div>
+        <p>${esc(note.text)}</p>
+        <div class="post-comment-actions"><button type="button" onclick="editIdea('${note.id}')">编辑</button><button type="button" onclick="deleteIdea('${note.id}')">删除</button></div>
+      </div>
+    </div>`).join("")}</div>`;
+}
 const postCharacters = new Intl.Segmenter("zh", {granularity: "grapheme"});
 
 function postCopy(f) {
@@ -145,27 +165,51 @@ async function playPost(button) {
     }
   }
 }
+function postPublishedTime(value) {
+  const published = String(value ?? "").trim();
+  if (!published) return "";
+  if (/^\d{10}$/.test(published)) return feedTime(Number(published));
+  if (/^\d{13}$/.test(published)) return feedTime(Number(published) / 1000);
+  const day = /^\d{8}$/.test(published) ? published.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") : published;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    const date = new Date(day + "T00:00:00");
+    return Number.isFinite(date.getTime()) ? date.toLocaleDateString("zh-CN", {month: "numeric", day: "numeric"}) : "";
+  }
+  const time = Date.parse(published);
+  return Number.isFinite(time) ? feedTime(time / 1000) : "";
+}
+
+function xPostPublishedTime(post) {
+  if (post.platform !== "x") return "";
+  const id = post.url?.match(/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[^/?#]+\/status\/(\d{15,19})(?=[/?#]|$)/i)?.[1];
+  if (!id) return "";
+  // X Snowflake IDs store milliseconds since the service epoch in the upper bits.
+  const timestamp = Number(BigInt(id) >> 22n) + 1288834974657;
+  return timestamp <= Date.now() ? feedTime(timestamp / 1000) : "";
+}
+
 function postCard(f, from) {
   const author = cr(f.c), id = f.id, notes = postComments(id);
   const count = from === "creators" ? f.comment_count : notes.length;
   const copy = postCopy(f);
   const image = f.cover || f.preview_image;
-  const published = /^\d{8}$/.test(f.published || "") ? f.published.replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3") : f.published;
-  const date = /^\d{10}$/.test(published || "") ? Number(published)*1000 : Date.parse(published);
-  const timeText = Number.isFinite(date) ? feedTime(date / 1000) : "发现于 " + feedTime(f.discovered);
+  const published = postPublishedTime(f.published) || xPostPublishedTime(f);
+  const discovery = from === "creators" ? feedTime(f.discovered) : "";
+  const timeText = published || (discovery ? "发现于 " + discovery : "");
   const platformIcon = pfIcon(author.pf);
   const byline = `<b>${esc(author.name || author.pf)}</b>${platformIcon}`;
+  const meta = [author.name && !platformIcon ? author.pf : "", timeText].filter(Boolean).join(" · ");
   return `<article class="stream-post" data-feed-id="${id}">
     ${avatar(author)}
-    <div class="post-content"><header>${f.creator_id ? `<a href="#/creators/${encodeURIComponent(f.creator_id)}">${byline}</a>` : `<span>${byline}</span>`}<small>${author.name && author.pf && !platformIcon ? esc(author.pf) + " · " : ""}${esc(timeText)}</small></header>
+    <div class="post-content"><header>${f.creator_id ? `<a href="#/creators/${encodeURIComponent(f.creator_id)}">${byline}</a>` : `<span>${byline}</span>`}${meta ? `<small>${esc(meta)}</small>` : ""}</header>
     <a class="post-link${copy.folded ? " folded" : ""}" href="${researchHref(id, from)}" onclick="postQueue('${from}')">${copy.html}</a>
     ${copy.long ? `<button class="post-expand" aria-expanded="${!copy.folded}" onclick="togglePostText('${id}',this)">${copy.folded ? "显示更多" : "收起"}</button>` : ""}
     ${postMedia(f,image)}
     <footer><button class="btn sm ghost" onclick="togglePostNotes('${id}',this)" aria-expanded="${openPostNotes.has(id)}">${ic("pen")}评论${count ? " · "+count : ""}</button>
     <button class="btn sm ghost" onclick="contentAction('${id}','favorite',this)" aria-pressed="${Boolean(f.favorite)}">${ic(f.favorite ? "bookmarkOn" : "bookmark")}${f.favorite ? "已收藏" : "收藏"}</button>
     <a class="btn sm ghost post-detail" href="${researchHref(id, from)}" onclick="postQueue('${from}')">${ic("external")}查看详情</a></footer>
-    <section class="post-notes" ${openPostNotes.has(id) ? "" : "hidden"}>${postNoteList(notes)}
-    <form onsubmit="event.preventDefault();savePostComment('${id}',this)"><textarea aria-label="我的评论" placeholder="写下你的想法…" name="text" required maxlength="30000" oninput="postDrafts.set('${id}',this.value)">${esc(postDrafts.get(id)||"")}</textarea><button class="btn sm">保存评论</button></form></section></div>
+    <section class="post-notes${from === "creators" ? "" : " post-comments"}" aria-label="我的评论" ${openPostNotes.has(id) ? "" : from === "creators" ? "hidden" : "inert"}>${from === "creators" ? `${postNoteList(notes)}
+    <form onsubmit="event.preventDefault();savePostComment('${id}',this)"><textarea aria-label="我的评论" placeholder="写下你的想法…" name="text" required maxlength="30000" oninput="postDrafts.set('${id}',this.value)">${esc(postDrafts.get(id)||"")}</textarea><button class="btn sm">保存评论</button></form>` : `<div class="post-comments-clip"><div class="post-comments-body">${postCommentThread(id, notes)}</div></div>`}</section></div>
   </article>`;
 }
 function postQueue(from) {
@@ -190,12 +234,30 @@ function togglePostText(id, button) {
 }
 function togglePostNotes(id, button) {
   const notes = button.closest("article").querySelector(".post-notes");
+  if (notes.classList.contains("post-comments")) {
+    const opening = notes.inert;
+    if (opening) openPostNotes.add(id);
+    else {
+      openPostNotes.delete(id);
+      if (notes.contains(document.activeElement)) button.focus({preventScroll:true});
+    }
+    notes.inert = !opening;
+    button.setAttribute("aria-expanded", opening);
+    if (opening) {
+      const input = notes.querySelector("textarea");
+      updateCommentInput(input);
+      input.focus({preventScroll:true});
+    }
+    return;
+  }
   notes.hidden = !notes.hidden;
   button.setAttribute("aria-expanded", !notes.hidden);
   if (notes.hidden) openPostNotes.delete(id);
   else {
     openPostNotes.add(id);
-    notes.querySelector("textarea").focus({preventScroll:true});
+    const input = notes.querySelector("textarea");
+    input.focus({preventScroll:true});
+    if (notes.classList.contains("post-comments")) updateCommentInput(input);
     if (route.name === "creators") run(async () => {
       await loadPostNotes(id);
       if (!notes.isConnected || notes.hidden) return;
@@ -205,15 +267,22 @@ function togglePostNotes(id, button) {
   }
 }
 function savePostComment(id, form) {
-  const text = form.elements.text.value.trim(), button = form.querySelector("button");
+  const input = form.elements.text;
+  const text = input.value.trim(), button = form.querySelector("button");
   if (!text || button.disabled) return;
+  input.readOnly = true;
   button.disabled = true;
   run(async () => {
     try {
       await request("/ideas","POST",{content_id:id,text});
       postDrafts.delete(id);
+      input.value = "";
       await refreshPage();
-    } finally { button.disabled = false; }
+    } finally {
+      input.readOnly = false;
+      if (form.classList.contains("iris-composer")) updateCommentInput(input);
+      else button.disabled = false;
+    }
   });
 }
 function filterSubscriptionNames(button) {
