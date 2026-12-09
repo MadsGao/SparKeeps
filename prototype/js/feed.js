@@ -2,6 +2,9 @@
 let feedState = { mode: ["masonry", "posts"].includes(S.get("mode")) ? S.get("mode") : "list", idx: 0,
   history: false, historyView: "read", query: "", pendingQuery: "", offset: 0 };
 let researchQueue = [];
+let feedRequest = 0;
+let feedChangingView = false;
+let feedHandoff = null;
 const feedList = () => feedState.pendingQuery || feedState.offset
   ? (D.pendingSearch?.path === pendingSearchPath() ? D.pendingSearch.rows : [])
   : D.feed;
@@ -23,7 +26,7 @@ function layoutOptions(choose, posts = true) {
 }
 
 function feedControls() {
-  const reading = `<div class="top-mid"><div class="seg glass">
+  const reading = `<div class="top-mid"><div class="seg glass feed-view-switch" role="group" aria-label="内容库视图" data-view="${feedState.history ? "history" : "pending"}">
         <button data-feed-view="pending" onclick="setFeed({history:false,idx:0,offset:0})">待阅</button>
         <button data-feed-view="history" onclick="setFeed({history:true,idx:0,offset:0})">历史</button>
       </div></div>`;
@@ -56,6 +59,7 @@ function renderTodayBar() {
         <div class="feed-creators"><button class="btn sm" onclick="openCreators()">${ic("users")}博主 <span class="muted"></span></button></div></div>`);
     }
   }
+  $(".feed-view-switch", host).dataset.view = feedState.history ? "history" : "pending";
   for (const button of $$("[data-feed-view]")) {
     const active = (button.dataset.feedView === "history") === feedState.history;
     button.classList.toggle("on", active);
@@ -95,21 +99,25 @@ function renderTodayBar() {
   if (themeButton) themeButton.innerHTML = ic(theme() === "dark" ? "sun" : "moon");
 }
 
-function pageToday() {
+function feedResultMarkup() {
   const history = feedState.history;
   const list = todayFeed();
   if (feedState.idx >= list.length) feedState.idx = 0;
   const posts = feedState.mode === "posts";
-  if (posts) $("#topbar").replaceChildren();
   const query = activeFeedQuery();
-  const contents = `
+  return `<div class="feed-results" data-view="${history ? "history" : "pending"}" data-offset="${feedState.offset}">
     ${list.length ? (feedState.mode === "posts" ? postStream(list, history ? "history" : "today") : feedState.mode === "list" ? listMode(list) : masonry(list)) : `
       <section class="brief"><h1 class="serif">${query ? "没有找到匹配的内容。" : history ? "没有符合条件的历史内容。" : "这里还没有待阅内容。"}</h1>
         ${history || query ? "" : `<p>${posts ? "" : '<button class="btn" onclick="openCreators()">添加博主</button>'} <button class="btn primary" onclick="openIntake()">投递链接</button></p>`}</section>`}
     ${(feedState.offset || list.length === 100) ? `<div class="feed-pagination">
       <button class="btn sm" ${feedState.offset ? "" : "disabled"} onclick="setFeed({offset:feedState.offset-100,idx:0})">上一页</button>
-      <button class="btn sm" ${list.length === 100 ? "" : "disabled"} onclick="setFeed({offset:feedState.offset+100,idx:0})">下一页</button></div>` : ""}
+      <button class="btn sm" ${list.length === 100 ? "" : "disabled"} onclick="setFeed({offset:feedState.offset+100,idx:0})">下一页</button></div>` : ""}</div>
   `;
+}
+function pageToday() {
+  const posts = feedState.mode === "posts";
+  if (posts) $("#topbar").replaceChildren();
+  const contents = `<div class="feed-results-stage">${feedResultMarkup()}</div>`;
   if (!posts) return `<div class="page">${contents}</div>`;
   return `<div class="subscriptions creator-feed library-posts"><section class="subscription-timeline" aria-label="内容库">
     <div class="subscription-edge" aria-hidden="true"></div>${contents}</section>
@@ -124,13 +132,96 @@ function searchFeed(value) {
   $(".feed-search input").value = query;
   setFeed({ [feedState.history ? "query" : "pendingQuery"]: query, idx: 0, offset: 0 });
 }
+
+function handOffFeedResults(outgoing, incoming, overlap) {
+  const stage = incoming.parentElement;
+  const animations = [];
+  // Give the old text a head start out so two readable lists never stack.
+  const arrival = incoming.animate([
+    { opacity: overlap ? 0 : .72, transform: "translateY(8px)" },
+    ...(overlap ? [{ opacity: .76, transform: "translateY(5px)", offset: .21 }] : []),
+    { opacity: 1, transform: "translateY(0)" },
+  ], { duration: 210, delay: overlap ? 50 : 0, easing: "cubic-bezier(.25,.8,.25,1)", fill: "backwards" });
+  animations.push(arrival);
+  if (overlap) {
+    // Only the incoming list owns layout, clicks and keyboard focus.
+    outgoing.classList.add("feed-results-outgoing");
+    outgoing.inert = true;
+    outgoing.setAttribute("aria-hidden", "true");
+    for (const video of $$("video", outgoing)) video.pause();
+    stage.append(outgoing);
+    const exit = outgoing.animate([
+      { opacity: 1, transform: "translateY(0)" },
+      { opacity: 0, transform: "translateY(-4px)" },
+    ], { duration: 112, easing: "cubic-bezier(.45,0,.1,1)", fill: "forwards" });
+    animations.push(exit);
+    exit.finished.then(() => { outgoing.remove(); exit.cancel(); }, () => {});
+  }
+  function clear() {
+    outgoing.remove();
+    for (const animation of animations) animation.cancel();
+    if (feedHandoff === clear) feedHandoff = null;
+  }
+  feedHandoff = clear;
+  arrival.finished.then(clear, clear);
+}
+
 function setFeed(changes) {
+  const request = ++feedRequest;
+  const results = $(".feed-results");
+  const current = () => route.name === "today" && request === feedRequest;
+  feedHandoff?.();
   Object.assign(feedState, changes);
+  const view = feedState.history ? "history" : "pending";
+  feedChangingView = Boolean(results && results.dataset.view !== view);
+  const switching = feedChangingView;
+  const stage = results?.parentElement;
+  if (stage) {
+    if (switching) stage.setAttribute("aria-busy", "true");
+    else stage.removeAttribute("aria-busy");
+    results.inert = switching;
+  }
   closeFeedLayout();
   renderTodayBar();
   run(async () => {
-    await refreshPage();
-    if (route.name === "today") scrollTo(0, 0);
+    try {
+      if (!switching) {
+        if (await refreshPage(true, current) && current()) scrollTo({ top: 0, behavior: "instant" });
+        return;
+      }
+      await loadLibrary();
+      if (!current()) return;
+      // Keep the controls (including focus and the mobile filter popover)
+      // mounted. Only replace the list, once its data has arrived.
+      if (!results.isConnected) {
+        render(false);
+        scrollTo({ top: 0, behavior: "instant" });
+        return;
+      }
+      const overlap = results.getBoundingClientRect().top >= 0;
+      if (activePostPlayer && results.contains(activePostPlayer)) {
+        $("video", activePostPlayer)?.pause();
+        activePostPlayer = null;
+      }
+      stage.innerHTML = feedResultMarkup();
+      renderTodayBar();
+      scrollTo({ top: 0, behavior: "instant" });
+      if (!reduced) handOffFeedResults(results, stage.firstElementChild, overlap);
+    } catch (error) {
+      if (!current()) return;
+      if (switching && results.isConnected) {
+        feedState.history = results.dataset.view === "history";
+        feedState.offset = Number(results.dataset.offset);
+        renderTodayBar();
+      }
+      throw error;
+    } finally {
+      if (request === feedRequest) {
+        feedChangingView = false;
+        stage?.removeAttribute("aria-busy");
+        if (results?.isConnected && !results.classList.contains("feed-results-outgoing")) results.inert = false;
+      }
+    }
   });
 }
 function closeFeedLayout(focus = false) {
@@ -195,12 +286,15 @@ function masonry(list, from = feedState.history ? "history" : "today") {
     </article>`; }).join("")}</div>`;
 }
 function feedKeys(e) {
+  if (feedChangingView) return;
   const list = todayFeed();
   const move = e.key.toLowerCase() === "j" ? 1 : e.key.toLowerCase() === "k" ? -1 : 0;
   if (move && list.length) {
     feedState.idx = Math.max(0, Math.min(list.length - 1, feedState.idx + move));
-    $$(".lrow").forEach((row, index) => row.classList.toggle("sel", index === feedState.idx));
-    $("[data-feed-id='" + list[feedState.idx].id + "']")?.scrollIntoView({block:"nearest"});
+    const results = $(".feed-results:not(.feed-results-outgoing)");
+    if (!results) return;
+    $$(".lrow", results).forEach((row, index) => row.classList.toggle("sel", index === feedState.idx));
+    $("[data-feed-id='" + list[feedState.idx].id + "']", results)?.scrollIntoView({block:"nearest"});
   }
   if (e.key === "Enter" && !e.target.closest("a, button, video") && feedState.mode !== "posts") openTodayDetail(feedState.idx);
 }

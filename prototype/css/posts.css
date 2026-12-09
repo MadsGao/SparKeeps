@@ -1,16 +1,28 @@
 .subscriptions,.post-stream{max-width:760px;margin-inline:auto}
-.sub-head,.stream-post header,.stream-post header>a,.stream-post header>span,.stream-post footer,.post-notes form{display:flex;align-items:center;gap:12px}
+.sub-head,.stream-post header,.stream-post header>a,.stream-post header>span,.stream-post footer,.post-notes:not(.post-comments) form{display:flex;align-items:center;gap:12px}
 .sub-head{justify-content:space-between;padding-bottom:16px;flex-wrap:wrap}
 .sub-head h1{margin:0;font-size:clamp(24px,4vw,36px)}
-.sub-head select,.post-notes textarea{background:var(--surface-1);color:var(--text-1);border:1px solid var(--hairline-strong);border-radius:8px;padding:8px 12px;max-width:100%}
+.sub-head select,.post-notes:not(.post-comments) textarea{background:var(--surface-1);color:var(--text-1);border:1px solid var(--hairline-strong);border-radius:8px;padding:8px 12px;max-width:100%}
 .stream-post{padding:22px 4px;border-bottom:1px solid var(--hairline-strong);overflow-wrap:anywhere}
 .stream-post header{flex-wrap:wrap;gap:8px}.stream-post small,.post-expand{color:var(--text-2)}
 .stream-post h3,.stream-post p{margin:10px 0;line-height:1.65}.stream-post p{white-space:pre-wrap}
 .post-link,.post-preview{display:block}.post-preview{position:relative;max-width:480px;margin:10px 0}
 .post-preview img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:var(--surface-1);border-radius:12px}
 .post-preview span{position:absolute;bottom:8px;right:8px;color:white;background:#222b;border-radius:4px;padding:2px 7px;font-size:12px}
-.stream-post footer{margin-top:10px;gap:20px}.post-notes{margin-top:12px;border-left:2px solid var(--hairline-strong);padding-left:16px}
-.post-notes textarea{flex:1;min-width:0;resize:vertical;font:inherit}.post-notes form{align-items:flex-end;margin-top:12px}
+.stream-post footer{margin-top:10px;gap:20px}.post-notes{margin-top:12px}
+.post-notes:not(.post-comments){border-left:2px solid var(--hairline-strong);padding-left:16px}
+.post-notes:not(.post-comments) textarea{flex:1;min-width:0;resize:vertical;font:inherit}
+.post-notes:not(.post-comments) form{align-items:flex-end;margin-top:12px}
+.post-comment-list:not(:empty) { margin-top: 12px; border-top: 1px solid var(--hairline); }
+.post-comment { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; padding: 12px 2px; }
+.post-comment + .post-comment { border-top: 1px solid var(--hairline); }
+.post-comment-avatar { display: grid; place-items: center; height: 32px; border-radius: 50%; background: var(--surface-2); color: var(--text-2); font-size: 12px; }
+.post-comment-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
+.post-comment-meta time { color: var(--text-2); font-size: 11px; }
+.post-comment p { margin: 3px 0 4px; font-size: 13px; }
+.post-comment-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.post-comment-actions button { padding: 3px 0; background: transparent; color: var(--text-2); font-size: 12px; }
+.post-comment-actions button:hover { color: var(--text-1); text-decoration: underline; }
 .new-posts,.more-posts{margin:16px auto}.new-posts[hidden],.post-notes[hidden]{display:none}
 @media(max-width:600px){.subscriptions{padding-inline:12px}.sub-head select{max-width:55%}.stream-post{padding-block:16px}}
 
@@ -299,3 +311,14 @@
 .dismiss-error { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: inherit; }
 .dismiss-error:hover, .dismiss-error:focus-visible { background: var(--hairline); }
 .dismiss-error svg { width: 16px; height: 16px; }
+.post-notes.post-comments { display: grid; grid-template-rows: 1fr; margin-top: 0; opacity: 1; transition: grid-template-rows 220ms ease, opacity 160ms ease; }
+.post-notes.post-comments[inert] { grid-template-rows: 0fr; opacity: 0; }
+.post-comments-clip { min-height: 0; overflow: hidden; }
+.post-comments-body { padding-top: 12px; }
+.stream-post:has(.post-comments) footer .btn { transition: transform 110ms ease, background-color 150ms ease, color 150ms ease; }
+.stream-post:has(.post-comments) footer .btn:active { transform: translateY(1px) scale(.96); background-color: var(--surface-2); }
+.stream-post:has(.post-comments) footer button:is([aria-pressed="true"],[aria-expanded="true"]) { background-color: var(--surface-2); color: var(--text-1); }
+@media (prefers-reduced-motion: reduce) {
+  .post-notes.post-comments, .stream-post:has(.post-comments) footer .btn { transition: none; }
+  .stream-post:has(.post-comments) footer .btn:active { transform: none; }
+}

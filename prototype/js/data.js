@@ -173,11 +173,14 @@ function liveView() {
   if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators]);
   return "";
 }
-async function refreshPage(force = true) {
+async function refreshPage(force = true, beforeRender) {
   const previous = route.name + route.arg;
   const before = force ? "" : liveView();
   await changeRouteData();
   if (previous !== route.name + route.arg || (!force && before === liveView())) return;
+  if (route.name === "today" && feedChangingView && !beforeRender) return;
+  if (beforeRender && !(await beforeRender())) return;
+  if (previous !== route.name + route.arg) return;
   const focused = document.activeElement;
   if (route.name === "research" && researchDetailId === route.arg) {
     updateResearchView(item(route.arg));
@@ -201,6 +204,7 @@ async function refreshPage(force = true) {
   focusedSearchControl?.focus({ preventScroll: true });
   if (!focused.isConnected && document.activeElement === document.body) focusControl(focused);
   restoreWorkPosition();
+  return true;
 }
 async function retryJob(id) {
   await run(async () => { const result = await request("/jobs/" + id + "/retry", "POST"); followJob(result.job_id, refreshPage); await refreshPage(); toast("已排队"); });
@@ -242,7 +246,15 @@ async function contentAction(id, action, button) {
           const cached = state.rows.find(row => row.id === id);
           if (cached) cached.favorite = result.favorite;
         }
-        await refreshPage();
+        const post = button?.closest(".stream-post");
+        if (post?.querySelector(".post-comments") && button.isConnected) {
+          button.setAttribute("aria-pressed", result.favorite);
+          button.innerHTML = ic(result.favorite ? "bookmarkOn" : "bookmark") + (result.favorite ? "已收藏" : "收藏");
+          // Reload list data, keeping the active post mounted while it still belongs here.
+          await refreshPage(true, () => !button.isConnected || route.name === "favorites" && !result.favorite);
+        } else {
+          await refreshPage();
+        }
         toast(result.favorite ? "已收藏作品" : "已取消收藏作品");
       } finally { if (button) button.disabled = false; }
       return;

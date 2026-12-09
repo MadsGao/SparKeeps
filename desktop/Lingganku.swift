@@ -5,7 +5,17 @@ import WebKit
 @MainActor
 final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private let testBuild = Bundle.main.object(forInfoDictionaryKey: "SparKeepsUpdateTest") as? Bool == true
-    private var panelURL: URL { URL(string: testBuild ? "http://127.0.0.1:18765/" : "http://127.0.0.1:8765/")! }
+    private var defaultPort: Int { testBuild ? 18765 : 8765 }
+    private var panelPort: Int?
+    private var panelURL: URL { localURL(port: panelPort ?? defaultPort) }
+    private let localSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = [
+            "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+            "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0,
+        ]
+        return URLSession(configuration: configuration)
+    }()
     private let label = "com.madsgao.lingganku.service"
     private var service: SMAppService { .agent(plistName: "\(label).plist") }
     private var serviceTarget: String { "gui/\(getuid())/\(label)" }
@@ -17,6 +27,7 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     private let web = WKWebView()
     private let loginMenu = NSMenuItem(title: "登录 Mac 后在后台运行", action: #selector(toggleLogin), keyEquivalent: "")
     private var foregroundService: Process?
+    private var foregroundPortFile: URL?
     private let updates = DesktopUpdates()
     private var loading = false
     private var loaded = false
@@ -125,7 +136,7 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         }
         if let process = foregroundService, process.isRunning { process.terminate() }
         for _ in 0..<30 {
-            if (try? await isReady()) != true { return nil }
+            if await serviceState(port: panelPort ?? defaultPort) != .current { return nil }
             try? await Task.sleep(for: .milliseconds(250))
         }
         return "后台服务仍在运行，请稍后重试。"
@@ -138,6 +149,7 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
 
     func applicationWillTerminate(_ notification: Notification) {
         if let process = foregroundService, process.isRunning { process.terminate() }
+        removeForegroundPortFile()
     }
 
     private func updateMenu() {
@@ -216,18 +228,38 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         return process.terminationStatus == 0
     }
 
+    private func removeForegroundPortFile() {
+        guard let file = foregroundPortFile else { return }
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        foregroundPortFile = nil
+    }
+
     private func startForegroundService() throws {
         if foregroundService?.isRunning == true { return }
+        removeForegroundPortFile()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lingganku-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let portFile = directory.appendingPathComponent("port")
+        foregroundPortFile = portFile
         let process = Process()
         process.executableURL = Bundle.main.resourceURL?.appendingPathComponent("service.sh")
+        var environment = ProcessInfo.processInfo.environment
+        environment["LGK_DESKTOP_PORT"] = String(defaultPort)
+        environment["LGK_DESKTOP_PORT_FILE"] = portFile.path
         if testBuild {
             let support = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support/SparKeeps Update Test").path
-            process.environment = ["LGK_DESKTOP_SUPPORT": support, "LGK_DESKTOP_PORT": "18765",
-                                   "HOME": FileManager.default.homeDirectoryForCurrentUser.path]
+            environment["LGK_DESKTOP_SUPPORT"] = support
         }
-        try process.run()
-        foregroundService = process
+        process.environment = environment
+        do {
+            try process.run()
+            foregroundService = process
+        } catch {
+            removeForegroundPortFile()
+            throw error
+        }
     }
 
     private func startPanel() {
@@ -236,74 +268,77 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         Task {
             defer { loading = false }
             do {
-                if !testBuild, try await isReady(), try await !hasCurrentServiceBuild() {
-                    let legacy = "gui/\(getuid())/com.madsgao.framewise.desktop"
-                    if launchctl(["kickstart", "-k", legacy]) == false && service.status == .enabled {
-                        _ = launchctl(["kickstart", "-k", serviceTarget])
-                    }
-                }
-                if try await !hasCurrentServiceBuild() {
+                let activePort = panelPort ?? defaultPort
+                if await serviceState(port: activePort) != .current {
                     showStatus("正在启动灵感库…")
-                    if !testBuild && service.status == .enabled {
-                        _ = launchctl(["kickstart", serviceTarget])
-                    } else {
-                        try startForegroundService()
-                    }
-                    var ready = false
-                    for _ in 0..<40 {
-                        try await Task.sleep(for: .milliseconds(300))
-                        if try await isReady(), try await hasCurrentServiceBuild() {
-                            ready = true
-                            break
-                        }
-                    }
-                    if !ready && !testBuild && service.status == .enabled {
-                        try startForegroundService()
-                        for _ in 0..<15 {
-                            try await Task.sleep(for: .milliseconds(300))
-                            if try await isReady(), try await hasCurrentServiceBuild() {
-                                ready = true
-                                break
-                            }
-                        }
-                    }
-                    if !ready {
+                    guard let port = try await startService() else {
                         showStatus("灵感库服务没有启动。按 ⌘R 重试，或检查「登录项与扩展」。需要恢复时，请从 SparKeeps 发布页下载已验证的旧版。")
                         return
                     }
+                    panelPort = port
                 }
                 if window.contentView !== web { window.contentView = web }
-                web.load(URLRequest(url: web.url ?? panelURL, cachePolicy: .reloadIgnoringLocalCacheData))
+                let destination = web.url.flatMap { isPanel($0) ? $0 : nil } ?? panelURL
+                web.load(URLRequest(url: destination, cachePolicy: .reloadIgnoringLocalCacheData))
                 loaded = true
-            } catch StartupError.occupied {
-                showStatus("端口 8765 正被其他服务占用。释放端口后按 ⌘R 重试。")
             } catch {
                 showStatus("无法启动灵感库。按 ⌘R 重试。")
             }
         }
     }
 
-    private enum StartupError: Error { case occupied }
-
-    private func isReady() async throws -> Bool {
-        let url = panelURL.appendingPathComponent("healthz")
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
-        let response = try? await URLSession.shared.data(for: request)
-        guard let (data, _) = response else { return false }
-        guard let health = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              health["service"] as? String == "lingganku", health["ok"] as? Bool == true else {
-            throw StartupError.occupied
+    private func startService() async throws -> Int? {
+        let primary = await serviceState(port: defaultPort)
+        if primary == .current { return defaultPort }
+        if !testBuild && primary != .otherService {
+            let legacy = "gui/\(getuid())/com.madsgao.framewise.desktop"
+            let background = service.status == .enabled
+            if primary == .olderBuild {
+                if !launchctl(["kickstart", "-k", legacy]) && background {
+                    _ = launchctl(["kickstart", "-k", serviceTarget])
+                }
+            } else if background {
+                _ = launchctl(["kickstart", serviceTarget])
+            }
+            if background || primary == .olderBuild {
+                for _ in 0..<30 {
+                    let state = await serviceState(port: defaultPort)
+                    if state == .current { return defaultPort }
+                    if state == .otherService { break }
+                    try await Task.sleep(for: .milliseconds(300))
+                }
+            }
         }
-        return true
+        try startForegroundService()
+        for _ in 0..<40 {
+            guard foregroundService?.isRunning == true else {
+                removeForegroundPortFile()
+                return await serviceState(port: defaultPort) == .current ? defaultPort : nil
+            }
+            if let file = foregroundPortFile,
+               let value = try? String(contentsOf: file, encoding: .utf8),
+               let port = Int(value), (1...65535).contains(port),
+               await serviceState(port: port) == .current {
+                return port
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        return nil
     }
 
-    private func hasCurrentServiceBuild() async throws -> Bool {
-        let url = panelURL.appendingPathComponent("healthz")
+    private enum ServiceState { case unavailable, otherService, olderBuild, current }
+
+    private func localURL(port: Int) -> URL { URL(string: "http://127.0.0.1:\(port)/")! }
+
+    private func serviceState(port: Int) async -> ServiceState {
+        let url = localURL(port: port).appendingPathComponent("healthz")
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let health = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return false }
-        return health["build"] as? String == build
+        guard let (data, response) = try? await localSession.data(for: request) else { return .unavailable }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
+              let health = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              health["service"] as? String == "lingganku", health["ok"] as? Bool == true else { return .otherService }
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        return build != nil && health["build"] as? String == build ? .current : .olderBuild
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,

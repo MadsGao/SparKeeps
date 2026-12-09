@@ -107,9 +107,9 @@ app.add_api_route("/release-notes", releases.release_notes, methods=["GET"])
 
 
 @app.get("/agent/setup.md", response_class=PlainTextResponse)
-def agent_setup():
-    return """# 灵感库 MCP
-在同一台 Mac 连接 http://127.0.0.1:8765/mcp，使用 Streamable HTTP。
+def agent_setup(request: Request):
+    return f"""# 灵感库 MCP
+在同一台 Mac 连接 {request.base_url}mcp，使用 Streamable HTTP。
 请求头 Authorization 设为 Bearer 加上用户交付的专属令牌。
 先调用 lgk_ping。用户私信分享作品时，提取作品链接调用 submit_content。
 可以使用 get_job_status 查询解析、转写与分析是否完成。
