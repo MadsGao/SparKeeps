@@ -17,14 +17,16 @@
   <link rel="stylesheet" href="css/overview.css">
   <link rel="stylesheet" href="css/feed.css">
   <link rel="stylesheet" href="css/posts.css?v=dismiss-error-021">
-  <link rel="stylesheet" href="css/research.css?v=b31f6a52d3">
+  <link rel="stylesheet" href="css/research.css?v=version-c-detail-dock-1">
   <link rel="stylesheet" href="css/library.css">
   <link rel="stylesheet" href="css/opinions.css">
-  <link rel="stylesheet" href="css/ideas.css">
+  <link rel="stylesheet" href="css/ideas.css?v=version-c-nora-fix">
   <link rel="stylesheet" href="css/data.css">
-  <link rel="stylesheet" href="css/agent.css?v=settings-model-routes">
+  <link rel="stylesheet" href="css/agent.css?v=b3-verify-fix">
   <link rel="stylesheet" href="css/overlays.css">
-  <link rel="stylesheet" href="css/iris.css?v=ac6cca96b2">
+  <link rel="stylesheet" href="css/iris.css?v=b3-verify-fix">
+  <link rel="stylesheet" href="css/scroll-overlay.css?v=b3">
+  <link rel="stylesheet" href="css/version-c.css?v=version-c-detail-follow-2">
 </head>
 <body>
   <div class="ambient" id="ambient" hidden><div></div><div></div></div>
@@ -83,10 +85,9 @@
       </div>
       <div class="pass-benefits">
         <h4>正式上线后，你将获得</h4>
-        <ul><li>本地素材不限量保存</li><li>桌面版后续更新</li></ul>
-        <p>云同步计划开源。上线后，你可以自行部署，也可以按年选购官方托管服务，在其他设备上查阅文稿、图片和观点卡片。</p>
+        <ul><li>桌面版后续更新</li></ul>
       </div>
-      <div class="support-rules"><p><strong>内测期间免费，素材不限量。</strong><br>正式上线后，免费版满 30 条仅限制新增，已有素材仍可查看和编辑。</p></div>
+      <div class="support-rules"><p>桌面版在本机保存素材不设总数量配额。</p></div>
     </section>
   </dialog>
   <div class="sel-bar glass" id="selBar" role="group" aria-label="选中文字" hidden>
@@ -113,33 +114,40 @@
   <div class="sel-bar glass" id="markBar" role="group" aria-label="高亮操作" hidden>
     <button onclick="editIdea(activeMarkId)">编辑灵感</button><button class="mark-delete" onclick="deleteIdea(activeMarkId)">删除</button>
   </div>
+  <div class="highlight-card glass" id="hcard" role="group" aria-label="文字卡片" hidden>
+    <div class="highlight-quote"></div><div class="highlight-notes"></div>
+    <div class="highlight-actions"><button type="button" onclick="noteFromHighlight()">记一笔</button><button type="button" onclick="editIdea(activeMarkId)">编辑灵感</button><button type="button" class="confirm-control" aria-label="删除" aria-expanded="false" onclick="confirmHighlightDelete(event,this)"><span>删除</span><span class="confirm-word">确认删除</span></button></div>
+  </div>
   <button id="iris-launch" onclick="showIris()" hidden></button>
   <aside id="iris-global" class="drawer glass" aria-label="助理对话" hidden></aside>
   <div id="overlay"></div>
   <div class="toast glass" id="toast" role="status"></div>
+  <span id="confirm-status" role="status" class="sr-only"></span>
 
   <script src="js/icons.js?v=official-marks"></script>
-  <script src="js/data.js?v=capture-dialog"></script>
+  <script src="js/confirm-action.js?v=c1"></script>
+  <script src="js/data.js?v=version-c-feedback-1"></script>
   <script src="js/ui.js?v=5686315d6a"></script>
   <script src="js/shell.js?v=support-motion"></script>
   <script src="js/overview.js?v=9514451ff1"></script>
-  <script src="js/feed.js?v=4590b83d2b"></script>
-  <script src="js/research.js?v=964c4f5e92"></script>
+  <script src="js/feed.js?v=version-c-empty"></script>
+  <script src="js/research.js?v=version-c-detail-follow-1"></script>
   <script type="module" src="js/iris-appearance.js?v=feab3d99a0"></script>
   <script src="js/iris-profile.js?v=e4ad1363f9"></script>
-  <script src="js/iris-chat.js?v=settings-model-routes"></script>
+  <script src="js/iris-chat.js?v=b3-overlay"></script>
   <script src="js/iris.js?v=settings-model-routes"></script>
   <script src="js/work-ai.js?v=settings-model-routes"></script>
-  <script src="js/reading.js?v=170cca455c"></script>
-  <script src="js/posts.js?v=dismiss-error-021"></script>
+  <script src="js/reading.js?v=version-c-detail-follow-1"></script>
+  <script src="js/posts.js?v=version-c-feedback-1"></script>
   <script src="js/library.js?v=7ebc531fd2"></script>
   <script src="js/releases.js?v=1"></script>
-  <script src="js/notes.js?v=3c36df7de1"></script>
+  <script src="js/notes.js?v=version-c-detail-follow-1"></script>
   <script src="js/ideas.js?v=82ac3c4d15"></script>
   <script src="js/data-center.js"></script>
   <script src="js/agent.js?v=2dc3f854f4"></script>
-  <script src="js/settings.js?v=settings-model-routes"></script>
+  <script src="js/settings.js?v=version-c-feedback-1"></script>
   <script src="js/overlays.js?v=d80abe3e50"></script>
-  <script src="js/app.js?v=settings-model-routes"></script>
+  <script src="js/app.js?v=version-c-detail-follow-1"></script>
+  <script src="js/scroll-overlay.js?v=b3-verify-fix"></script>
 </body>
 </html>

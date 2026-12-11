@@ -38,6 +38,11 @@ def reading_counts():
 
 
 def insert_content(connection, data, creator_id=None, historical=False):
+    if creator_id and connection.execute(
+        "SELECT 1 FROM deleted_subscription_posts WHERE platform=? AND external_id=?",
+        (data.platform, data.external_id),
+    ).fetchone():
+        return None, False
     content_id = db.uid()
     values = asdict(data)
     values.update(id=content_id, creator_id=creator_id, discovered=time.time(),
@@ -259,9 +264,6 @@ def save_idea(connection, content_id, text, quote=None, anchor=None, analysis_id
     )
     if content_id:
         reindex(connection, content_id)
-        favorite = connection.execute("SELECT favorite FROM contents WHERE id=?", (content_id,)).fetchone()
-        if favorite and favorite["favorite"] and db.setting("obsidian"):
-            enqueue_content(connection, "sync", content_id)
     return idea_id
 
 
@@ -271,8 +273,6 @@ def mark(connection, content_id, favorite=None, ignored=None):
            favorite=coalesce(?,favorite), ignored=coalesce(?,ignored) WHERE id=?""",
         (favorite, favorite, time.time(), favorite, ignored, content_id),
     )
-    if favorite is not None and db.setting("obsidian"):
-        enqueue_content(connection, "sync", content_id)
 
 
 async def monitor(job_id, payload):
@@ -313,6 +313,8 @@ async def monitor(job_id, payload):
         auto_transcribe = db.setting("auto_transcribe_monitored", False)
         for post in posts:
             content_id, created = insert_content(connection, post, identity, not creator["last_success"])
+            if content_id is None:
+                continue
             if platform == "bilibili" and not created and post.published:
                 connection.execute("UPDATE contents SET published=?,author_avatar=coalesce(?,author_avatar) WHERE id=?",
                                    (post.published, post.author_avatar, content_id))
@@ -450,8 +452,6 @@ async def process(job_id, payload):
                 connection.execute("UPDATE contents SET media=?,media_expires=? WHERE id=?",
                                    (media_path.name, time.time() + days * 86400 if days else None, content_id))
         enqueue_content(connection, "analyze", content_id)
-        if content["favorite"] and db.setting("obsidian"):
-            enqueue_content(connection, "sync", content_id)
     return {"content_id": content_id}
 
 

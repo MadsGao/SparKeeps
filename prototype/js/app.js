@@ -16,13 +16,14 @@ let returnPosition = null;
 
 function restoreWorkPosition() {
   if (returnPosition?.name !== route.name || returnPosition.arg !== route.arg) return;
+  if (returnPosition.article) { scrollTo(0, returnPosition.y); returnPosition = null; return; }
   const node = returnPosition.selector && $(returnPosition.selector);
   if (node) scrollBy(0, node.getBoundingClientRect().top - returnPosition.top);
   else scrollTo(0, returnPosition.y);
   returnPosition = null;
 }
 
-function render(load = true) {
+function render(load = true, retainedDock = null) {
   let [name, arg] = location.hash.split("?")[0].replace(/^#\//, "").split("/");
   name = ALIAS[name] || name;
   const n = ROUTES[name] ? name : "overview";
@@ -39,7 +40,22 @@ function render(load = true) {
   const player = !changed && activePostPlayer?.isConnected ? activePostPlayer : null;
   const wasPlaying = player?.querySelector("video")?.paused === false;
   const libraryPanel = !changed && n === "today" && feedState.mode === "posts" && $(".library-posts .subscription-panel");
-  $("#view").innerHTML = ROUTES[n](arg);
+  const markup = ROUTES[n](arg);
+  if (retainedDock?.isConnected && retainedDock.classList.contains("dock-pinned") && n === "research") {
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const nextDock = template.content.querySelector(".dock-pinned");
+    if (nextDock) {
+      const main = retainedDock.parentElement;
+      [...main.children].filter(child => child !== retainedDock).forEach(child => child.remove());
+      retainedDock.before(...[...nextDock.parentElement.children].filter(child => child !== nextDock));
+      for (const action of [".dock-bookmark", ".dock-delete"]) {
+        retainedDock.querySelector(action).setAttribute("onclick", nextDock.querySelector(action).getAttribute("onclick"));
+      }
+      $("#research").className = template.content.querySelector("#research").className;
+      $(".research-side").replaceWith(template.content.querySelector(".research-side"));
+    } else $("#view").replaceChildren(template.content);
+  } else $("#view").innerHTML = markup;
   if (libraryPanel) $(".library-posts .subscription-panel").replaceWith(libraryPanel);
   const slot = player && document.querySelector(`[data-player-id="${CSS.escape(player.dataset.playerId)}"]`);
   if (slot) {
@@ -49,6 +65,7 @@ function render(load = true) {
   if (drawer) $("#drawer")?.replaceWith(drawer);
   if (changed) scrollTo(0, 0);
   AFTER[n]?.(arg);
+  requestAnimationFrame(() => markClippedIdeas());
   if (focusDestination) {
     focusDestination = false;
     const view = $("#view");
@@ -56,7 +73,7 @@ function render(load = true) {
     view.focus({ preventScroll: true });
   }
   if (n !== "research" && irisOrigin?.hash === location.hash) { irisOrigin = null; showIris(); }
-  if (load && changed) run(refreshPage);
+  if (load && changed) run(refreshPage).then(focusAfterArticleDelete);
 }
 const AFTER = {
   ideas: mountLibraryNote,
@@ -68,7 +85,7 @@ const AFTER = {
   data: () => { countUp(); drawLines(); },
   settings: () => {
     const section = new URLSearchParams(location.hash.split("?")[1]).get("section");
-    const target = { accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", models: "#model-settings" }[section];
+    const target = { accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", models: "#model-settings", subscriptions: "#subscription-settings" }[section];
     if (target) $(target)?.scrollIntoView({ block: "start" });
   },
 };
@@ -86,6 +103,12 @@ document.addEventListener("keydown", (e) => {
     if ($("#overlay.on")) closeOverlay();
     else if ($(".feed-layout[open]")) closeFeedLayout(true);
     else if ($(".drawer.on")) closeDrawer();
+    else if ($(".dock-pinned.open")) {
+      const dock = $(".dock-pinned.open");
+      dock.querySelector(".dock-grip")?.focus({ preventScroll: true });
+      setWorkDock(dock, false);
+      e.preventDefault();
+    }
     else if (route.name === "research") backFromResearch();
     else if ($(".idea-reader")) closeIdeaReader();
     return;
@@ -295,11 +318,34 @@ function landWork(node) {
 
 // 导航立即提交。仅在目标内容就位后淡入，不对整页尺寸做插值。
 let pageMotion;
+let researchUnderlay = null;
+let researchEnterId = null;
+let deletedArticleFocus = null;
+function focusAfterArticleDelete() {
+  if (!deletedArticleFocus) return;
+  const target = deletedArticleFocus === "heading" ? $("#view h1") : $(`[data-feed-id="${CSS.escape(deletedArticleFocus)}"]`);
+  if (target) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
+  deletedArticleFocus = null;
+}
+function retainResearchUnderlay() {
+  researchUnderlay?.remove();
+  const view = $("#view");
+  if (!view) return;
+  const clone = view.cloneNode(true);
+  clone.id = "research-underlay";
+  clone.querySelectorAll("[id]").forEach(node => node.removeAttribute("id"));
+  clone.inert = true;
+  clone.setAttribute("aria-hidden", "true");
+  clone.style.setProperty("--underlay-scroll", `${scrollY}px`);
+  view.parentElement.insertBefore(clone, view);
+  researchUnderlay = clone;
+}
 motionPreference.addEventListener("change", () => {
   if (reduced) { pageMotion?.cancel(); endWorkFlight(); }
 });
 function fadeInPage() {
   if (reduced) return;
+  if (route.name === "research" && (researchEnterId || researchUnderlay)) return;
   const view = $("#view");
   const flight = workFlight;
   if (flight && !flight.isText) return;
@@ -337,6 +383,8 @@ function navigate() {
     }
   }
   if (next === "research" && route.name !== "research") {
+    retainResearchUnderlay();
+    researchEnterId = id;
     researchOrigin = route.name;
     if (route.name === "overview" && researchFrom() === "today") {
       const pendingIds = feedList().map(entry => entry.id);
@@ -352,7 +400,7 @@ function navigate() {
     const video = player?.querySelector("video");
     if (video) playback = { id, time: video.currentTime, playing: !video.paused };
     returnPosition = { ...route, selector, y: scrollY, top: card?.getBoundingClientRect().top ?? 0,
-      post: card?.matches(".stream-post"), textOnly: anchor?.matches("h3,p"), player };
+      post: card?.matches(".stream-post"), article: work?.kind === "article", textOnly: anchor?.matches("h3,p"), player };
   } else if (route.name === "research" && next !== "research") researchOrigin = null;
   if (id !== route.arg || next !== route.name) {
     R.timeline = false;
@@ -368,9 +416,15 @@ function navigate() {
     gi = 0;
   }
   pageMotion?.cancel();
-  render();
+  render(true, dock);
+  if (next !== "research" && researchUnderlay) {
+    requestAnimationFrame(() => { researchUnderlay?.remove(); researchUnderlay = null; });
+  }
   if (turn) {
-    if (dock && $(".work-dock")) {
+    if (dock?.isConnected && focused?.disabled) {
+      (dock.querySelector("#work-directions button:enabled") || dock.querySelector(".dock-grip")).focus({ preventScroll: true });
+    }
+    if (dock && $(".work-dock") && !dock.classList.contains("dock-pinned") && !$(".work-dock").classList.contains("dock-pinned")) {
       $(".work-dock").replaceWith(dock);
       updateResearchQueue();
       if (focused) {
@@ -391,7 +445,8 @@ function navigate() {
         activePostPlayer = returnPosition.player;
         card.querySelector(".post-preview").replaceWith(activePostPlayer);
       }
-      scrollBy(0, card.getBoundingClientRect().top - returnPosition.top);
+      if (returnPosition.article) scrollTo(0, returnPosition.y);
+      else scrollBy(0, card.getBoundingClientRect().top - returnPosition.top);
       landWork(workAnchor(card, item(card.dataset.feedId)?.kind, false, workFlight?.isText));
     } else endWorkFlight();
   }
@@ -399,7 +454,7 @@ function navigate() {
     const reader = $("#reader");
     landWork(workAnchor(reader, item(id)?.kind, true, workFlight?.isText));
   }
-  if (next !== "research" || researchDetailId || workFlight?.cardBox) fadeInPage();
+  if ((next !== "research" || researchDetailId || workFlight?.cardBox) && !(next === "research" && researchUnderlay && researchDetailId)) fadeInPage();
 }
 window.addEventListener("hashchange", navigate);
 let routinePresence;

@@ -107,7 +107,7 @@ function feedResultMarkup() {
   const query = activeFeedQuery();
   return `<div class="feed-results" data-view="${history ? "history" : "pending"}" data-offset="${feedState.offset}">
     ${list.length ? (feedState.mode === "posts" ? postStream(list, history ? "history" : "today") : feedState.mode === "list" ? listMode(list) : masonry(list)) : `
-      <section class="brief"><h1 class="serif">${query ? "没有找到匹配的内容。" : history ? "没有符合条件的历史内容。" : "这里还没有待阅内容。"}</h1>
+      <section class="brief"><h1 class="serif">${query ? "没有找到匹配的内容。" : history ? "没有符合条件的历史内容。" : "这里还没有灵感。"}</h1>
         ${history || query ? "" : `<p>${posts ? "" : '<button class="btn" onclick="openCreators()">添加博主</button>'} <button class="btn primary" onclick="openIntake()">投递链接</button></p>`}</section>`}
     ${(feedState.offset || list.length === 100) ? `<div class="feed-pagination">
       <button class="btn sm" ${feedState.offset ? "" : "disabled"} onclick="setFeed({offset:feedState.offset-100,idx:0})">上一页</button>

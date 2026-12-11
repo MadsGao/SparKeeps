@@ -1,0 +1,19 @@
+/* One floating scrollbar for the document and every nested scroll region. */
+html, body, body * { scrollbar-width: none !important; }
+html::-webkit-scrollbar, body::-webkit-scrollbar, body *::-webkit-scrollbar { display: none !important; width: 0; height: 0; }
+.scroll-overlay { position: fixed; z-index: 1000; width: 16px; opacity: 0; pointer-events: none; touch-action: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
+.scroll-overlay.visible { opacity: 1; pointer-events: auto; }
+.scroll-overlay.horizontal { width: auto; height: 16px;
+  mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
+.scroll-overlay::after { content: ""; position: absolute; top: var(--thumb-pos); right: 5px;
+  width: 6px; height: var(--thumb-size); border-radius: 999px;
+  background: color-mix(in srgb, var(--text-1) 38%, transparent); }
+.scroll-overlay.horizontal::after { top: 5px; left: var(--thumb-pos); right: auto;
+  width: var(--thumb-size); height: 6px; }
+.scroll-overlay:hover::after, .scroll-overlay.dragging::after { width: 8px; right: 4px; }
+.scroll-overlay.horizontal:hover::after, .scroll-overlay.horizontal.dragging::after { height: 8px; top: 4px; width: var(--thumb-size); }
+@media (prefers-reduced-motion: no-preference) {
+  .scroll-overlay { transition: opacity 300ms ease-out; }
+  .scroll-overlay.visible { transition-duration: 120ms; }
+}

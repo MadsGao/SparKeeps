@@ -1,4 +1,4 @@
-// 设置：外观、账号连接、模型、Obsidian、视频缓存、接入 Agent
+// 设置：外观、账号连接、模型、视频缓存、接入 Agent
 function swatches(key) {
   const cur = S.get("colors", {})[key];
   return `<div class="sws">${PRESETS[key].map((c, i) => `<button class="sw${(cur ? cur === c : i === 0) ? " on" : ""}" style="background:${c}" title="${c}" onclick="setColor('${key}', ${i ? `'${c}'` : "null"})"></button>`).join("")}
@@ -11,14 +11,14 @@ const toggle = (on, js) => `<button class="switch${on ? " on" : ""}" onclick="${
 function pageSettings() {
   renderTop('<div class="crumb"><b>设置</b></div>');
   const pref = S.get("theme-pref", null);
-  const { accounts, asr, llm = {}, vault, cache } = D.settings;
+  const { accounts, asr, llm = {}, cache } = D.settings;
   if (!accounts) return '<div class="page set muted">正在读取设置…</div>';
-  const config = vault.config || {};
   const deepseek = !llm.base || /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(llm.base);
   return `<div class="page set">
     <div class="settings-group"><h2 class="serif">AI 与助理</h2><div class="settings-surface">
     <section class="sgroup" id="model-settings"><h3>默认 AI 模型</h3>
       <p class="sdesc">写简介、整理文稿、翻译、生成摘要和提炼观点默认使用此模型。Iris 对话也会跟随设置，可在对话框中单独切换。</p>
+
       <datalist id="llm-models"></datalist>
       ${llm.source === "desktop" ? row("来自桌面版设置", "在桌面版修改 API 连接，下次调用时生效。", esc(llm.model || "尚未配置")) : `
       <details class="api-connection" ${llm.base && llm.model ? "" : "open"}>
@@ -26,7 +26,7 @@ function pageSettings() {
         ${row("服务", "", '<select class="btn" aria-label="API 服务" onchange="chooseApiPreset(this)"><option value="deepseek"' + (deepseek ? ' selected' : '') + '>DeepSeek</option><option value="custom"' + (!deepseek ? ' selected' : '') + '>其他兼容 API</option></select>')}
         ${row("接口地址", "支持兼容 OpenAI 的接口。", settingInput("llm-base", llm.base || "https://api.deepseek.com/v1", "https://…/v1"))}
         ${row("API 密钥", "密钥保存在本机钥匙串。", settingInput("llm-key", "", "输入密钥，留空沿用已存密钥", "password"))}
-        ${row("默认模型", "提问和处理任务所需的素材片段会发送到所选服务。", settingInput("llm-model", llm.model, "填写或选择模型", "text", "llm-models") + '<button class="btn" onclick="gateway(&quot;models&quot;)">获取模型</button>')}
+        ${row("默认模型", "提问和处理任务所需的素材片段会发送到所选服务。", modelPicker(llm.model) + '<button class="btn" onclick="gateway(&quot;models&quot;)">获取模型</button><small id="llm-model-result" role="status" aria-live="polite"></small>')}
         <div class="model-actions"><button class="btn" onclick="gateway('test')">测试连接</button><button class="btn primary" onclick="gateway('save')">保存连接</button></div>
       </details>`}
       <details class="advanced-models" ontoggle="if(this.open) run(inspectModelTools)">
@@ -60,7 +60,7 @@ function pageSettings() {
     <div class="settings-group"><h2 class="serif">账号与接入</h2><div class="settings-surface">
     <section class="sgroup" id="account-connections"><h3>账号连接</h3>
       <p class="sdesc">「账号登录」用于监测作品，建议使用小号登录。「创作者中心」用于读取自己的创作数据。两个入口独立保存登录状态。</p>
-      <div class="acc panel"><div class="acc-row acc-head"><span>平台</span><span>账号登录</span><span></span><span>创作者中心</span><span></span></div>
+      <div class="acc panel" role="region" aria-label="账号连接表格" tabindex="0"><div class="acc-row acc-head"><span>平台</span><span>账号登录</span><span></span><span>创作者中心</span><span></span></div>
         ${PFS.map((id) => id === "x" ? xAccountRow() : `<div class="acc-row"><span class="acc-pf">${pfIcon(PLATFORM[id])}${PLATFORM[id]}</span>
           ${["scout", "owner"].map((role) => accountCell(accounts, id, role)).join("")}</div>`).join("")}</div>
       ${!accounts.youtube_oauth ? '<p class="muted">YouTube 创作者中心需要先配置 Google 桌面 OAuth 应用。</p>' : ""}
@@ -75,6 +75,9 @@ function pageSettings() {
       <div class="panel">${connectedAgentRows()}</div>
     </section>
     </div></div>
+    <div class="settings-group" id="subscription-settings"><h2 class="serif">订阅设置</h2><div class="settings-surface">
+      <section class="sgroup"><h3>订阅来源</h3><p class="sdesc">在博主时间线查看已订阅的创作者与新帖子。</p><a class="btn sm" href="#/creators">去时间线</a></section>
+    </div></div>
     <div class="settings-group"><h2 class="serif">本地处理与存储</h2><div class="settings-surface">
     <section class="sgroup" id="local-transcription"><h3>本地转写</h3>
       ${row("自动为监测博主的新视频生成完整文稿", "仅对之后收录的新视频生效", `
@@ -88,11 +91,7 @@ function pageSettings() {
       <div id="asr-progress"></div>
     </section>
 
-    <section class="sgroup"><h3>Obsidian 与存储</h3>
-      ${row("Obsidian 库", "收藏的内容会同步到这里", settingInput("vault", config.vault, "选择或输入库路径", "text", "vault-options") +
-        `<datalist id="vault-options">${vault.vaults.map((item) => `<option value="${esc(item.path)}">${esc(item.name)}</option>`).join("")}</datalist>`)}
-      ${row("素材目录", "", settingInput("vault-assets", config.assets || "灵感库/素材"))}
-      ${row("草稿目录", "", settingInput("vault-drafts", config.drafts || "创作/草稿") + '<button class="btn primary" onclick="saveVault()">保存并同步</button>')}
+    <section class="sgroup"><h3>存储</h3>
       ${row("视频缓存", "到期后保留文稿、链接和笔记", `<div class="seg glass">${[[7, "7 天"], [30, "30 天"], [0, "永久"]].map(([days, title]) =>
         `<button class="${cache.days === days ? "on" : ""}" onclick="saveCache(${days})">${title}</button>`).join("")}</div>`)}
       ${row("导出", "选择要打包的内容", `<select class="btn" id="export-range" aria-label="导出范围">
@@ -200,20 +199,67 @@ function chooseApiPreset(select) {
   base.value = select.value === "deepseek" ? "https://api.deepseek.com/v1" : "";
   $("#llm-model").value = "";
   $("#llm-key").value = "";
-  $("#llm-models").replaceChildren();
+  setModelChoices([]);
   if (!base.value) base.focus();
 }
 
+function modelPicker(value) {
+  return `<div class="model-picker"><label class="input"><input id="llm-model" aria-label="默认模型" role="combobox" aria-controls="llm-model-options" aria-expanded="false" aria-autocomplete="none" autocomplete="off" value="${esc(value || "")}" placeholder="填写或选择模型" onkeydown="modelPickerKey(event)"></label><button type="button" class="btn model-picker-toggle" aria-label="展开模型列表" aria-controls="llm-model-options" aria-expanded="false" onclick="toggleModelPicker()">▾</button><div id="llm-model-options" class="model-picker-options" role="listbox" hidden></div></div>`;
+}
+function setModelChoices(choices) {
+  const list = $("#llm-model-options");
+  if (!list) return;
+  const nativeList = $("#llm-models");
+  if (nativeList) nativeList.replaceChildren(...choices.map((name) => { const option = document.createElement("option"); option.value = name; return option; }));
+  list.replaceChildren(...choices.map((name, index) => {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "model-picker-option";
+    button.setAttribute("role", "option"); button.id = `llm-choice-${index}`;
+    button.textContent = name;
+    button.onkeydown = (event) => {
+      if (event.key === "Escape") { event.preventDefault(); toggleModelPicker(false); $("#llm-model").focus(); }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); const options = [...list.querySelectorAll("button")]; options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length]?.focus(); }
+    };
+    button.onclick = () => { $("#llm-model").value = name; toggleModelPicker(false); $("#llm-model").focus(); };
+    return button;
+  }));
+  toggleModelPicker(false);
+}
+function toggleModelPicker(force) {
+  const list = $("#llm-model-options");
+  if (!list) return;
+  const open = force ?? list.hidden;
+  if (open) {
+    const picker = list.closest(".model-picker");
+    const desired = Math.min(list.querySelectorAll("button").length * 40 + 8, 400);
+    const bounds = picker.getBoundingClientRect();
+    list.classList.toggle("above", innerHeight - bounds.bottom < desired && bounds.top > innerHeight - bounds.bottom);
+  }
+  list.hidden = !open;
+  $("#llm-model").setAttribute("aria-expanded", String(open));
+  $(".model-picker-toggle").setAttribute("aria-expanded", String(open));
+  if (open) list.querySelector("button")?.focus();
+}
+function modelPickerKey(event) {
+  if (event.key === "ArrowDown") { event.preventDefault(); toggleModelPicker(true); }
+  if (event.key === "Escape") toggleModelPicker(false);
+}
 function gateway(action) {
   run(async () => {
     const body = Object.fromEntries(["base", "key", "model"].map((key) => [key, $("#llm-" + key).value]));
     for (const key of ["summary","polish","analysis"]) body[key] = D.settings.llm[key] || "";
     if (action !== "models" && !body.model.trim()) return toast("请选择或填写默认模型。");
     if (action === "models") {
-      const choices = await request("/settings/llm/models", "POST", body);
-      $("#llm-models").innerHTML = choices.map((name) => `<option value="${esc(name)}"></option>`).join("");
+      const message = $("#llm-model-result");
+      message.textContent = "正在读取模型目录…";
+      let result;
+      try { result = await request("/settings/llm/models", "POST", body); }
+      catch (error) { message.textContent = `读取失败：${error.message}`; return; }
+      const choices = result.models;
+      setModelChoices(choices);
       if (!body.model) $("#llm-model").value = choices[0] || "";
-      toast("已读取模型列表");
+      const pages = result.has_more === true ? "响应提示还有后续页" : result.has_more === false ? "响应声明无后续页" : "未提供分页状态";
+      message.textContent = `GET ${result.path} · HTTP ${result.upstream_status} · 原始 data ${result.raw_count} 条 · 可选模型 ${result.parsed_count} 条 · ${pages}，本次仅请求 /models 一次${result.parsed_count <= 1 ? "。可手填模型名，保存后测试连接。" : ""}`;
     } else {
       await request(action === "test" ? "/settings/llm/test" : "/settings/llm", action === "test" ? "POST" : "PUT", body);
       if (action === "save") {
@@ -226,12 +272,6 @@ function gateway(action) {
       }
       toast(action === "test" ? "连接可用" : "已保存");
     }
-  });
-}
-function saveVault() {
-  run(async () => {
-    await request("/settings/obsidian", "PUT", { vault: $("#vault").value, assets: $("#vault-assets").value, drafts: $("#vault-drafts").value });
-    toast("已保存，正在同步收藏素材");
   });
 }
 function saveCache(days) {

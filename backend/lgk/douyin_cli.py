@@ -218,6 +218,8 @@ async def collect(source, start, end):
 def store_posts(connection, posts, source):
     added = 0
     for post in posts.values():
+        if connection.execute("SELECT 1 FROM deleted_subscription_posts WHERE platform=? AND external_id=?", (post.platform, post.external_id)).fetchone():
+            continue
         cid, new = library.insert_content(connection, post)
         marker = f"douyin-cli:{source}:{post.external_id}"
         connection.execute("INSERT OR IGNORE INTO sources VALUES (?,?, 'share', NULL, ?, ?)",

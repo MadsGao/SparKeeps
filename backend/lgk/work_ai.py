@@ -280,9 +280,6 @@ async def overview(job_id, content_id, kind, blocks, version):
             connection.execute("INSERT INTO analyses VALUES (?,?,?,?,?,?,?,?)",
                                (db.uid(), content_id, model, None, model, db.pack(result), "full", time.time()))
         library.reindex(connection, content_id)
-        favorite = connection.execute("SELECT favorite FROM contents WHERE id=?", (content_id,)).fetchone()
-        if favorite and favorite["favorite"] and db.setting("obsidian"):
-            library.enqueue_content(connection, "sync", content_id)
 
 
 async def translate(job_id, blocks):

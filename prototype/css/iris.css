@@ -60,13 +60,6 @@ body:has(.drawer.iris-closing):not(:has(#overlay.on)) #iris-launch {
 .iris-scroll-viewport .gallery img { -webkit-user-drag:none; }
 .iris-scroll-viewport .gallery.is-dragging { scroll-snap-type:none; }
 .iris-scroll-viewport .gallery.is-dragging, .iris-scroll-viewport .gallery.is-dragging > .iris-result { cursor:grabbing; }
-.iris-scroll-hint { position:absolute; top:0; left:0; z-index:1; opacity:0; pointer-events:none;
-  transition:opacity 180ms ease-out; touch-action:none; }
-.iris-scroll-hint.visible { opacity:1; pointer-events:auto; }
-.iris-scroll-hint::after { content:""; position:absolute; border-radius:999px; background:color-mix(in srgb,var(--text-1) 28%,transparent); }
-.iris-scroll-hint[data-axis="y"]::after { inset:0 1px 0 auto; width:3px; }
-.iris-scroll-hint[data-axis="x"]::after { inset:auto 0 1px; height:3px; }
-@media (prefers-reduced-motion:reduce) { .iris-scroll-hint { transition:none; } }
 .chat-log.scrolled { mask-image:linear-gradient(to bottom,transparent,#000 12px); }
 .chat-options button { text-align:left; padding:8px; border-radius:7px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-options button:is(:hover,[aria-current=true]) { background:var(--surface-2); }
@@ -136,6 +129,12 @@ body:has(.drawer.iris-closing):not(:has(#overlay.on)) #iris-launch {
   .main:has(.research.drawer-open), .research.drawer-open { z-index:35; }
   .research.drawer-open .research-side { position:fixed; z-index:45; margin:0; top:auto; right:8px; left:8px; bottom:8px; height:calc(100dvh - var(--split-top) - 8px); }
   .research.drawer-open .drawer { height:100%; min-height:0; }
+  .research.drawer-open:has(.x-article, .video-stage) .research-side {
+    position: static; height: auto; margin: 20px 8px 32px;
+  }
+  .research.drawer-open:has(.x-article, .video-stage) .drawer {
+    height: calc(100dvh - var(--split-top) - 18px); min-height: 260px;
+  }
   #iris-global { top:60px; }
 }
 @media (prefers-reduced-motion:reduce) { iris-ghost * { animation:none!important; transition:none!important; } }
