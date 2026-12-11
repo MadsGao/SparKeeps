@@ -15,6 +15,7 @@
 
 - [修改前界面样例](batch-1-images/before.png) / [修改后界面样例](batch-1-images/after.png)：使用本 worktree 的隔离本地服务和模拟整理稿数据渲染；“前”图在 DOM 中恢复旧标题属性和时间定位按钮以作对照，不是线上截图。
 - Orca 浏览器实测浮层定位：桌面宽 1425 时，右边缘样例浮层范围 1146–1372；移动宽 390 时，右边缘范围 116–342，正常选区范围 92–318，均未出视口。此项为隔离页面上的定位函数验证，未在真实视频上点选。
+- Orca 浏览器用模拟 `COMPONENT_CAPTURE` 等待任务调用实际 `followJob`：文稿跳转选项下弹框调用数 0，结束说明为“播放原片需要采集组件”；默认选项下组件恢复函数调用数 1。此项验证前端分流，未下载组件。
 - `node --check`：`research.js`、`notes.js`、`data.js`、`posts.js` 通过。
 - `PYTHONPATH=backend uv run --locked pytest backend/tests/test_batch1_diagnostics.py -q`：2 项通过，均用模拟/临时目录，不触碰真实模型或账号。
 - `PYTHONPATH=backend uv run --locked pytest backend/tests -q`：34 通过、4 失败。失败在既有 `test_mvp.py` 的监控、阅读和抖音分享夹具；本批未改这些后端实现。
