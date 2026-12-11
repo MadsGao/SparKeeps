@@ -18,6 +18,11 @@
 - Orca 浏览器用模拟 `COMPONENT_CAPTURE` 等待任务调用实际 `followJob`：文稿跳转选项下弹框调用数 0，结束说明为“播放原片需要采集组件”；默认选项下组件恢复函数调用数 1。此项验证前端分流，未下载组件。
 - `node --check`：`research.js`、`notes.js`、`data.js`、`posts.js` 通过。
 - `PYTHONPATH=backend uv run --locked pytest backend/tests/test_batch1_diagnostics.py -q`：2 项通过，均用模拟/临时目录，不触碰真实模型或账号。
-- `PYTHONPATH=backend uv run --locked pytest backend/tests -q`：34 通过、4 失败。失败在既有 `test_mvp.py` 的监控、阅读和抖音分享夹具；本批未改这些后端实现。
+- 同一 `.venv`、同一 Python 3.12.12 环境分别运行 `origin/main` 的 `/tmp` 归档与本 PR head；各自设置独立 `LGK_DATA`。基线完整后端测试 **34 通过、4 失败**，PR head **36 通过、4 失败**（多出的 2 项为本批诊断测试）。失败名称与异常逐项相同：
+  - `test_monitor_history_and_new_work`：模拟 `creator_posts` 返回 2 项，当前监控实现解包 4 项，`ValueError`。
+  - `test_reading_progress_history_and_cache`：接口多返回 `manual_pending: 0`，测试期望旧的 4 字段对象，`AssertionError`。
+  - `test_monitor_transcription_preference_and_share_reuse`：与首项相同的 `creator_posts` 2/4 项不匹配，`ValueError`。
+  - `test_douyin_creator_share_text`：模拟 `expand` 不接受当前调用的 `creator_link` 参数，`TypeError`。
+  这证明四项并非本 PR 引入；它们仍是仓库的测试缺口，不能据此宣称完整测试通过。本批未修改相关监控、阅读或平台实现。
 
 共享影响：`followJob` 增加一个可选的组件提示开关，默认仍提示，只有文稿触发的视频定位关闭自动弹框；`positionNoteBar` 是所有作品选区共用定位函数，应复验图文和普通文章选区。未启动其他批次实现。
