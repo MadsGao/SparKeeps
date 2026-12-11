@@ -141,6 +141,8 @@ button.work-citation:hover { background: var(--ai-wash); }
 @keyframes work-ai-pulse { from { opacity: .55; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .work-ai-skeleton i { animation: none; } }
 .edited-paragraph h3 { font-size: 17px; margin-bottom: 6px; }
+.edited-paragraph [role="button"] { cursor: pointer; }
+.edited-paragraph [role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .transcript-footer { margin-top: 24px; }
 
 /* 文稿：自然段落与可点击的时间戳 */
@@ -232,7 +234,7 @@ button.work-citation:hover { background: var(--ai-wash); }
 .ai-sec ol li { display: grid; gap: 6px; }
 .ai-sec ol li::marker { color: var(--ai); font-weight: 700; }
 .ai-sec .adopt { justify-self: start; }
-.sel-bar { position: fixed; z-index: 60; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--hairline-strong); border-radius: 999px; box-shadow: var(--float-shadow); }
+.sel-bar { position: fixed; z-index: 60; display: flex; gap: 2px; max-width: calc(100vw - 16px); padding: 4px; border: 1px solid var(--hairline-strong); border-radius: 999px; box-shadow: var(--float-shadow); }
 .sel-bar button { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
 .sel-bar button svg { width: 15px; height: 15px; }
 .sel-bar button:hover { background: var(--hairline); }

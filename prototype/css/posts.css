@@ -24,6 +24,7 @@
 .post-comment-actions button { padding: 3px 0; background: transparent; color: var(--text-2); font-size: 12px; }
 .post-comment-actions button:hover { color: var(--text-1); text-decoration: underline; }
 .new-posts,.more-posts{margin:16px auto}.new-posts[hidden],.post-notes[hidden]{display:none}
+.creator-empty{margin:18px 0;padding:14px 16px;border:1px solid var(--hairline);border-radius:var(--r-ctl);background:var(--surface-1);color:var(--text-2);font-size:14px;text-align:center}
 @media(max-width:600px){.subscriptions{padding-inline:12px}.sub-head select{max-width:55%}.stream-post{padding-block:16px}}
 
 .subscription-empty {

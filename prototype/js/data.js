@@ -211,7 +211,7 @@ async function retryJob(id) {
 }
 const loadingResearchVideos = new Set();
 
-async function loadResearchVideo(id) {
+async function loadResearchVideo(id, fromTranscript = false) {
   if (loadingResearchVideos.has(id)) return;
   loadingResearchVideos.add(id);
   R.floatDismissed = false;
@@ -227,7 +227,7 @@ async function loadResearchVideo(id) {
         R.seek = null;
         toast(job.error);
       } else if (!R.floatDismissed) resumeResearchVideo();
-    });
+    }, null, { promptForComponents: !fromTranscript });
   });
   loadingResearchVideos.delete(id);
 }
@@ -267,12 +267,16 @@ async function contentAction(id, action, button) {
   });
 }
 
-function followJob(id, finish, update) {
+function followJob(id, finish, update, { promptForComponents = true } = {}) {
   return run(async () => {
     let job;
     for (;;) {
       job = await request("/jobs/" + id);
       if (job.state === "waiting" && (job.error_code?.startsWith("COMPONENT_") || job.error_code === "ASR_NOT_CONFIGURED")) {
+        if (!promptForComponents) {
+          job = { ...job, error: "播放原片需要采集组件。可点击视频播放按钮安装后继续。" };
+          break;
+        }
         if (await resumeComponentJob(job, update)) continue;
       }
       if (!["queued", "running"].includes(job.state)) break;
