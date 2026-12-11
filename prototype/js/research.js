@@ -121,8 +121,7 @@ function researchDocument(f) {
   const cueVersion = translated ? "translation" : "original";
   const editedVersion = docs[task] === edited && task === "edited_zh" ? "edited_zh" : "edited";
   const paras = edited ? edited.map((p) => `<section class="edited-paragraph" data-layer="ai" data-read>
-      ${p.heading ? `<h3>${esc(p.heading)}</h3>` : ""}<p data-i="${p.index}" data-end-i="${p.end_index}" data-t="${p.start}" data-annotation="${editedVersion}:${p.index}" data-reading-text>${esc(p.text)}</p>
-      <button class="btn sm ghost" onclick="seek(${p.start})">${mmss(p.start)} · 定位原片</button></section>`).join("") : timeline
+      ${p.heading ? `<h3 role="button" tabindex="0" data-t="${p.start}" data-annotation="${editedVersion}:${p.index}:heading" data-reading-text>${esc(p.heading)}</h3>` : ""}<p role="button" tabindex="0" data-i="${p.index}" data-end-i="${p.end_index}" data-t="${p.start}" data-annotation="${editedVersion}:${p.index}" data-reading-text>${esc(p.text)}</p></section>`).join("") : timeline
     ? cues.map((cue, i) => `<p class="tp" data-cue data-t="${cue.start}" data-i="${i}">
         <button class="tts num" aria-label="跳到 ${mmss(cue.start)}">${mmss(cue.start)}</button><span data-annotation="${cueVersion}:${i}" data-reading-text>${esc(cue.text)}</span></p>`).join("")
     : transcriptParagraphs(cues, cueVersion);
@@ -621,7 +620,7 @@ function seek(t) {
   R.seek = { id: route.arg, time: t };
   R.floatDismissed = false;
   const video = $("#actualVideo");
-  if (!video) return contentAction(route.arg, "video");
+  if (!video) return loadResearchVideo(route.arg, true);
   resumeResearchVideo();
 }
 
@@ -649,13 +648,14 @@ function resumeResearchVideo() {
 function followTranscriptClick(event) {
   if (event.target.closest("[data-mark]")) return;
   const cue = event.target.closest("[data-cue]");
-  if (!cue) return;
+  const passage = event.target.closest(".edited-paragraph [data-t]");
+  if (!cue && !passage) return;
   if (event.type === "keydown") {
-    if (event.target !== cue || !["Enter", " "].includes(event.key)) return;
+    if (event.target !== (cue || passage) || !["Enter", " "].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
   } else if (getSelection()?.isCollapsed === false && !event.target.closest(".tts")) return;
-  seek(Number(cue.dataset.t));
+  seek(Number((cue || passage).dataset.t));
 }
 
 // —— 视频三态 ——

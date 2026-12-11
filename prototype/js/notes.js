@@ -25,8 +25,18 @@ function positionNoteBar(bar, rect) {
   bar.hidden = false;
   const minTop = ($("#topbar")?.getBoundingClientRect().bottom || 0) + 4;
   const above = rect.top - bar.offsetHeight - 7;
-  bar.style.left = Math.max(8, Math.min(innerWidth - bar.offsetWidth - 8, rect.left + rect.width / 2 - bar.offsetWidth / 2)) + "px";
-  bar.style.top = Math.min(innerHeight - bar.offsetHeight - 8, above < minTop ? rect.bottom + 7 : above) + "px";
+  const reader = $("#reader")?.getBoundingClientRect();
+  const leftEdge = Math.max(8, reader?.left ?? 8);
+  const rightEdge = Math.min(innerWidth - 8, reader?.right ?? innerWidth - 8);
+  const width = bar.offsetWidth;
+  const centered = rect.left + rect.width / 2 - width / 2;
+  const right = rect.right + 8;
+  const left = rect.left - width - 8;
+  const preferred = centered + width > rightEdge ? (left >= leftEdge ? left : right) : centered;
+  const minLeft = width <= rightEdge - leftEdge ? leftEdge : 8;
+  const maxLeft = width <= rightEdge - leftEdge ? rightEdge - width : innerWidth - width - 8;
+  bar.style.left = Math.max(minLeft, Math.min(maxLeft, preferred)) + "px";
+  bar.style.top = Math.max(minTop, Math.min(innerHeight - bar.offsetHeight - 8, above < minTop ? rect.bottom + 7 : above)) + "px";
 }
 
 function visibleSelectionRect(range) {

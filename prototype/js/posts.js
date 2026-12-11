@@ -449,7 +449,7 @@ function pageSubscriptions() {
     <button class="btn sm new-posts" ${state.fresh ? "" : "hidden"} onclick="reloadSubscriptions()">有新动态</button>
     ${postStream(state.rows,"creators")}
     ${state.more ? '<button class="btn sm more-posts" onclick="morePosts()">加载更多</button>' : ""}
-    ${!state.rows.length && !failures.length ? '<p class="muted">等待读取博主动态</p>' : ""}</section>${subscriptionPanel()}</div>`;
+    ${!state.rows.length && !failures.length ? `<p class="creator-empty" role="status">${state.snapshot === null ? "正在读取博主动态…" : "暂无新作品，之后的动态会显示在这里。"}</p>` : ""}</section>${subscriptionPanel()}</div>`;
 }
 const postsObserver = new IntersectionObserver(entries => {
   if (entries.some(e=>e.isIntersecting && e.target.isConnected)) morePosts();
