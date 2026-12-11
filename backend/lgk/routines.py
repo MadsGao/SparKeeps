@@ -13,7 +13,12 @@ from pydantic import BaseModel, Field
 from . import db, douyin_cli, iris_cli, iris_douyin, jobs, llm, work_ai
 
 router = APIRouter(prefix="/api/v1/iris/routines")
-panels = set()
+panels: set[asyncio.Event] = set()
+
+
+def close_presence_streams():
+    for panel in panels:
+        panel.set()
 
 
 class Routine(BaseModel):
@@ -201,12 +206,15 @@ async def tick():
 @router.get("/presence")
 async def presence():
     async def stream():
-        marker = object()
+        marker = asyncio.Event()
         panels.add(marker)
         try:
-            while True:
+            while not marker.is_set():
                 yield ": panel open\n\n"
-                await asyncio.sleep(10)
+                try:
+                    await asyncio.wait_for(marker.wait(), timeout=10)
+                except TimeoutError:
+                    pass
         finally:
             panels.discard(marker)
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control":"no-store"})
