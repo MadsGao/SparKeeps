@@ -10,6 +10,27 @@ function researchFrom() {
 }
 
 function backFromResearch() {
+  if (researchExitPending) return;
+  const view = $("#view");
+  if (view && route.name === "research" && !researchExitPending) {
+    researchExitPending = true;
+    if (researchUnderlay && !researchUnderlay.isConnected) view.parentElement.insertBefore(researchUnderlay, view);
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const motion = view.animate(reducedMotion
+      ? [{ opacity: 1 }, { opacity: 0 }]
+      : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(72px)" }],
+      { duration: reducedMotion ? 160 : 240, easing: reducedMotion ? "linear" : "cubic-bezier(.2,.8,.2,1)", fill: "forwards" });
+    motion.finished.catch(() => {}).then(() => {
+      motion.cancel();
+      researchExitPending = false;
+      finishBackFromResearch();
+    });
+    return;
+  }
+  finishBackFromResearch();
+}
+let researchExitPending = false;
+function finishBackFromResearch() {
   const from = researchFrom();
   if (researchOrigin) history.back();
   else location.hash = ({ creators: "#/creators", overview: "#/overview", ideas: "#/ideas", favorites: "#/favorites", "favorite-ideas": "#/favorites/ideas" })[from] || "#/today";
@@ -33,33 +54,49 @@ function pageResearch(id) {
   if (R.work !== id) Object.assign(R, { work: id, mode: "original", chinese: false, pointsOpen: false, waitingDocs: new Map() });
   const origin = ({ creators: "博主", overview: "概览", history: "内容库历史", ideas: "灵感", favorites: "收藏", "favorite-ideas": "收藏 · 灵感" })[from] || "内容库";
   R.deep = false; R.floated = false;
-  renderTop(`<button class="ibtn" onclick="backFromResearch()" title="返回 Esc" aria-label="返回">${ic("back")}</button>
+  const compactDock = ["article", "video"].includes(f.kind);
+  renderTop(`${compactDock ? "" : `<button class="ibtn" onclick="backFromResearch()" title="返回 Esc" aria-label="返回">${ic("back")}</button>`}
     <div class="crumb"><span>${origin}</span><span>/</span><b class="r-crumb">${esc(previewText(workTitle(f.title), 18))}</b>${f.kind === "video" ? '<small id="doc-position" hidden></small>' : ""}</div>`);
   $("#topbar .top-right").insertAdjacentHTML("afterbegin", `
     <button class="btn sm" onclick="openDrawer()">${ic("pen")}记一笔</button>
-    <button id="research-bookmark" class="btn sm" aria-pressed="false" onclick="contentAction('${f.id}','favorite',this)"></button>
+    ${compactDock ? "" : `<button id="research-bookmark" class="btn sm" aria-pressed="false" onclick="contentAction('${f.id}','favorite',this)"></button>`}
     <button id="research-disposition" class="btn sm ghost"></button>
-    <button class="btn sm research-more" onclick="contentAction('${f.id}','draft')">用这条写稿</button>
-    ${f.kind === "video" ? `<button class="btn sm research-more" id="deepBtn" onclick="toggleDeep()">${ic("read")}深度阅读</button>` : ""}`);
+    `);
   const body = { xpost: researchXPost, article: researchXArticle, video: researchVideo, text: researchText, image: researchImage }[f.kind](f, cr(f.c));
   return `<div class="research${$("#drawer.on") && drawerState.id === id ? " drawer-open" : ""}" id="research">
     <div class="research-main">
       <div class="reader" id="reader" data-read data-fid="${f.id}">${body}</div>
-      ${hasResearchQueue() ? `<nav hidden class="work-dock" aria-label="切换作品"
+      ${hasResearchQueue() || compactDock ? `<nav ${compactDock ? "" : "hidden"} class="work-dock${compactDock ? " dock-pinned" : ""}" aria-label="${compactDock ? "作品操作与切换" : "切换作品"}"
           onpointerenter="if(event.pointerType === 'mouse') setWorkDock(this,true)"
-          onpointerleave="if(event.pointerType === 'mouse' && !this.querySelector(':focus-visible')) setWorkDock(this,false)"
-          onfocusout="if(!this.contains(event.relatedTarget)) setWorkDock(this,false)">
+          onpointerleave="if(event.pointerType === 'mouse') delayWorkDockClose(this)"
+          onfocusin="setWorkDock(this,true)"
+          onfocusout="if(!this.contains(event.relatedTarget)) delayWorkDockClose(this)">
         <div class="work-dock-bar">
-          <button class="dock-grip" aria-label="切换作品" aria-expanded="false" aria-controls="work-directions"
-            onclick="setWorkDock(this.closest('nav'),this.getAttribute('aria-expanded') !== 'true')"></button>
-          <div id="work-directions" inert>
-            <button aria-label="上一条" title="上一条" onclick="stepResearch(-1)">${ic("back")}</button>
-            <button aria-label="下一条" title="下一条" onclick="stepResearch(1)">${ic("back")}</button>
+          ${compactDock ? `<button class="dock-grip" aria-label="显示作品操作" aria-expanded="false" aria-controls="work-directions" onclick="setWorkDock(this.closest('nav'),true)"></button>` : `<button class="dock-grip" aria-label="切换作品" aria-expanded="false" aria-controls="work-directions"
+            onclick="setWorkDock(this.closest('nav'),this.getAttribute('aria-expanded') !== 'true')"></button>`}
+          <div id="work-directions" role="group" aria-label="详情操作" inert>
+            <button class="dock-prev" aria-label="上一条" title="上一条" onclick="stepResearch(-1)">${ic("back")}</button>
+            ${compactDock ? `<i class="dock-separator" aria-hidden="true"></i><button class="dock-back" aria-label="返回" title="返回" onclick="backFromResearch()">${ic("left")}</button><button id="research-bookmark" class="dock-bookmark" aria-label="收藏" title="收藏" aria-pressed="false" onclick="contentAction('${f.id}','favorite',this)"></button><button class="confirm-control dock-delete" type="button" aria-label="删除" aria-expanded="false" onclick="confirmAction(event,this,'删除',()=>deleteCurrentArticle('${f.id}'))">${ic("trash")}<span class="confirm-word">确认删除</span></button><i class="dock-separator" aria-hidden="true"></i>` : ""}
+            <button class="dock-next" aria-label="下一条" title="下一条" onclick="stepResearch(1)">${ic("back")}</button>
           </div>
         </div></nav>` : ""}
     </div>
     <div class="research-side"><aside class="drawer glass" id="drawer" aria-label="作品详情侧栏" inert></aside></div>
   </div>`;
+}
+
+async function deleteCurrentArticle(id) {
+  const current = D.details[id];
+  await request((current?.creator_id && current?.subscription_verified ? "/subscriptions/posts/" : "/contents/") + id, "DELETE");
+  const queue = researchFeed();
+  const index = queue.findIndex(row => row.id === id);
+  deletedArticleFocus = queue[index + 1]?.id || queue[index - 1]?.id || "heading";
+  const oldCard = researchUnderlay?.querySelector(`[data-feed-id="${CSS.escape(id)}"]`);
+  if (oldCard) setTimeout(() => oldCard.classList.add("underlay-deleting"), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 160);
+  for (const key of ["feed", "history", "contents", "favoriteWorks", "recent"]) D[key] = D[key].filter(row => row.id !== id);
+  for (const state of subscriptions.values()) state.rows = state.rows.filter(row => row.id !== id);
+  delete D.details[id];
+  backFromResearch();
 }
 
 function head(f, c) {
@@ -121,8 +158,7 @@ function researchDocument(f) {
   const cueVersion = translated ? "translation" : "original";
   const editedVersion = docs[task] === edited && task === "edited_zh" ? "edited_zh" : "edited";
   const paras = edited ? edited.map((p) => `<section class="edited-paragraph" data-layer="ai" data-read>
-      ${p.heading ? `<h3>${esc(p.heading)}</h3>` : ""}<p data-i="${p.index}" data-end-i="${p.end_index}" data-t="${p.start}" data-annotation="${editedVersion}:${p.index}" data-reading-text>${esc(p.text)}</p>
-      <button class="btn sm ghost" onclick="seek(${p.start})">${mmss(p.start)} · 定位原片</button></section>`).join("") : timeline
+      ${p.heading ? `<h3 data-t="${p.start}" data-annotation="${editedVersion}:${p.index}:heading" data-reading-text>${esc(p.heading)}</h3><button class="transcript-cue-key" type="button" data-cue-key data-t="${p.start}" aria-label="跳到 ${mmss(p.start)}：${esc(p.heading)}"></button>` : ""}<p data-i="${p.index}" data-end-i="${p.end_index}" data-t="${p.start}" data-annotation="${editedVersion}:${p.index}" data-reading-text>${esc(p.text)}</p><button class="transcript-cue-key" type="button" data-cue-key data-t="${p.start}" aria-label="跳到 ${mmss(p.start)}：${esc(p.text)}"></button></section>`).join("") : timeline
     ? cues.map((cue, i) => `<p class="tp" data-cue data-t="${cue.start}" data-i="${i}">
         <button class="tts num" aria-label="跳到 ${mmss(cue.start)}">${mmss(cue.start)}</button><span data-annotation="${cueVersion}:${i}" data-reading-text>${esc(cue.text)}</span></p>`).join("")
     : transcriptParagraphs(cues, cueVersion);
@@ -162,7 +198,7 @@ function transcriptParagraphs(segments, version, interactive = true) {
       length = 0;
     }
     if (parts.length && /[A-Za-z0-9,.!?;:]$/.test(previous.text) && /^[A-Za-z0-9]/.test(cue.text)) parts.push(" ");
-    parts.push(interactive ? `<span class="transcript-cue" role="button" tabindex="0" title="跳到 ${mmss(cue.start)}" data-cue data-t="${cue.start}" data-i="${index}" data-annotation="${version}:${index}">${esc(cue.text)}</span>` :
+    parts.push(interactive ? `<span class="transcript-cue" title="跳到 ${mmss(cue.start)}" data-cue data-t="${cue.start}" data-i="${index}" data-annotation="${version}:${index}">${esc(cue.text)}</span><button class="transcript-cue-key" type="button" data-cue-key data-t="${cue.start}" aria-label="跳到 ${mmss(cue.start)}：${esc(cue.text)}"></button>` :
       `<span data-annotation="${version}:${index}">${esc(cue.text)}</span>`);
     length += size;
     previous = cue;
@@ -470,9 +506,11 @@ function researchXArticle(f,c) {
     }
     return /^─{3,}$/.test(block.text.trim()) ? "<hr>" : content;
   }).join("");
+  const description = (article.intro || f.description || "").trim();
   return `<article class="article video-paper x-article">${f.cover ? `<img class="x-cover" src="${esc(f.cover)}" alt="">` : ""}<div class="manuscript">${head(f,c)}
-    <details class="doc-source"><summary>来源</summary><p>${esc(article.intro)}</p><a href="${esc(article.url)}" target="_blank" rel="noreferrer">打开 X 文章</a></details>
-    ${workOverview(f)}<div class="prose x-body" data-reading-track="article">${body || `<p>正文待补全</p><button class="btn sm" onclick="openIntake(item(route.arg).url)">重新投递</button>`}</div>
+    ${description ? `<p class="r-description x-article-description" data-annotation="description">${esc(description)}</p>` : ""}
+    ${workOverview(f)}<div class="doc-bar"><div class="doc-heading"><h2>正文</h2></div></div>
+    <div class="prose x-body" data-reading-track="article">${body || `<p>正文待补全</p><button class="btn sm" onclick="openIntake(item(route.arg).url)">重新投递</button>`}</div>
     <div class="transcript-footer"><button class="btn sm" onclick="openDrawer('ai')">就这篇文章问助理</button></div></div></article>`;
 }
 
@@ -621,7 +659,7 @@ function seek(t) {
   R.seek = { id: route.arg, time: t };
   R.floatDismissed = false;
   const video = $("#actualVideo");
-  if (!video) return contentAction(route.arg, "video");
+  if (!video) return loadResearchVideo(route.arg, true);
   resumeResearchVideo();
 }
 
@@ -646,16 +684,31 @@ function resumeResearchVideo() {
   });
 }
 
+let transcriptPointerStart = null;
+function trackTranscriptPointer(event) {
+  if (event.type === "pointerdown") {
+    transcriptPointerStart = event.target.closest("[data-cue], .edited-paragraph [data-t]")
+      ? { x: event.clientX, y: event.clientY, dragged: false } : null;
+  } else if (transcriptPointerStart && event.buttons & 1 &&
+             Math.hypot(event.clientX - transcriptPointerStart.x, event.clientY - transcriptPointerStart.y) > 4) {
+    transcriptPointerStart.dragged = true;
+  }
+}
 function followTranscriptClick(event) {
   if (event.target.closest("[data-mark]")) return;
-  const cue = event.target.closest("[data-cue]");
-  if (!cue) return;
+  const cue = event.target.closest("[data-cue], [data-cue-key]");
+  const passage = event.target.closest(".edited-paragraph [data-t]");
+  if (!cue && !passage) return;
   if (event.type === "keydown") {
-    if (event.target !== cue || !["Enter", " "].includes(event.key)) return;
+    if (event.target !== (cue || passage) || !["Enter", " "].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
-  } else if (getSelection()?.isCollapsed === false && !event.target.closest(".tts")) return;
-  seek(Number(cue.dataset.t));
+  } else {
+    const dragged = transcriptPointerStart?.dragged;
+    transcriptPointerStart = null;
+    if (dragged || getSelection()?.isCollapsed === false && !event.target.closest(".tts")) return;
+  }
+  seek(Number((cue || passage).dataset.t));
 }
 
 // —— 视频三态 ——
@@ -714,7 +767,6 @@ function toggleDeep(on = !R.deep) {
   if (on) { R.seek = null; stopPlay(); dock(); }
   $("#research").classList.toggle("deep", on);
   $("#backVideo").hidden = !on;
-  $("#deepBtn")?.classList.toggle("on", on);
   requestAnimationFrame(showTranscriptPosition);
   if (on) $("#transcript").scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
 }
@@ -724,12 +776,12 @@ function backToVideo() { toggleDeep(false); scrollTo({ top: 0, behavior: reduced
 function floatingBounds() {
   const reader = $(".research-main").getBoundingClientRect();
   return { left: Math.max(8, reader.left + 12), right: Math.min(innerWidth, reader.right) - 12,
-    top: $("#topbar").getBoundingClientRect().bottom + 10, bottom: innerHeight - 12 };
+    top: $("#topbar").getBoundingClientRect().bottom + 10, bottom: innerHeight - (innerWidth <= 600 ? 8 : 12) };
 }
 
 function placeFloating(player, left, top, width, bounds = floatingBounds()) {
   const limit = Math.max(1, Math.min(bounds.right - bounds.left, (bounds.bottom - bounds.top) * 16 / 9));
-  width = Math.min(limit, Math.max(220, width));
+  width = Math.min(limit, Math.max(innerWidth <= 600 ? 200 : 220, width));
   const height = width * 9 / 16;
   const x = Math.max(bounds.left, Math.min(left, bounds.right - width));
   const y = Math.max(bounds.top, Math.min(top, bounds.bottom - height));
@@ -743,7 +795,10 @@ function restoreFloatingPosition() {
   if (!player || R.draggingFloat) return;
   const pos = R.floatPosition;
   const bounds = floatingBounds();
-  placeFloating(player, bounds.right - pos.right - pos.w, bounds.bottom - pos.bottom - pos.w * 9 / 16, pos.w, bounds);
+  // Keep the reading column clickable on narrow desktop windows.
+  const width = innerWidth <= 600 ? Math.min(pos.w, 200) : innerWidth <= 900 ? Math.min(pos.w, 220) : pos.w;
+  const bottom = innerWidth <= 600 ? 0 : pos.bottom;
+  placeFloating(player, bounds.right - pos.right - width, bounds.bottom - bottom - width * 9 / 16, width, bounds);
 }
 
 const floatingResize = new ResizeObserver(restoreFloatingPosition);
@@ -824,6 +879,16 @@ function wireResearchVideo() {
 function researchMounted(id) {
   const f = D.details[id];
   if (!f || researchDetailId !== id) return;
+  if (researchEnterId === id) {
+    researchEnterId = null;
+    const view = $("#view");
+    pageMotion?.cancel();
+    pageMotion = view.animate(reduced
+      ? [{ opacity: 0 }, { opacity: 1 }]
+      : [{ opacity: 0, transform: "translateX(72px)" }, { opacity: 1, transform: "none" }],
+      { duration: reduced ? 160 : 240, easing: reduced ? "linear" : "cubic-bezier(.2,.8,.2,1)" });
+    pageMotion.finished.catch(() => {}).then(() => researchUnderlay?.remove());
+  }
   if (f.card_only) loadPostOriginal(id);
   syncSplitTop();
   floatingResize.disconnect();
@@ -834,6 +899,8 @@ function researchMounted(id) {
   R.player = f.kind === "video" ? researchPlayer(f) : "";
   wireResearchVideo();
   const documentPanel = $("#research-document");
+  documentPanel?.addEventListener("pointerdown", trackTranscriptPointer);
+  documentPanel?.addEventListener("pointermove", trackTranscriptPointer);
   documentPanel?.addEventListener("click", followTranscriptClick);
   documentPanel?.addEventListener("keydown", followTranscriptClick);
   updateReadStatus(f);
@@ -871,13 +938,12 @@ function researchKeys(e) {
   if (e.shiftKey) return;
   if (e.target.closest(".work-dock") && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
     e.preventDefault();
-    stepResearch(e.key === "ArrowRight" ? 1 : -1);
+    if (!activeConfirm) stepResearch(e.key === "ArrowRight" ? 1 : -1);
     return;
   }
   if (e.target.closest("button")) return;
   if (e.key === " " && $("#rplayer")) { e.preventDefault(); togglePlay(); }
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") stepResearch(e.key === "ArrowRight" ? 1 : -1);
-  if (e.key.toLowerCase() === "d" && $("#rplayer")) toggleDeep();
 }
 // Layout corrections and streaming text can also fire scroll. Only a reader's gesture defers a result.
 function readingScrollInput(event) {

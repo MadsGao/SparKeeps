@@ -379,75 +379,11 @@ function attachGalleryDrag(log, armHint) {
     gallery.addEventListener("lostpointercapture", finish, options);
   });
 }
-function attachChatScrollHint(log) {
-  const viewport = log.parentElement;
-  const hint = viewport.querySelector(".iris-scroll-hint");
-  let armed = false, timer, owner, drag;
-  function fadeLater() {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (!drag) {
-        hint.classList.remove("visible");
-        armed = false;
-      }
-    }, 550);
-  }
-  // Opening a conversation also restores scroll offsets. Show feedback only for reader gestures.
-  function arm() { armed = true; fadeLater(); }
-  attachGalleryDrag(log, arm);
-  viewport.addEventListener("wheel", arm, { passive:true });
-  viewport.addEventListener("touchmove", arm, { passive:true });
-  viewport.addEventListener("keydown", e => {
-    if (["Tab","ArrowLeft","ArrowRight","ArrowUp","ArrowDown","PageUp","PageDown","Home","End"," "].includes(e.key)) arm();
-  });
-  viewport.addEventListener("scroll", e => {
-    const area = e.target;
-    if ((!armed && !drag) || (area !== log && !area.matches?.(".iris-results.gallery"))) return;
-    if (drag && area !== owner) return;
-    const horizontal = area !== log;
-    const visible = horizontal ? area.clientWidth : area.clientHeight;
-    const extent = horizontal ? area.scrollWidth : area.scrollHeight;
-    if (extent <= visible + 1) return;
-    owner = area;
-    const bounds = area.getBoundingClientRect(), frame = viewport.getBoundingClientRect();
-    const track = Math.max(0, visible - 8);
-    const size = Math.min(track, Math.max(20, track * visible / extent));
-    const scroll = horizontal ? area.scrollLeft : area.scrollTop;
-    const progress = Math.max(0, Math.min(1, scroll / (extent - visible)));
-    const offset = 4 + progress * (track - size);
-    hint.dataset.axis = horizontal ? "x" : "y";
-    hint.style.width = horizontal ? size + "px" : "10px";
-    hint.style.height = horizontal ? "10px" : size + "px";
-    const x = bounds.left - frame.left + (horizontal ? offset : visible - 10);
-    const y = bounds.top - frame.top + (horizontal ? area.clientHeight - 10 : offset);
-    hint.style.transform = `translate(${x}px, ${y}px)`;
-    hint.classList.add("visible");
-    fadeLater();
-  }, { capture:true, passive:true });
-  hint.onpointerdown = e => {
-    if (e.button !== 0 || !owner) return;
-    e.preventDefault();
-    const horizontal = hint.dataset.axis === "x";
-    const visible = horizontal ? owner.clientWidth : owner.clientHeight;
-    const extent = horizontal ? owner.scrollWidth : owner.scrollHeight;
-    const travel = visible - 8 - (horizontal ? hint.offsetWidth : hint.offsetHeight);
-    if (travel <= 0) return;
-    drag = { horizontal, start:horizontal ? e.clientX : e.clientY, offset:horizontal ? owner.scrollLeft : owner.scrollTop,
-      scale:(extent - visible) / travel };
-    hint.setPointerCapture(e.pointerId);
-  };
-  hint.onpointermove = e => {
-    if (!drag) return;
-    const delta = (drag.horizontal ? e.clientX : e.clientY) - drag.start;
-    owner[drag.horizontal ? "scrollLeft" : "scrollTop"] = drag.offset + delta * drag.scale;
-  };
-  hint.onlostpointercapture = () => { drag = null; fadeLater(); };
-}
 function mountIris(drawer, selection = null) {
   const opening = !drawer.querySelector(".companion-portrait");
-  drawer.innerHTML = irisHead() + '<div class="np-body" data-side="ai"><div class="iris-scroll-viewport"><div class="chat-log"></div><i class="iris-scroll-hint" aria-hidden="true"></i></div>' + drawerComposer(true) + '</div>';
+  drawer.innerHTML = irisHead() + '<div class="np-body" data-side="ai"><div class="iris-scroll-viewport"><div class="chat-log"></div></div>' + drawerComposer(true) + '</div>';
   const log = drawer.querySelector(".chat-log");
-  attachChatScrollHint(log);
+  attachGalleryDrag(log, () => {});
   const input = drawer.querySelector("#work-question");
   const portrait = drawer.querySelector(".companion-portrait iris-ghost");
   if (opening) customElements.whenDefined("iris-ghost").then(() => {

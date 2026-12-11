@@ -24,7 +24,7 @@ async function loadFavoriteWorks() {
 }
 const jobState = { queued: "排队中", running: "处理中", waiting: "等待配置", failed: "失败", done: "已完成" };
 const jobTitle = { submit: "投递链接", process: "转写文案", monitor: "检查博主", install: "启用本地转写",
-  login: "账号登录", youtube_login: "YouTube 授权", sync: "同步 Obsidian", analyze: "AI 整理与分析", cover: "获取视频封面", gallery: "缓存小红书图集", image_text: "识别图中文字",
+  login: "账号登录", youtube_login: "YouTube 授权", analyze: "AI 整理与分析", cover: "获取视频封面", gallery: "缓存小红书图集", image_text: "识别图中文字",
   local: "转写本地文件", brief: "生成简介", monitor_detail: "读取订阅作品", metrics: "更新创作数据", video: "加载视频", selection: "分析选中文字",
   work_document: "生成作品摘要或文稿", work_chat: "回答作品问题" };
 
@@ -138,12 +138,12 @@ function setConnectedAgents(state) {
   D.agents = state.agents.filter((agent) => !agent.revoked);
 }
 async function loadSettings() {
-  const [accounts, asr, llm, vault, cache, agents, reading, xApi] = await Promise.all([
-    request("/accounts"), request("/settings/asr"), request("/settings/llm"), request("/settings/obsidian"), request("/settings/cache"),
+  const [accounts, asr, llm, cache, agents, reading, xApi] = await Promise.all([
+    request("/accounts"), request("/settings/asr"), request("/settings/llm"), request("/settings/cache"),
     request("/agents"), request("/settings/reading"), request("/settings/x-api"),
   ]);
   setConnectedAgents(agents);
-  D.settings = { accounts, asr, llm, vault, cache, reading, xApi };
+  D.settings = { accounts, asr, llm, cache, reading, xApi };
 }
 async function changeRouteData() {
   if (route.name === "research") {
@@ -211,7 +211,7 @@ async function retryJob(id) {
 }
 const loadingResearchVideos = new Set();
 
-async function loadResearchVideo(id) {
+async function loadResearchVideo(id, fromTranscript = false) {
   if (loadingResearchVideos.has(id)) return;
   loadingResearchVideos.add(id);
   R.floatDismissed = false;
@@ -227,7 +227,7 @@ async function loadResearchVideo(id) {
         R.seek = null;
         toast(job.error);
       } else if (!R.floatDismissed) resumeResearchVideo();
-    });
+    }, null, { promptForComponents: !fromTranscript });
   });
   loadingResearchVideos.delete(id);
 }
@@ -259,20 +259,24 @@ async function contentAction(id, action, button) {
       } finally { if (button) button.disabled = false; }
       return;
     } else {
-      const result = await request("/contents/" + id + "/" + action, "POST", action === "draft" ? { excerpt: pending.quote || ideasOf(id).find((idea) => idea.quote)?.quote } : undefined);
+      const result = await request("/contents/" + id + "/" + action, "POST");
       if (result.job_id) followJob(result.job_id, () => refreshPage());
-      toast(({ draft: "已创建草稿", transcribe: "转写已排队" })[action]);
+      toast(({ transcribe: "转写已排队" })[action]);
     }
     await refreshPage();
   });
 }
 
-function followJob(id, finish, update) {
+function followJob(id, finish, update, { promptForComponents = true } = {}) {
   return run(async () => {
     let job;
     for (;;) {
       job = await request("/jobs/" + id);
       if (job.state === "waiting" && (job.error_code?.startsWith("COMPONENT_") || job.error_code === "ASR_NOT_CONFIGURED")) {
+        if (!promptForComponents) {
+          job = { ...job, error: "播放原片需要采集组件。可点击视频播放按钮安装后继续。" };
+          break;
+        }
         if (await resumeComponentJob(job, update)) continue;
       }
       if (!["queued", "running"].includes(job.state)) break;

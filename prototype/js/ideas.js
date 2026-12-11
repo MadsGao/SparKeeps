@@ -6,8 +6,9 @@ const ideaLibrary = { query: "", tag: "", toolsOpen: false, writing: false, draf
 function ideaTile(x) {
   // Some older selections include the player’s “定位原片” control on its own line.
   const excerpt = (x.quote || x.text || "").replace(/^\s*\d{1,3}:\d{2}(?::\d{2})?\s*·\s*定位原片[^\S\n]*$\n?/gm, "").trim() || x.quote || x.text;
-  return `<button type="button" class="idea-tile" id="excerpt-${esc(x.id)}" data-idea-id="${esc(x.id)}"
-    aria-haspopup="dialog" onclick="openIdeaDetail(this.dataset.ideaId)">${esc(excerpt)}</button>`;
+  return `<div class="idea-tile-wrap" data-idea-id="${esc(x.id)}"><button type="button" class="idea-tile" id="excerpt-${esc(x.id)}" data-idea-id="${esc(x.id)}"
+    aria-haspopup="dialog" onclick="openIdeaDetail(this.dataset.ideaId)"><span class="idea-tile-text">${esc(excerpt)}</span></button>
+    <button type="button" class="ic-comment-count" data-count="${x.comments?.length || 0}" ${x.comments?.length ? "" : "hidden"} onclick="openIdeaComments('${x.id}')" aria-label="查看 ${x.comments?.length || 0} 条评论" title="查看评论">${ic("comment")}<span>${x.comments?.length > 99 ? "99+" : x.comments?.length || 0}</span></button></div>`;
 }
 
 function openIdeaDetail(id, from = "ideas") {
@@ -18,6 +19,19 @@ function openIdeaDetail(id, from = "ideas") {
   sheet.setAttribute("aria-label", "灵感详情");
   sheet.setAttribute("aria-modal", "true");
 }
+function openIdeaComments(id, from) {
+  openIdeaDetail(id, from);
+  const button = $(".idea-detail .comment-action");
+  if (button) openCommentInput(button);
+}
+
+function markClippedIdeas(root = document) {
+  root.querySelectorAll(".idea-browser :is(.ic-text, .ic-quote), .idea-tile-text").forEach(node => {
+    node.classList.toggle("is-clipped", node.scrollHeight > node.clientHeight + 1);
+  });
+}
+addEventListener("resize", () => markClippedIdeas());
+document.fonts?.ready.then(() => markClippedIdeas());
 
 function ideaCommentRow(comment) {
   const date = new Date(comment.created * 1000);
@@ -62,6 +76,13 @@ function sendIdeaComment(form) {
       if (idea && !idea.comments?.some(entry => entry.id === comment.id)) (idea.comments ??= []).unshift(comment);
       const list = form.closest(".idea-thread").querySelector(".idea-comments");
       list.insertAdjacentHTML("afterbegin", ideaCommentRow(comment));
+      document.querySelectorAll(`[data-idea-id="${CSS.escape(id)}"] > .ic-comment-count, .icard[data-idea-id="${CSS.escape(id)}"] .ic-comment-count`).forEach(button => {
+        button.hidden = false;
+        const count = Math.max(0, Number(button.dataset.count) || 0) + 1;
+        button.dataset.count = count;
+        button.setAttribute("aria-label", `查看 ${count} 条评论`);
+        button.querySelector("span").textContent = count > 99 ? "99+" : String(count);
+      });
       list.firstElementChild.classList.add("just-added");
       input.value = "";
       if (form.isConnected && !form.closest("[inert]")) input.focus();
@@ -96,6 +117,7 @@ function ideaCard(x, from, reading = false, detail = false) {
     ${x.text ? `<p class="ic-text serif">${esc(x.text)}</p>` : ""}
     ${x.quote ? `<blockquote class="ic-quote">${esc(x.quote)}</blockquote>` : ""}
     <footer class="ic-foot">${sourceLink}
+    <button type="button" class="ic-comment-count" data-count="${x.comments?.length || 0}" ${x.comments?.length ? "" : "hidden"} onclick="openIdeaComments('${x.id}','${from}')" aria-label="查看 ${x.comments?.length || 0} 条评论" title="查看评论">${ic("comment")}<span>${x.comments?.length > 99 ? "99+" : x.comments?.length || 0}</span></button>
     <div class="ic-acts">
       ${reading ? "" : `<button class="ibtn sm" onclick="openIdeaReader('${x.id}',this)" title="沉浸阅读" aria-label="沉浸阅读">${ic("read")}</button>`}
       ${x.text ? `<button class="ibtn sm" onclick="openShare('${x.id}')" title="生成分享图">${ic("share")}</button>` : ""}
@@ -283,6 +305,7 @@ function refreshLibraryResults(animate = false) {
   if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     list.inert = false;
     list.innerHTML = libraryResults();
+    requestAnimationFrame(() => markClippedIdeas(list));
     return;
   }
   list.inert = true;
@@ -291,6 +314,7 @@ function refreshLibraryResults(animate = false) {
   exit.onfinish = () => {
     if (exit.playState !== "finished" || !list.isConnected) return;
     list.innerHTML = libraryResults();
+    requestAnimationFrame(() => markClippedIdeas(list));
     list.inert = false;
     exit.cancel();
     list.animate([{ opacity: 0, transform: "translateY(7px)" }, { opacity: 1, transform: "none" }],

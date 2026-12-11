@@ -37,10 +37,6 @@ async function loadPostNotes(id) {
     if (row) row.comment_count = postComments(id).length;
   }
 }
-function postNoteList(notes) {
-  return notes.map(n => `<div><p>${esc(n.text)}</p><small>${esc(n.day)} <button onclick="editIdea('${n.id}')">编辑</button> <button onclick="deleteIdea('${n.id}')">删除</button></small></div>`).join("");
-}
-
 function postCommentThread(id, notes) {
   const draft = postDrafts.get(id) || "";
   const rows = [...notes].sort((a, b) => b.created - a.created);
@@ -202,15 +198,31 @@ function postCard(f, from) {
   return `<article class="stream-post" data-feed-id="${id}">
     ${avatar(author)}
     <div class="post-content"><header>${f.creator_id ? `<a href="#/creators/${encodeURIComponent(f.creator_id)}">${byline}</a>` : `<span>${byline}</span>`}${meta ? `<small>${esc(meta)}</small>` : ""}</header>
+    ${from === "creators" ? `<button class="confirm-control post-remove" type="button" aria-label="删除" aria-expanded="false" onclick="confirmAction(event,this,'删除',()=>deleteSubscriptionPost('${id}',this))">${ic("trash")}<span class="confirm-word">确认删除</span></button>` : ""}
     <a class="post-link${copy.folded ? " folded" : ""}" href="${researchHref(id, from)}" onclick="postQueue('${from}')">${copy.html}</a>
     ${copy.long ? `<button class="post-expand" aria-expanded="${!copy.folded}" onclick="togglePostText('${id}',this)">${copy.folded ? "显示更多" : "收起"}</button>` : ""}
     ${postMedia(f,image)}
     <footer><button class="btn sm ghost" onclick="togglePostNotes('${id}',this)" aria-expanded="${openPostNotes.has(id)}">${ic("pen")}评论${count ? " · "+count : ""}</button>
     <button class="btn sm ghost" onclick="contentAction('${id}','favorite',this)" aria-pressed="${Boolean(f.favorite)}">${ic(f.favorite ? "bookmarkOn" : "bookmark")}${f.favorite ? "已收藏" : "收藏"}</button>
     <a class="btn sm ghost post-detail" href="${researchHref(id, from)}" onclick="postQueue('${from}')">${ic("external")}查看详情</a></footer>
-    <section class="post-notes${from === "creators" ? "" : " post-comments"}" aria-label="我的评论" ${openPostNotes.has(id) ? "" : from === "creators" ? "hidden" : "inert"}>${from === "creators" ? `${postNoteList(notes)}
-    <form onsubmit="event.preventDefault();savePostComment('${id}',this)"><textarea aria-label="我的评论" placeholder="写下你的想法…" name="text" required maxlength="30000" oninput="postDrafts.set('${id}',this.value)">${esc(postDrafts.get(id)||"")}</textarea><button class="btn sm">保存评论</button></form>` : `<div class="post-comments-clip"><div class="post-comments-body">${postCommentThread(id, notes)}</div></div>`}</section></div>
+    <section class="post-notes post-comments" aria-label="我的评论" ${openPostNotes.has(id) ? "" : "inert"}><div class="post-comments-clip"><div class="post-comments-body">${postCommentThread(id, notes)}</div></div></section></div>
   </article>`;
+}
+async function deleteSubscriptionPost(id, button) {
+  await request("/subscriptions/posts/" + id, "DELETE");
+  const row = button.closest(".stream-post");
+  for (const state of subscriptions.values()) state.rows = state.rows.filter(post => post.id !== id);
+  for (const key of ["feed", "history", "contents", "favoriteWorks", "recent"]) if (Array.isArray(D[key])) D[key] = D[key].filter(post => post.id !== id);
+  delete D.details[id];
+  const next = row.nextElementSibling?.querySelector(".post-remove") || row.previousElementSibling?.querySelector(".post-remove");
+  row.style.maxHeight = `${row.getBoundingClientRect().height}px`;
+  row.classList.add("post-removing");
+  setTimeout(() => {
+    row.remove(); next?.focus({ preventScroll: true });
+    toast("已删除");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $("#toast").classList.remove("on"), 3000);
+  }, matchMedia("(prefers-reduced-motion: reduce)").matches ? 120 : 220);
 }
 function postQueue(from) {
   const rows = from === "creators" ? subscriptionState(subscriptionFilter).rows : from === "favorites" ? favoriteWorks() : todayFeed();
@@ -234,35 +246,25 @@ function togglePostText(id, button) {
 }
 function togglePostNotes(id, button) {
   const notes = button.closest("article").querySelector(".post-notes");
-  if (notes.classList.contains("post-comments")) {
-    const opening = notes.inert;
-    if (opening) openPostNotes.add(id);
-    else {
-      openPostNotes.delete(id);
-      if (notes.contains(document.activeElement)) button.focus({preventScroll:true});
-    }
-    notes.inert = !opening;
-    button.setAttribute("aria-expanded", opening);
-    if (opening) {
-      const input = notes.querySelector("textarea");
-      updateCommentInput(input);
-      input.focus({preventScroll:true});
-    }
-    return;
-  }
-  notes.hidden = !notes.hidden;
-  button.setAttribute("aria-expanded", !notes.hidden);
-  if (notes.hidden) openPostNotes.delete(id);
+  const opening = notes.inert;
+  if (opening) openPostNotes.add(id);
   else {
-    openPostNotes.add(id);
+    openPostNotes.delete(id);
+    if (notes.contains(document.activeElement)) button.focus({preventScroll:true});
+  }
+  notes.inert = !opening;
+  button.setAttribute("aria-expanded", opening);
+  if (opening) {
     const input = notes.querySelector("textarea");
+    updateCommentInput(input);
     input.focus({preventScroll:true});
-    if (notes.classList.contains("post-comments")) updateCommentInput(input);
     if (route.name === "creators") run(async () => {
       await loadPostNotes(id);
-      if (!notes.isConnected || notes.hidden) return;
-      notes.querySelectorAll(":scope > div").forEach(node => node.remove());
-      notes.insertAdjacentHTML("afterbegin", postNoteList(postComments(id)));
+      if (!notes.isConnected || notes.inert) return;
+      const list = notes.querySelector(".post-comment-list");
+      const fresh = document.createElement("template");
+      fresh.innerHTML = postCommentThread(id, postComments(id));
+      list.replaceWith(fresh.content.querySelector(".post-comment-list"));
     });
   }
 }
@@ -449,7 +451,7 @@ function pageSubscriptions() {
     <button class="btn sm new-posts" ${state.fresh ? "" : "hidden"} onclick="reloadSubscriptions()">有新动态</button>
     ${postStream(state.rows,"creators")}
     ${state.more ? '<button class="btn sm more-posts" onclick="morePosts()">加载更多</button>' : ""}
-    ${!state.rows.length && !failures.length ? '<p class="muted">等待读取博主动态</p>' : ""}</section>${subscriptionPanel()}</div>`;
+    ${!state.rows.length && !failures.length ? `<p class="creator-empty" role="status">${state.snapshot === null ? "正在读取博主动态…" : "暂无新作品，之后的动态会显示在这里。"}</p>` : ""}</section>${subscriptionPanel()}</div>`;
 }
 const postsObserver = new IntersectionObserver(entries => {
   if (entries.some(e=>e.isIntersecting && e.target.isConnected)) morePosts();

@@ -1,6 +1,7 @@
 // 作品详情的文字选区、批注和灵感抽屉。
 let pending = { quote: null, t: null, fid: null };
 let selectedText = null, activeMarkId = null, markTimer;
+let highlightTarget = null, cardOpenTimer, cardCloseTimer, cardFadeTimer, cardKind = null;
 
 $("#selBar .mine").insertAdjacentHTML("afterbegin", ic("pen"));
 $("#selBar .ai").insertAdjacentHTML("afterbegin", ic("sparkle"));
@@ -25,8 +26,18 @@ function positionNoteBar(bar, rect) {
   bar.hidden = false;
   const minTop = ($("#topbar")?.getBoundingClientRect().bottom || 0) + 4;
   const above = rect.top - bar.offsetHeight - 7;
-  bar.style.left = Math.max(8, Math.min(innerWidth - bar.offsetWidth - 8, rect.left + rect.width / 2 - bar.offsetWidth / 2)) + "px";
-  bar.style.top = Math.min(innerHeight - bar.offsetHeight - 8, above < minTop ? rect.bottom + 7 : above) + "px";
+  const reader = $("#reader")?.getBoundingClientRect();
+  const leftEdge = Math.max(8, reader?.left ?? 8);
+  const rightEdge = Math.min(innerWidth - 8, reader?.right ?? innerWidth - 8);
+  const width = bar.offsetWidth;
+  const centered = rect.left + rect.width / 2 - width / 2;
+  const right = rect.right + 8;
+  const left = rect.left - width - 8;
+  const preferred = centered + width > rightEdge ? (left >= leftEdge ? left : right) : centered;
+  const minLeft = width <= rightEdge - leftEdge ? leftEdge : 8;
+  const maxLeft = width <= rightEdge - leftEdge ? rightEdge - width : innerWidth - width - 8;
+  bar.style.left = Math.max(minLeft, Math.min(maxLeft, preferred)) + "px";
+  bar.style.top = Math.max(minTop, Math.min(innerHeight - bar.offsetHeight - 8, above < minTop ? rect.bottom + 7 : above)) + "px";
 }
 
 function visibleSelectionRect(range) {
@@ -38,6 +49,7 @@ function readSelection() {
   if (selectionDraft) return;
   const bar = $("#selBar");
   const selection = getSelection(), quote = selection.toString().trim();
+  closeHighlightCard(true);
   bar.hidden = true;
   selectedText = null;
   if (!currentFid() || !quote || !selection.rangeCount) return;
@@ -69,16 +81,29 @@ function readSelection() {
   bar.querySelector(".mine").hidden = !fragments.length;
   hideMarkBar();
   const rect = visibleSelectionRect(range);
-  if (rect) positionNoteBar(bar, rect);
+  if (rect) {
+    positionNoteBar(bar, rect);
+    if (start.matches(":hover") || start.closest(":hover")) queueHighlightCard(start.closest("[data-annotation]") || start, true);
+  }
 }
 
 document.addEventListener("mouseup", (e) => {
-  if (!e.target.closest(".sel-bar")) readSelection();
+  if (!e.target.closest(".sel-bar, #hcard")) readSelection();
 });
 document.addEventListener("keyup", (e) => {
   if (e.shiftKey && e.key.startsWith("Arrow")) readSelection();
 });
+document.addEventListener("selectionchange", () => {
+  if (selectedText && !selectionDraft && !getSelection()?.toString().trim()) {
+    selectedText = null;
+    $("#selBar").hidden = true;
+    if (!$("#hcard .highlight-inline-editor")) closeHighlightCard(true);
+  }
+});
 for (const bar of $$(".sel-bar")) bar.addEventListener("mousedown", (e) => e.preventDefault());
+$("#hcard").addEventListener("mousedown", (e) => {
+  if (e.target.closest(".video-linked-note > button")) e.preventDefault();
+});
 
 function selAction(k) {
   const selection = selectedText;
@@ -95,11 +120,8 @@ function selAction(k) {
     return;
   }
   run(async () => {
-    const { id } = await request("/ideas", "POST", { content_id: selection.fid, kind: "highlight", quote: selection.quote, anchor: selectedAnchor(selection) });
+    await request("/ideas", "POST", { content_id: selection.fid, kind: "highlight", quote: selection.quote, anchor: selectedAnchor(selection) });
     await refreshPage();
-    if (currentFid() === selection.fid) {
-      if (await openDrawer("notes", false, "", false)) showIdeaCard(id);
-    }
     toast("已保存到我的灵感");
   });
 }
@@ -632,6 +654,8 @@ function renderAnnotations(f) {
         mark.className = marks.some(({ idea }) => idea.text) ? "mine-hl has-note" : "mine-hl";
         mark.dataset.mark = marks.map(({ idea }) => idea.id).join(" ");
         mark.tabIndex = 0;
+        mark.setAttribute("aria-label", `高亮，${marks.filter(({ idea }) => idea.text).length} 条笔记`);
+        mark.setAttribute("aria-describedby", "hcard");
         mark.textContent = text;
         return mark;
       });
@@ -643,43 +667,223 @@ function renderAnnotations(f) {
 function hideMarkBar() {
   clearTimeout(markTimer);
   $("#markBar").hidden = true;
-  activeMarkId = null;
+  closeHighlightCard(true);
 }
 
-function showMarkBar(mark, event) {
-  if (!$("#selBar").hidden || getSelection()?.toString().trim()) return;
-  clearTimeout(markTimer);
-  const bar = $("#markBar");
-  activeMarkId = mark.dataset.mark.split(" ")[0];
-  bar.dataset.mark = activeMarkId;
-  const rects = Array.from(mark.getClientRects());
-  if (!rects.length) return;
-  const hit = rects.find((r) => event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom);
-  positionNoteBar(bar, hit || rects[0]);
+function closeHighlightCard(immediate = false) {
+  clearTimeout(cardOpenTimer); clearTimeout(cardCloseTimer); clearTimeout(cardFadeTimer);
+  const card = $("#hcard");
+  if (activeConfirm?.button?.closest("#hcard")) cancelConfirm();
+  if (immediate || reduced || card.hidden) {
+    viewpointMotion?.cancel();
+    if (card.classList.contains("editing")) {
+      card.classList.remove("editing");
+      card.querySelector(".highlight-notes").replaceChildren();
+    }
+    card.hidden = true; card.classList.remove("on");
+    cardKind = null; highlightTarget = null; activeMarkId = null;
+    return;
+  }
+  card.classList.remove("on");
+  cardFadeTimer = setTimeout(() => { card.hidden = true; cardKind = null; highlightTarget = null; activeMarkId = null; }, 120);
 }
-
-document.addEventListener("pointerover", (e) => {
-  if (e.target.closest("#markBar")) return clearTimeout(markTimer);
+function delayCloseHighlightCard() {
+  clearTimeout(cardCloseTimer);
+  if ($("#hcard").querySelector(".highlight-inline-editor")) return;
+  if (activeConfirm?.button?.closest("#hcard")) return;
+  cardCloseTimer = setTimeout(() => {
+    if (!highlightTarget?.matches(":hover, :focus-visible") && !$("#hcard").matches(":hover, :focus-within")) closeHighlightCard();
+  }, 200);
+}
+function highlightNotes(ids) {
+  const related = ideasOf(currentFid());
+  return ids.map(id => related.find(idea => idea.id === id)).filter(idea => idea?.text?.trim());
+}
+function viewpointHighlightCard() { return ["article", "video"].includes(D.details[currentFid()]?.kind); }
+function selectionPointContains(event) {
+  const selection = getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return false;
+  return [...selection.getRangeAt(0).getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom);
+}
+function paintHighlightCard(quote, ids, selection = false) {
+  const card = $("#hcard"), notes = highlightNotes(ids);
+  card.classList.toggle("video-note-card", viewpointHighlightCard());
+  card.setAttribute("aria-label", viewpointHighlightCard() ? "我的观点" : "文字卡片");
+  card.querySelector(".highlight-quote").hidden = viewpointHighlightCard();
+  if (viewpointHighlightCard()) {
+    card.querySelector(".highlight-notes").innerHTML = notes.slice(0, 2).map(idea =>
+      `<div class="highlight-note video-linked-note" data-idea-id="${esc(idea.id)}"><span>${esc(idea.text)}</span><button type="button" aria-label="编辑观点" title="编辑观点" onclick="editHighlightViewpoint('${idea.id}')">${ic("pen")}</button></div>`).join("");
+    card.querySelector(".highlight-actions").hidden = true;
+    return;
+  }
+  card.querySelector(".highlight-quote").textContent = quote;
+  card.querySelector(".highlight-notes").innerHTML = notes.length ? notes.slice(0, 2).map(idea =>
+    `<div class="highlight-note"><span>${esc(idea.text)}</span><time>${esc([idea.day, idea.time].filter(Boolean).join(" "))}</time></div>`).join("") +
+    (notes.length > 2 ? `<div class="highlight-more">还有 ${notes.length - 2} 条</div>` : "") :
+    `<div class="highlight-empty">还没有笔记</div>`;
+  card.querySelector(".highlight-actions").hidden = selection;
+}
+function positionHighlightCard(rect, selection = false) {
+  const card = $("#hcard"), paper = (highlightTarget?.closest(".manuscript, .video-paper, .transcript") || $("#reader")).getBoundingClientRect();
+  card.hidden = false;
+  card.style.removeProperty("--viewpoint-room");
+  card.style.width = `${Math.min(320, Math.max(120, paper.width - 16))}px`;
+  const width = card.offsetWidth, height = card.offsetHeight;
+  const left = Math.max(paper.left + 8, Math.min(rect.left, paper.right - width - 8));
+  const bar = $("#selBar").getBoundingClientRect();
+  const viewpoint = viewpointHighlightCard();
+  const minimum = Math.max(height, 80);
+  const bottomRoom = innerHeight - rect.bottom - 16;
+  const below = viewpoint ? bottomRoom >= minimum || rect.top < minimum + 16 :
+    (selection ? (!$("#selBar").hidden && bar.top < rect.top) : rect.top - height - 8 < paper.top);
+  card.dataset.side = below ? "below" : "above";
+  card.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, left))}px`;
+  const top = below ? rect.bottom + 8 : rect.top - height - 8;
+  const y = viewpoint ? Math.max(8, Math.min(top, innerHeight - minimum - 8)) :
+    below ? rect.bottom + 8 : rect.top - height - 8;
+  card.style.top = `${y}px`;
+  if (viewpoint) card.style.setProperty("--viewpoint-room", `${innerHeight - y - 8}px`);
+}
+function openHighlightCard(mark, selection = false) {
+  if (!mark?.isConnected) return;
+  const card = $("#hcard");
+  const ids = selection ? [...new Set($$("#reader [data-mark]").filter(node => {
+    const range = getSelection()?.rangeCount && getSelection().getRangeAt(0);
+    return range && range.intersectsNode(node);
+  }).flatMap(node => node.dataset.mark.split(" ")))] : mark.dataset.mark.split(" ");
+  if (viewpointHighlightCard() && !highlightNotes(ids).length) return;
+  cardKind = selection ? "selection" : "mark";
+  highlightTarget = mark;
+  activeMarkId = ids[0] || null;
+  paintHighlightCard(selection ? selectedText?.quote || "" : mark.textContent, ids, selection);
+  const rect = selection ? visibleSelectionRect(getSelection().getRangeAt(0)) : mark.getBoundingClientRect();
+  if (!rect) return;
+  positionHighlightCard(rect, selection);
+  void card.offsetHeight;
+  card.classList.add("on");
+}
+function editHighlightViewpoint(id) {
+  const card = $("#hcard");
+  const row = card.querySelector(`[data-idea-id="${CSS.escape(id)}"]`);
+  const idea = D.ideas.find(entry => entry.id === id);
+  if (!row || !idea || card.classList.contains("editing")) return;
+  const fromHeight = card.getBoundingClientRect().height;
+  card.classList.add("editing");
+  row.innerHTML = `<form class="highlight-inline-editor iris-composer" onsubmit="event.preventDefault();saveHighlightViewpoint('${id}',this.querySelector('.video-note-save'))"><div class="iris-input"><textarea rows="1" aria-label="编辑观点，Enter 保存，Shift+Enter 换行，Esc 取消" maxlength="30000">${esc(idea.text)}</textarea><button class="video-note-cancel" type="button" onclick="cancelHighlightViewpoint('${id}')">取消</button><button class="video-note-save" type="submit" aria-label="保存">${ic("check")}</button></div><div class="video-note-error" role="alert" hidden>保存失败，内容还在，可以再试一次。<button type="button" onclick="this.closest('form').requestSubmit()">重试</button></div></form>`;
+  const input = row.querySelector("textarea");
+  input.addEventListener("input", () => { input.style.height = "32px"; input.style.height = `${Math.min(142, input.scrollHeight)}px`; row.querySelector(".video-note-save").disabled = !input.value.trim(); });
+  input.addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); row.querySelector("form").requestSubmit(); } });
+  input.dispatchEvent(new Event("input"));
+  input.focus({ preventScroll: true });
+  resizeViewpointCard(card, fromHeight);
+}
+function cancelHighlightViewpoint(id) {
+  const card = $("#hcard"), row = card.querySelector(`[data-idea-id="${CSS.escape(id)}"]`);
+  const idea = D.ideas.find(entry => entry.id === id);
+  if (!row || !idea) return;
+  const fromHeight = card.getBoundingClientRect().height;
+  card.classList.remove("editing");
+  row.innerHTML = `<span>${esc(idea.text)}</span><button type="button" aria-label="编辑观点" title="编辑观点" onclick="editHighlightViewpoint('${id}')">${ic("pen")}</button>`;
+  row.querySelector("button").focus({ preventScroll: true });
+  resizeViewpointCard(card, fromHeight);
+}
+function resizeViewpointCard(card, fromHeight) {
+  viewpointMotion?.cancel();
+  if (reduced) return;
+  const height = card.getBoundingClientRect().height;
+  if (Math.abs(fromHeight - height) < 1) return;
+  viewpointMotion = card.animate([{ height: `${fromHeight}px` }, { height: `${height}px` }],
+    { duration: 160, easing: "cubic-bezier(.2,.8,.2,1)" });
+}
+let viewpointMotion;
+async function saveHighlightViewpoint(id, button) {
+  const row = button.closest(".video-linked-note"), input = row.querySelector("textarea"), text = input.value.trim();
+  if (!text || button.disabled) { input.focus(); return; }
+  button.disabled = true;
+  input.readOnly = true;
+  try {
+    await request(`/ideas/${id}`, "PATCH", { text });
+    const idea = D.ideas.find(entry => entry.id === id);
+    if (idea) idea.text = text;
+    if (row.isConnected && row.contains(button)) cancelHighlightViewpoint(id);
+    toast("观点已保存");
+  } catch (error) { button.disabled = false; input.readOnly = false; if (row.isConnected) { row.querySelector(".video-note-error").hidden = false; input.focus(); } }
+}
+function queueHighlightCard(mark, selection = false, immediate = false) {
+  if ($("#hcard .highlight-inline-editor")) return;
+  clearTimeout(cardOpenTimer); clearTimeout(cardCloseTimer); clearTimeout(cardFadeTimer);
+  if (cardKind && (highlightTarget !== mark || cardKind !== (selection ? "selection" : "mark"))) closeHighlightCard(true);
+  highlightTarget = mark;
+  cardOpenTimer = setTimeout(() => { cardOpenTimer = null; openHighlightCard(mark, selection); }, immediate ? 0 : 250);
+}
+function noteFromHighlight() {
+  const mark = highlightTarget;
+  if (!mark || !currentFid()) return;
+  const idea = D.ideas.find(entry => entry.id === activeMarkId);
+  pending = { quote: mark.textContent, t: idea?.t ?? null, fid: currentFid(),
+    paragraph: idea?.anchor?.paragraph, layer: idea?.anchor?.layer || "author", fragments: idea?.anchor?.fragments || [] };
+  closeHighlightCard(true);
+  openDrawer("notes", true);
+}
+function confirmHighlightDelete(event, button) {
+  const id = activeMarkId;
+  confirmAction(event, button, "删除", async () => {
+    const marks = $$("#reader [data-mark]");
+    const index = marks.indexOf(highlightTarget);
+    await request(`/ideas/${id}`, "DELETE");
+    closeHighlightCard(true);
+    await refreshPage();
+    const target = $$("#reader [data-mark]")[index] || $$("#reader [data-mark]")[index - 1] || $("#reader");
+    if (target?.id === "reader") target.tabIndex = -1;
+    target?.focus?.({ preventScroll: true });
+    toast("已删除灵感");
+  });
+}
+document.addEventListener("pointerover", e => {
+  if (e.target.closest("#hcard")) { clearTimeout(cardCloseTimer); return; }
   const mark = e.target.closest("#reader [data-mark]");
-  if (mark) showMarkBar(mark, e);
+  if (mark && !getSelection()?.toString().trim()) queueHighlightCard(mark);
+  else if (selectedText && selectionPointContains(e) && e.target.closest("#reader [data-annotation]")) queueHighlightCard(e.target.closest("#reader [data-annotation]"), true);
 });
-for (const event of ["pointerout", "focusout"]) document.addEventListener(event, (e) => {
-  if (!e.target.closest("#markBar, #reader [data-mark]")) return;
-  clearTimeout(markTimer);
-  markTimer = setTimeout(() => {
-    if (!$("#markBar").matches(":hover, :focus-within")) hideMarkBar();
-  }, 260);
+document.addEventListener("pointerout", e => {
+  if (e.target.closest("#hcard, #reader [data-mark], #reader [data-annotation]")) {
+    if (e.target.closest("#reader [data-mark]") && e.relatedTarget?.closest?.("#reader [data-mark]") === e.target.closest("#reader [data-mark]")) return;
+    if (e.relatedTarget?.closest?.("#hcard, #reader [data-mark]")) return;
+    clearTimeout(cardOpenTimer);
+    delayCloseHighlightCard();
+  }
 });
-document.addEventListener("focusin", (e) => {
+document.addEventListener("focusin", e => {
   const mark = e.target.closest("#reader [data-mark]");
-  if (mark) showMarkBar(mark, e);
+  if (mark && e.target.matches(":focus-visible")) queueHighlightCard(mark, false, true);
+  else if (e.target.closest("#hcard")) clearTimeout(cardCloseTimer);
 });
+document.addEventListener("focusout", e => {
+  if (e.target.closest("#hcard, #reader [data-mark]")) delayCloseHighlightCard();
+});
+document.addEventListener("mousemove", e => {
+  if (!selectedText || $("#selBar").hidden) return;
+  if (!selectionPointContains(e)) {
+    if (cardKind === "selection" && !e.target.closest("#hcard")) delayCloseHighlightCard();
+    return;
+  }
+  if (cardKind === "selection" || cardOpenTimer) return;
+  const node = e.target.closest("#reader [data-annotation]");
+  if (node && getSelection()?.rangeCount && getSelection().getRangeAt(0).intersectsNode(node)) queueHighlightCard(node, true);
+});
+document.addEventListener("click", (e) => {
+  const mark = e.target.closest("#reader [data-mark]");
+  if (!mark) return;
+  if (getSelection()?.toString().trim()) return;
+  hideMarkBar();
+}, true);
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.closest("#hcard .highlight-inline-editor")) {
+    e.preventDefault(); e.stopImmediatePropagation(); cancelHighlightViewpoint(e.target.closest("[data-idea-id]").dataset.ideaId); return;
+  }
   const mark = e.target.closest("#reader [data-mark]");
   if (mark && ["Enter", " "].includes(e.key)) {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    editIdea(mark.dataset.mark.split(" ")[0]);
+    hideMarkBar();
   }
   if (e.key === "Escape" && selectionDraft && !e.isComposing) {
     if (!tagPicker.inert) toggleSelectionTags(false);
@@ -689,8 +893,36 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape" && (!$("#selBar").hidden || !$("#markBar").hidden)) {
     $("#selBar").hidden = true;
+    getSelection()?.removeAllRanges(); selectedText = null;
     hideMarkBar();
     e.stopImmediatePropagation();
+  }
+  if (e.key === "Escape" && !$("#hcard").hidden) { closeHighlightCard(true); e.stopImmediatePropagation(); }
+  if (e.key === "Tab" && !$("#hcard").hidden && cardKind === "mark" && !viewpointHighlightCard()) {
+    const actions = [...$("#hcard .highlight-actions").querySelectorAll("button")];
+    if (e.target === highlightTarget && !e.shiftKey) { e.preventDefault(); actions[0].focus(); }
+    else if (e.target === actions[0] && e.shiftKey) { e.preventDefault(); highlightTarget.focus(); }
+    else if (e.target === actions.at(-1) && !e.shiftKey) {
+      e.preventDefault();
+      const marks = $$("#reader [data-mark]");
+      const next = marks[marks.indexOf(highlightTarget) + 1] || $("#reader");
+      closeHighlightCard(true);
+      if (next?.id === "reader") next.tabIndex = -1;
+      next?.focus?.();
+    }
+  }
+  if (e.key === "Tab" && !$("#hcard").hidden && cardKind === "mark" && viewpointHighlightCard() && !$("#hcard .highlight-inline-editor")) {
+    const actions = [...$("#hcard .highlight-notes").querySelectorAll(".video-linked-note > button")];
+    if (e.target === highlightTarget && !e.shiftKey && actions.length) { e.preventDefault(); actions[0].focus(); }
+    else if (e.target === actions[0] && e.shiftKey) { e.preventDefault(); highlightTarget.focus(); }
+    else if (e.target === actions.at(-1) && !e.shiftKey) {
+      e.preventDefault();
+      const marks = $$("#reader [data-mark]");
+      const next = marks[marks.indexOf(highlightTarget) + 1] || $("#reader");
+      closeHighlightCard(true);
+      if (next?.id === "reader") next.tabIndex = -1;
+      next?.focus?.();
+    }
   }
 }, true);
 for (const event of ["scroll", "resize"]) addEventListener(event, () => {

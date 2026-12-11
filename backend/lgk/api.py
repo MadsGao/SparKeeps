@@ -15,7 +15,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, Response, Up
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, metrics, work_reports, obsidian, platforms, reading, speech, work_ai
+from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, markdown_export, metrics, work_reports, platforms, reading, speech, work_ai
 
 router = APIRouter(prefix="/api/v1")
 SESSION = "lgk_session"
@@ -160,6 +160,29 @@ def update_content(content_id: str, body: ContentUpdate):
             reading.restore(connection, content_id)
         row = connection.execute("SELECT * FROM contents WHERE id=?", (content_id,)).fetchone()
     return {"ok": True, "favorite": bool(row["favorite"]), "reading": reading.state(row)}
+
+
+@router.delete("/contents/{content_id}")
+def delete_article(content_id: str):
+    with db.connect(write=True) as connection:
+        row = connection.execute("SELECT kind,article,creator_id,subscription_verified FROM contents WHERE id=?", (content_id,)).fetchone()
+        if not row or (row["kind"] != "video" and not row["article"]) or (row["creator_id"] and row["subscription_verified"]):
+            raise HTTPException(404, "找不到这条作品。")
+        connection.execute("DELETE FROM search_index WHERE content_id=?", (content_id,))
+        connection.execute("DELETE FROM contents WHERE id=?", (content_id,))
+    return {"ok": True}
+
+
+@router.delete("/subscriptions/posts/{content_id}")
+def delete_subscription_post(content_id: str):
+    with db.connect(write=True) as connection:
+        row = connection.execute("SELECT platform,external_id FROM contents WHERE id=? AND creator_id IS NOT NULL AND subscription_verified=1", (content_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "找不到这条订阅帖子。")
+        connection.execute("INSERT OR IGNORE INTO deleted_subscription_posts(platform,external_id,deleted_at) VALUES (?,?,?)", (row["platform"],row["external_id"],time.time()))
+        connection.execute("DELETE FROM search_index WHERE content_id=?", (content_id,))
+        connection.execute("DELETE FROM contents WHERE id=?", (content_id,))
+    return {"ok": True}
 
 
 @router.post("/contents/{content_id}/reading")
@@ -393,7 +416,8 @@ def subscription_feed(creator: str = "", snapshot: int | None = None, before: fl
                    0) AS sort_time,
                (SELECT count(*) FROM ideas WHERE content_id=contents.id AND deleted IS NULL AND kind='idea'
                    AND quote IS NULL AND analysis_id IS NULL AND work_turn_id IS NULL) AS comment_count
-        FROM contents WHERE {where} AND coalesce((SELECT min(sources.rowid) FROM sources
+        FROM contents WHERE {where} AND NOT EXISTS (SELECT 1 FROM hidden_subscription_posts h WHERE h.content_id=contents.id)
+        AND coalesce((SELECT min(sources.rowid) FROM sources
               WHERE content_id=contents.id AND sources.kind='monitor'),0)<=?)
         SELECT * FROM cards WHERE ? IS NULL OR (sort_time,id)<(?,?)
         ORDER BY sort_time DESC,id DESC LIMIT ?""", (*args, snapshot, before, before, after_id, limit+1))
@@ -800,8 +824,13 @@ async def set_llm(body: LLMConfig):
 @router.post("/settings/llm/models")
 async def model_list(body: LLMConfig):
     config = LLMConfig(**llm.configuration()) if llm.uses_desktop_config() else body
-    response = await llm.request(config.model_dump(), "GET", "/models", key=gateway_key(config))
-    return [item["id"] for item in response.get("data", []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    response, status = await llm.request(config.model_dump(), "GET", "/models", key=gateway_key(config), include_status=True)
+    entries = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(entries, list):
+        raise HTTPException(502, "模型目录缺少 data 列表，无法统计条目。")
+    models = [item["id"] for item in entries if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    return {"models": models, "raw_count": len(entries), "parsed_count": len(models), "upstream_status": status,
+            "path": "/models", "has_more": response.get("has_more") if isinstance(response.get("has_more"), bool) else None}
 
 
 @router.post("/settings/llm/test")
@@ -812,38 +841,6 @@ async def test_llm(body: LLMConfig):
                       {"model": body.model, "messages": [{"role": "user", "content": "回复 OK"}]},
                       key=gateway_key(body))
     return {"ok": True}
-
-
-@router.get("/settings/obsidian")
-def obsidian_status():
-    return {"vaults": obsidian.vaults(), "config": db.setting("obsidian")}
-
-
-class Vault(BaseModel):
-    vault: str = Field(min_length=1)
-    assets: str = "灵感库/素材"
-    drafts: str = "创作/草稿"
-
-
-@router.put("/settings/obsidian")
-def save_vault(body: Vault):
-    config = body.model_dump()
-    for field in ("assets", "drafts"):
-        obsidian.directory(body.vault, config[field])
-    with db.connect(write=True) as connection:
-        db.set_value(connection, "obsidian", config)
-        for row in connection.execute("SELECT id FROM contents WHERE favorite=1").fetchall():
-            library.enqueue_content(connection, "sync", row["id"])
-    return config
-
-
-class Draft(BaseModel):
-    excerpt: str | None = Field(default=None, max_length=4000)
-
-
-@router.post("/contents/{content_id}/draft")
-async def create_draft(content_id: str, body: Draft):
-    return obsidian.draft(content_id, body.excerpt)
 
 
 class Cache(BaseModel):
@@ -978,11 +975,11 @@ def export_data(format: Literal["json", "markdown"] = "json", source: Literal["a
             }))
         else:
             for item in entries:
-                title = obsidian.filename(item["title"])
-                archive.writestr(f"{title} {item['id'][:8]}.md", obsidian.file_body(library.full(item["id"])))
+                title = markdown_export.filename(item["title"])
+                archive.writestr(f"{title} {item['id'][:8]}.md", markdown_export.file_body(library.full(item["id"])))
             if free:
                 archive.writestr("随手灵感.md", "# 随手灵感\n\n" + "\n\n---\n\n".join(
-                    obsidian.sanitize(idea["text"]) for idea in free
+                    markdown_export.sanitize(idea["text"]) for idea in free
                 ))
     return Response(output.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="lingganku-{format}.zip"'})

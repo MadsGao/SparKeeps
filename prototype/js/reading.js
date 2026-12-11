@@ -196,31 +196,53 @@ function updateReadStatus(f) {
   }
   bookmark.setAttribute("aria-pressed", Boolean(f.favorite));
   bookmark.classList.toggle("saved", Boolean(f.favorite));
-  bookmark.innerHTML = ic(f.favorite ? "bookmarkOn" : "bookmark") + (f.favorite ? "已收藏" : "收藏");
+  bookmark.setAttribute("aria-label", f.favorite ? "已收藏" : "收藏");
+  bookmark.title = f.favorite ? "已收藏" : "收藏";
+  bookmark.innerHTML = ic(f.favorite ? "bookmarkOn" : "bookmark") + (bookmark.classList.contains("dock-bookmark") ? "" : f.favorite ? "已收藏" : "收藏");
   disposition.textContent = ignored ? "恢复待阅" : "忽略";
   disposition.onclick = () => changeDisposition(f.id, ignored ? "restore" : "ignore");
 }
 
 function setWorkDock(nav, open) {
+  if (!nav) return;
+  clearTimeout(nav.closeTimer);
+  if (!open && nav.classList.contains("dock-pinned") && activeConfirm?.button?.closest(".dock-pinned") === nav) return;
   nav.classList.toggle("open", open);
   nav.querySelector(".dock-grip").setAttribute("aria-expanded", String(open));
   nav.querySelector("#work-directions").inert = !open;
 }
+function delayWorkDockClose(nav) {
+  clearTimeout(nav.closeTimer);
+  nav.closeTimer = setTimeout(() => {
+    if (!nav.matches(":hover, :has(:focus-visible)")) setWorkDock(nav, false);
+  }, 120);
+}
 
 document.addEventListener("pointerdown", event => {
   const dock = $(".work-dock.open");
-  if (dock && !dock.contains(event.target)) setWorkDock(dock, false);
+  if (dock && !dock.contains(event.target)) delayWorkDockClose(dock);
 });
 
 function updateResearchQueue() {
   const nav = $(".work-dock");
   if (!nav) return;
-  const [prev, next] = nav.querySelectorAll("#work-directions button");
+  const prev = nav.querySelector(".dock-prev"), next = nav.querySelector(".dock-next");
   prev.disabled = !adjacentWork(-1);
   next.disabled = !adjacentWork(1);
-  nav.hidden = prev.disabled && next.disabled;
+  nav.hidden = !nav.classList.contains("dock-pinned") && prev.disabled && next.disabled;
+  if (nav.classList.contains("dock-pinned") && !nav.dataset.confirmObserved) {
+    nav.dataset.confirmObserved = "true";
+    const nextButton = nav.querySelector(".dock-next");
+    new MutationObserver(() => {
+      if (!nav.isConnected) return;
+      const armed = !!nav.querySelector(".dock-delete.confirm-armed");
+      nextButton.tabIndex = armed ? -1 : 0;
+      if (armed) nextButton.setAttribute("aria-hidden", "true");
+      else nextButton.removeAttribute("aria-hidden");
+      if (!armed && !nav.matches(":hover, :has(:focus-visible)")) setWorkDock(nav, false);
+    }).observe(nav.querySelector(".dock-delete"), { attributes: true, attributeFilter: ["class", "aria-expanded"] });
+  }
 }
-
 function researchFeed() {
   const from = researchFrom();
   if (from === "creators") return subscriptionState(subscriptionFilter).rows;

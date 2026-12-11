@@ -59,7 +59,7 @@ def secret_name():
     return db.credential_key("llm")
 
 
-async def request(config, method, path, body=None, key=None):
+async def request(config, method, path, body=None, key=None, include_status=False):
     if key is None:
         key = keyring.get_password(SERVICE, secret_name())
     headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -69,7 +69,8 @@ async def request(config, method, path, body=None, key=None):
                 method, validated_base(config["base"]) + path, headers=headers, json=body
             )
             response.raise_for_status()
-            return response.json()
+            data = response.json()
+            return (data, response.status_code) if include_status else data
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         raise jobs.JobError("LLM_FAILED", f"AI 网关响应 HTTP {status}。", retry=status == 429 or status >= 500) from exc

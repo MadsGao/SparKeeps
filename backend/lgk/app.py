@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import routines, douyin_cli, components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, obsidian, platforms, releases, speech, work_ai
+from . import routines, douyin_cli, components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, platforms, releases, speech, work_ai
 
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines"))
 os.environ.setdefault("HF_HOME", str(db.DATA / "hf"))
@@ -44,7 +44,7 @@ async def lifespan(app):
                 asyncio.create_task(jobs.work({
                     "submit": library.resolve_job, "monitor": library.monitor, "monitor_detail": library.monitor_detail, "brief": library.brief,
                     "process": library.process, "cover": covers.fetch, "gallery": covers.gallery, "analyze": library.analyze,
-                    "selection": library.selected_analysis, "sync": obsidian.run_sync, "metrics": metrics.refresh, "local": speech.local,
+                    "selection": library.selected_analysis, "metrics": metrics.refresh, "local": speech.local,
                 }, schedule)),
                 asyncio.create_task(jobs.work({"iris_routine": routines.execute, "douyin_routine": douyin_cli.daily})),
                 asyncio.create_task(jobs.work({"video": library.video})),

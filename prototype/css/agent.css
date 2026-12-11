@@ -50,7 +50,7 @@
 .sw.custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .preview-box { display: grid; gap: 10px; margin-top: 8px; padding: 18px; border-radius: var(--r-card); background: var(--surface-1); border: 1px solid var(--hairline); max-width: 720px; }
 .preview-box > p { font-size: 17px; line-height: 1.9; }
-.acc { overflow: hidden; }
+.acc { overflow-x: auto; overflow-y: hidden; }
 .acc-row { display: grid; grid-template-columns: 1fr 120px 150px 140px 150px; gap: 16px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--hairline); }
 .acc-head { border-top: 0; font-size: 12.5px; color: var(--text-3); }
 .acc-pf { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
@@ -119,3 +119,11 @@
 
 .cli-help { font-size: .8125rem; color: var(--text-2); }
 .cli-help p { margin-bottom: 8px; }
+
+.model-picker { position: relative; display: flex; flex: 1; max-width: 460px; gap: 4px; }
+.model-picker .input { flex: 1; min-width: 0; }
+.model-picker-options { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 20; max-height: min(400px, 70vh); overflow-y: auto; padding: 4px; background: var(--surface-1); border: 1px solid var(--hairline-strong); border-radius: 10px; box-shadow: var(--float-shadow); }
+.model-picker-options.above { top: auto; bottom: calc(100% + 4px); }
+.model-picker-options[hidden] { display: none; }
+.model-picker-option { display: block; width: 100%; padding: 8px 10px; text-align: left; color: var(--text-1); border-radius: 6px; overflow-wrap: anywhere; }
+.model-picker-option:hover, .model-picker-option:focus-visible { background: var(--surface-2); }

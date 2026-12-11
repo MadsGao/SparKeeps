@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import pytest
 from fastapi.testclient import TestClient
 
-from lgk import agents, db, jobs, library, obsidian, platforms, speech
+from lgk import agents, covers, db, jobs, library, platforms, speech
 from lgk.app import application
 
 
@@ -39,32 +39,90 @@ def test_queue_recovers_and_deduplicates(database):
     assert jobs.claim(["process"])["id"] == ids[0]
 
 
-def test_notes_and_obsidian_update_same_file(database):
-    vault = database / "vault"
-    vault.mkdir()
+def test_legacy_sync_metadata_stays_intact_without_external_write(database):
     with db.connect(write=True) as conn:
-        db.set_value(conn, "obsidian", {"vault": str(vault), "assets": "素材", "drafts": "草稿"})
+        db.set_value(conn, "obsidian", {"vault": "/legacy/notes", "assets": "素材", "drafts": "草稿"})
         item, created = library.insert_content(conn, post())
         assert created
         assert library.insert_content(conn, post()) == (item, False)
         library.save_idea(conn, item, "这是一条测试灵感", "这一句", {"layer": "author", "start": 5})
+        conn.execute("INSERT INTO obsidian_sync VALUES(?,?,?,?)", (item, "/legacy/notes/素材", "/legacy/notes/素材/item.md", time.time()))
     assert [row["id"] for row in library.list_contents("today")] == [item]
     assert library.list_contents("assets") == []
     assert library.search("测试灵感")[0]["layer"] == "user"
     with db.connect(write=True) as conn:
         library.mark(conn, item, favorite=True)
     assert library.list_contents("assets")[0]["id"] == item
-    first = obsidian.sync(item)
-    moved = first.with_name("改名后的素材.md")
-    first.rename(moved)
-    with moved.open("a") as stream:
-        stream.write("\n这里是用户自己的文字。\n")
     with db.connect(write=True) as conn:
         library.save_idea(conn, item, "另一条想法", "灵感里找到")
-    assert obsidian.sync(item) == moved
-    assert list((vault / "素材").glob("*.md")) == [moved]
-    assert moved.read_text().endswith("\n这里是用户自己的文字。\n")
-    assert "另一条想法" in moved.read_text()
+    assert db.setting("obsidian")["vault"] == "/legacy/notes"
+    assert db.one("SELECT path FROM obsidian_sync WHERE content_id=?", (item,))["path"] == "/legacy/notes/素材/item.md"
+    assert not db.one("SELECT id FROM jobs WHERE kind='sync'")
+    assert "另一条想法" in [idea["text"] for idea in library.ideas(content_id=item)]
+
+
+def test_beta_library_199_200_201_and_existing_content(database):
+    ids = []
+    with db.connect(write=True) as conn:
+        for number in range(201):
+            content_id, created = library.insert_content(conn, post(f"BVboundary{number:03}"))
+            assert created
+            ids.append(content_id)
+            if number in (198, 199, 200):
+                assert conn.execute("SELECT count(*) FROM contents").fetchone()[0] == number + 1
+    assert len(library.list_contents(limit=-1)) == 201
+    assert all(library.full(ids[number])["title"] == "测试素材" for number in (0, 198, 199, 200))
+    with db.connect(write=True) as conn:
+        library.save_idea(conn, ids[0], "旧素材仍可编辑")
+    assert "旧素材仍可编辑" in [idea["text"] for idea in library.ideas(content_id=ids[0])]
+
+
+def test_desktop_entries_continue_past_200_and_paginate(database, monkeypatch):
+    with db.connect(write=True) as conn:
+        for number in range(201):
+            content_id, created = library.insert_content(conn, post(f"BVmany{number:03}"))
+            assert created
+            library.mark(conn, content_id, favorite=True)
+            conn.execute("INSERT INTO creators(id,platform,external_id,url,name,next_check) VALUES(?,?,?,?,?,?)",
+                         (db.uid(), "bilibili", f"creator{number:03}", f"https://space.bilibili.com/{number}",
+                          f"作者 {number}", time.time() + 86400))
+
+    async def fake_creator(url):
+        return "bilibili", "creator201", "https://space.bilibili.com/201"
+
+    async def fake_content(url):
+        return post("BVmany201")
+
+    async def no_avatar(*args):
+        return None
+
+    monkeypatch.setattr(platforms, "creator", fake_creator)
+    monkeypatch.setattr(platforms, "get_content", fake_content)
+    monkeypatch.setattr(covers, "cache_avatar", no_avatar)
+    with closing(TestClient(application)) as client:
+        assert client.post("/api/v1/session", json={"password": "unlimited-preview-password"}).is_success
+        subscription = client.post("/api/v1/creators", json={"url": "https://space.bilibili.com/201"})
+        assert subscription.status_code == 200
+        addition = client.post("/api/v1/contents", json={"url": "https://www.bilibili.com/video/BVmany201"})
+        assert addition.status_code == 202
+        job_id = addition.json()["job_id"]
+        result = asyncio.run(library.resolve_job(job_id, {"url": "https://www.bilibili.com/video/BVmany201", "agent_id": None, "note": None}))
+        saved_id = result["content_id"]
+        favorite = client.patch(f"/api/v1/contents/{saved_id}", json={"favorite": True})
+        assert favorite.status_code == 200 and favorite.json()["favorite"] is True
+        assert len(client.get("/api/v1/creators").json()) == 202
+        pages = [client.get(f"/api/v1/contents?view=assets&offset={offset}").json() for offset in (0, 100, 200)]
+        assert [len(page) for page in pages] == [100, 100, 2]
+        assert len({row["id"] for page in pages for row in page}) == 202
+        assert all("上限" not in response.text and "升级" not in response.text
+                   for response in (subscription, addition, favorite))
+
+    db.initialize()
+    with closing(TestClient(application)) as client:
+        assert client.post("/api/v1/session", json={"password": "unlimited-preview-password"}).is_success
+        assert len(client.get("/api/v1/creators").json()) == 202
+        assert client.get(f"/api/v1/contents/{saved_id}").json()["favorite"] == 1
+        assert len(client.get("/api/v1/contents?view=assets&offset=200").json()) == 2
 
 
 def test_monitor_history_and_new_work(database, monkeypatch):
