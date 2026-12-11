@@ -128,7 +128,7 @@ def test_desktop_entries_continue_past_200_and_paginate(database, monkeypatch):
 def test_monitor_history_and_new_work(database, monkeypatch):
     fake_posts = [post()]
     async def feed(*args):
-        return "作者", fake_posts
+        return "作者", fake_posts, None, None
     monkeypatch.setattr(platforms, "creator_posts", feed)
     with db.connect(write=True) as conn:
         conn.execute("INSERT INTO creators(id,platform,external_id,url,name,next_check) VALUES(?,?,?,?,?,?)",
@@ -175,7 +175,7 @@ def test_reading_progress_history_and_cache(database):
         assert send(first, [[0, 3000]], 4000)["read_at"] is None
         assert send(second, [[2000, 5000]], 3999)["read_at"] is None
         assert send(second, [], 4000)["read_at"]
-        assert client.get(counts).json() == {"collected": 1, "pending": 0, "monitor": 0, "shared": 0}
+        assert client.get(counts).json() == {"collected": 1, "pending": 0, "monitor": 0, "shared": 0, "manual_pending": 0}
         assert client.get("/api/v1/contents?view=collected").json()[0]["id"] == article
         assert client.get("/api/v1/contents?view=read").json()[0]["id"] == article
         assert client.patch(path, json={"ignored": True}).json()["reading"]["ignored"]
@@ -203,7 +203,7 @@ def test_monitor_transcription_preference_and_share_reuse(database, monkeypatch)
     posts = [baseline]
 
     async def feed(*args):
-        return "作者", posts
+        return "作者", posts, None, None
 
     async def detail(url):
         return next(item for item in (baseline, monitored, next_video) if item.url == url)
@@ -551,7 +551,7 @@ def test_mixed_media_subscription_checks_original_only_when_requested(database, 
 
 
 def test_douyin_creator_share_text(monkeypatch):
-    async def expand(url):
+    async def expand(url, **kwargs):
         assert url == "https://v.douyin.com/demo/"
         return "https://www.iesdouyin.com/share/user/MS4w.test-id/?from=share"
 
@@ -561,7 +561,7 @@ def test_douyin_creator_share_text(monkeypatch):
         "douyin", "MS4w.test-id", "https://www.douyin.com/user/MS4w.test-id",
     )
 
-    async def video_redirect(url):
+    async def video_redirect(url, **kwargs):
         return "https://www.douyin.com/video/123"
 
     monkeypatch.setattr(platforms, "expand", video_redirect)
