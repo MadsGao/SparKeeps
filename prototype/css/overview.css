@@ -15,8 +15,8 @@
 .brief h1 { font-size: 44px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; }
 .brief p { margin-top: 12px; font-size: 17px; color: var(--text-2); max-width: 46em; }
 .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
-.metric { display: grid; gap: 4px; padding: 18px 20px; transition: border-color .16s; }
-.metric:hover { border-color: var(--hairline-strong); }
+.metric { display: grid; gap: 4px; padding: 18px 20px; transition: background-color .16s; }
+.metric:hover { background-color: var(--surface-2); }
 .m-lbl { font-size: 13px; color: var(--text-2); }
 .metric b, .perf-top b { font-size: 36px; line-height: 1.15; font-weight: 700; }
 .metric b small, .perf-top b small { font-size: 18px; margin-left: 4px; }

@@ -157,6 +157,36 @@ def full(content_id):
     return covers.with_local_images(result)
 
 
+# X stores a complete article on the sharing status, or just its canonical URL
+# and the author's intro. Keep structured blocks out of paginated feed responses.
+ARTICLE_FIELDS = """article IS NOT NULL AS is_article,
+    json_extract(article,'$.intro') AS article_intro,
+    json_extract(article,'$.url') AS article_url,
+    json_array_length(article,'$.blocks') AS article_blocks"""
+
+
+def feed_cards(rows):
+    # Resolve link-only statuses in one query. A platform article number is
+    # never a local content ID, and ambiguous matches cannot identify a reader.
+    targets = {row["article_url"] for row in rows if row["platform"] == "x"
+               and not row["article_blocks"] and row["article_url"]}
+    linked = {}
+    if targets:
+        placeholders = ",".join("?" for _ in targets)
+        matches = db.rows(f"""SELECT id, title, cover, description AS post_description,
+            body AS post_body, json_extract(article,'$.url') AS article_url
+            FROM contents WHERE platform='x' AND article IS NOT NULL
+            AND json_array_length(article,'$.blocks')>0 AND {VISIBLE_CONTENT}
+            AND json_extract(article,'$.url') IN ({placeholders})""", tuple(targets))
+        for match in matches:
+            url = match.pop("article_url")
+            linked[url] = None if url in linked else match
+    for row in rows:
+        if row["platform"] == "x" and not row["article_blocks"] and row["article_url"] in linked:
+            row["linked_article"] = linked[row["article_url"]]
+    return [covers.with_local_images(row) for row in rows]
+
+
 def list_contents(view="all", source="all", limit=100, offset=0, query=""):
     clauses = [VISIBLE_CONTENT]
     args = []
@@ -185,14 +215,14 @@ def list_contents(view="all", source="all", limit=100, offset=0, query=""):
     where = " AND ".join(clauses) or "1"
     order = "coalesce(queued_at,discovered)" if view == "today" else "read_at" if view == "read" else "discovered"
     rows = db.rows(
-        f"""SELECT contents.id,creator_id,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,article IS NOT NULL AS is_article,platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
+        f"""SELECT contents.id,creator_id,subscription_verified,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,{ARTICLE_FIELDS},platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
                     CASE WHEN article IS NOT NULL THEN contents.description ELSE coalesce(briefs.body, nullif(contents.description,''), contents.body) END AS summary, briefs.level,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share') AS shared,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor') AS monitored
              FROM contents LEFT JOIN briefs ON briefs.content_id=contents.id
              WHERE {where} ORDER BY {order} DESC,contents.id LIMIT ? OFFSET ?""", (*args, limit, offset)
     )
-    return [covers.with_local_images(row) for row in rows]
+    return feed_cards(rows)
 
 
 def reindex(connection, content_id):
@@ -290,9 +320,15 @@ async def monitor(job_id, payload):
         with db.connect(write=True) as connection:
             if not connection.execute("SELECT 1 FROM creators WHERE id=?", (identity,)).fetchone():
                 return
-            connection.execute("INSERT OR IGNORE INTO monitor_runs VALUES(?,?,?,?,?)",
-                               (job_id, identity, time.time(), 0, exc.message))
-        if platform != "youtube" and exc.code in {"CHALLENGE", "LOGIN_REQUIRED", "MONITOR_EMPTY"}:
+            account = connection.execute(
+                "SELECT identity FROM accounts WHERE platform=? AND role='scout'", (platform,)
+            ).fetchone()
+            account_key = "xapi" if exc.code.startswith("X_API_") else "scout:" + (account[0] or "" if account else "")
+            connection.execute(
+                "INSERT OR REPLACE INTO monitor_runs(id,creator_id,checked,error,error_code,account_key) VALUES(?,?,?,?,?,?)",
+                (job_id, identity, time.time(), exc.message, exc.code, account_key),
+            )
+        if platform != "youtube" and exc.code in {"CHALLENGE", "LOGIN_REQUIRED", "CREDENTIAL_MISSING"}:
             platforms.record_account(platform, "scout", "attention", error=exc.message)
         raise
     if platform not in {"youtube", "x"}:
@@ -343,7 +379,7 @@ async def monitor(job_id, payload):
                     elif post.kind == "video":
                         enqueue_content(connection, "process", content_id)
                 found += 1
-        connection.execute("INSERT OR REPLACE INTO monitor_runs VALUES (?,?,?,?,NULL)",
+        connection.execute("INSERT OR REPLACE INTO monitor_runs(id,creator_id,checked,new_count,error) VALUES (?,?,?,?,NULL)",
                            (job_id, identity, time.time(), found))
         connection.execute(
             "UPDATE creators SET name=?,bio=coalesce(?,bio),profile_avatar=coalesce(?,profile_avatar),last_success=?,next_check=? WHERE id=?",

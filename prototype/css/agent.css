@@ -45,7 +45,7 @@
 .switch.on i { transform: translateX(18px); background: var(--primary-fg); }
 .sws { display: flex; gap: 10px; align-items: center; }
 .sw { width: 28px; height: 28px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
-.sw.on { outline: 2px solid var(--text-1); outline-offset: 3px; }
+.sw.on::after { content: "✓"; display: grid; place-items: center; color: white; font-weight: 700; text-shadow: 0 1px 3px #000; }
 .sw.custom { position: relative; overflow: hidden; background: conic-gradient(#e9a23b, #e8735a, #c58adf, #8fa8c8, #7fb2b0, #5cc28a, #e9a23b); cursor: pointer; }
 .sw.custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .preview-box { display: grid; gap: 10px; margin-top: 8px; padding: 18px; border-radius: var(--r-card); background: var(--surface-1); border: 1px solid var(--hairline); max-width: 720px; }
@@ -78,7 +78,7 @@
   .acc-row .btn { padding-inline: 6px; }
 }
 
-#account-connections { scroll-margin-top: 76px; }
+#account-connections, #x-account { scroll-margin-top: 76px; }
 
 .x-account-status { grid-column: 2 / 5; overflow-wrap: anywhere; }
 .account-cell-status { display: grid; min-width: 0; gap: 3px; }

@@ -46,7 +46,7 @@
 .work-platforms button { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 11px 14px 12px; border-bottom: 2px solid transparent; color: var(--text-2); font-size: 14px; }
 .work-platforms button svg, .work-dialog-top span svg { width: 16px; height: 16px; }
 .work-platforms button:hover { background: var(--surface-2); }
-.work-platforms button[aria-pressed="true"] { border-color: var(--text-1); color: var(--text-1); font-weight: 650; }
+.work-platforms button[aria-pressed="true"] { background: var(--accent-soft); color: var(--text-1); font-weight: 650; }
 .work-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin: 18px 22px 0; padding: 15px 0; border-radius: 12px; background: var(--surface-2); }
 .work-summary > div { display: grid; gap: 5px; padding: 0 clamp(12px, 2vw, 26px); }
 .work-summary > div + div { border-left: 1px solid var(--hairline-strong); }

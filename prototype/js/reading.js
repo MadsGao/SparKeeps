@@ -188,9 +188,11 @@ function updateReadStatus(f) {
   const status = $("#research-reading");
   const bookmark = $("#research-bookmark");
   const disposition = $("#research-disposition");
-  if (!status || !bookmark || !disposition) return;
+  if (!status || !bookmark) return;
   if (ignored || read_at) {
     status.innerHTML = `<span class="reading-state">${ignored ? "已忽略" : "✓ 已读"}</span>`;
+  } else if (isReaderPost(f)) {
+    status.innerHTML = '<span class="reading-state">未读</span>';
   } else {
     status.innerHTML = `<span class="reading-state"><span class="reading-ring" style="--progress:${percent}%"></span>已浏览 ${percent}%</span>`;
   }
@@ -199,6 +201,7 @@ function updateReadStatus(f) {
   bookmark.setAttribute("aria-label", f.favorite ? "已收藏" : "收藏");
   bookmark.title = f.favorite ? "已收藏" : "收藏";
   bookmark.innerHTML = ic(f.favorite ? "bookmarkOn" : "bookmark") + (bookmark.classList.contains("dock-bookmark") ? "" : f.favorite ? "已收藏" : "收藏");
+  if (!disposition) return;
   disposition.textContent = ignored ? "恢复待阅" : "忽略";
   disposition.onclick = () => changeDisposition(f.id, ignored ? "restore" : "ignore");
 }
@@ -223,15 +226,98 @@ document.addEventListener("pointerdown", event => {
   if (dock && !dock.contains(event.target)) delayWorkDockClose(dock);
 });
 
+// Round membership lives only in this tab and never writes reading progress.
+function newRound(rows) {
+  return { remaining: new Set(rows.map(row => row.id)), seen: 0 };
+}
+function drawRound(round) {
+  const ids = [...round.remaining];
+  return ids[Math.floor(Math.random() * ids.length)];
+}
+function visitRound(round, id) {
+  if (!round.remaining.delete(id)) return;
+  round.id = id;
+  round.seen++;
+}
+function roundStatus(round) {
+  return round.remaining.size ? "沉浸 · " + round.seen + " / " + (round.seen + round.remaining.size)
+    : round.seen === 1 ? "仅此一条 · 本轮已看完" : "本轮已看完";
+}
+
+let workRound = null;
+let roundOpening = null;
+async function loadRoundWork(round, current) {
+  while (current() && round.remaining.size) {
+    const id = drawRound(round);
+    try {
+      const work = await loadDetail(id);
+      if (!current()) return;
+      // Coverage alone cannot declare completion. Short posts also require dwell time.
+      if (round.from === "favorites" ? work.favorite : !work.reading.read_at && !work.reading.ignored) return id;
+    } catch (error) {
+      if (!current()) return;
+      if (error.status !== 404) throw error;
+    }
+    round.remaining.delete(id);
+  }
+}
+
+function openWorkRound(from) {
+  const origin = location.hash;
+  const query = from === "favorites" ? favoriteState.works.query : activeFeedQuery();
+  const token = roundOpening = {};
+  const current = () => roundOpening === token && location.hash === origin;
+  return run(async () => {
+    try {
+      const rows = [];
+      const params = new URLSearchParams({ view: from === "favorites" ? "assets" : "today", q: query });
+      if (from !== "favorites") params.set("source", "manual");
+      while (current()) {
+        params.set("offset", rows.length);
+        const page = await request("/contents?" + params);
+        if (!current()) return;
+        rows.push(...page);
+        if (page.length < 100) break;
+      }
+      const round = { ...newRound(rows), from };
+      const id = await loadRoundWork(round, current);
+      if (!current()) return;
+      if (!id) return toast(from === "favorites" ? "没有符合条件的收藏作品" : "没有符合条件的待阅作品");
+      round.href = researchHref(id, from);
+      workRound = round;
+      roundOpening = null;
+      location.hash = round.href;
+    } finally {
+      if (current()) roundOpening = null;
+    }
+  });
+}
+
+// The displayed item was removed. Never leave a stale, actionable reader on failure.
+function leaveRemovedWork(id) {
+  if (route.name !== "research" || route.arg !== id || !workRound) return;
+  workRound.removed = id;
+  if (!stepResearch(1)) backFromResearch();
+}
+
 function updateResearchQueue() {
+  if (workRound) {
+    const status = $("#round-status");
+    if (status) status.textContent = roundStatus(workRound);
+    if (!workRound.remaining.size && !workRound.announced) {
+      workRound.announced = true;
+      toast(roundStatus(workRound));
+    }
+  }
   const nav = $(".work-dock");
   if (!nav) return;
   const prev = nav.querySelector(".dock-prev"), next = nav.querySelector(".dock-next");
-  prev.disabled = !adjacentWork(-1);
-  next.disabled = !adjacentWork(1);
+  prev.disabled = workRound ? !workRound.remaining.size : !adjacentWork(-1);
+  next.disabled = workRound ? prev.disabled : !adjacentWork(1);
   nav.hidden = !nav.classList.contains("dock-pinned") && prev.disabled && next.disabled;
-  if (nav.classList.contains("dock-pinned") && !nav.dataset.confirmObserved) {
-    nav.dataset.confirmObserved = "true";
+  const remove = nav.querySelector(".dock-delete");
+  if (remove && !remove.dataset.confirmObserved) {
+    remove.dataset.confirmObserved = "true";
     const nextButton = nav.querySelector(".dock-next");
     new MutationObserver(() => {
       if (!nav.isConnected) return;
@@ -240,7 +326,7 @@ function updateResearchQueue() {
       if (armed) nextButton.setAttribute("aria-hidden", "true");
       else nextButton.removeAttribute("aria-hidden");
       if (!armed && !nav.matches(":hover, :has(:focus-visible)")) setWorkDock(nav, false);
-    }).observe(nav.querySelector(".dock-delete"), { attributes: true, attributeFilter: ["class", "aria-expanded"] });
+    }).observe(remove, { attributes: true, attributeFilter: ["class", "aria-expanded"] });
   }
 }
 function researchFeed() {
@@ -267,15 +353,22 @@ function adjacentWork(direction) {
 
 let readerTurn = null;
 function stepResearch(direction) {
-  const id = adjacentWork(direction);
-  if (!id) return false;
   if (readerTurn) return true;
-  const turn = { id, direction, origin: location.hash, href: researchHref(id, researchFrom()) };
+  const round = workRound;
+  const target = round ? round.remaining.size : adjacentWork(direction);
+  if (!target || researchExitPending) return false;
+  const turn = { direction, origin: location.hash };
+  const current = () => readerTurn === turn && location.hash === turn.origin && !researchExitPending;
   readerTurn = turn;
   run(async () => {
     try {
-      if (!D.details[id]) await loadDetail(id);
-      if (readerTurn !== turn || location.hash !== turn.origin) return;
+      const id = round ? await loadRoundWork(round, current) : target;
+      if (!current()) return;
+      if (!id) return updateResearchQueue();
+      turn.id = id;
+      turn.href = researchHref(id, researchFrom());
+      if (!round && !D.details[id]) await loadDetail(id);
+      if (!current()) return;
       const reader = $("#reader");
       if (reader && !reduced) {
         pageMotion?.cancel();
@@ -285,10 +378,14 @@ function stepResearch(direction) {
         ], { duration: 125, easing: "ease-in", fill: "forwards" });
         await pageMotion.finished.catch(() => {});
       }
-      if (readerTurn !== turn || location.hash !== turn.origin) return;
+      if (!current()) return;
+      if (round) round.href = turn.href;
       location.replace(turn.href);
     } finally {
-      if (readerTurn === turn && location.hash !== turn.href) readerTurn = null;
+      if (readerTurn === turn && location.hash !== turn.href) {
+        readerTurn = null;
+        if (round && round.removed === route.arg && location.hash === turn.origin) backFromResearch();
+      }
     }
   });
   return true;

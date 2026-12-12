@@ -13,7 +13,6 @@
 .feed-history-status { flex: none; }
 .feed-history-status button { height: 28px; padding-inline: 10px; font-size: 13px; white-space: nowrap; }
 .feed-search { display: flex; align-items: center; gap: 4px; width: 192px; max-width: 100%; min-width: 0; height: 34px; padding-inline: 5px; background: var(--surface-2); border: 1px solid var(--hairline); border-radius: 999px; }
-.feed-search:focus-within { border-color: var(--hairline-strong); }
 .feed-search input { flex: 1 1 0; width: 0; min-width: 0; padding: 0; border: 0; outline: 0; background: none; font-size: 13px; }
 .feed-search input::-webkit-search-cancel-button { display: none; }
 .feed-search button { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 50%; color: var(--text-2); }
@@ -51,19 +50,19 @@
 .vctl .sp { flex: 1; }
 .vtrack { position: relative; }
 .vtrack input { position: absolute; inset: -5px 0; width: 100%; opacity: 0; cursor: pointer; }
-.vtrack:focus-within { outline: 1px solid; outline-offset: 4px; }
 .vctl button { display: inline-grid; color: inherit; }
 .vctl .is-muted { opacity: .55; }
 /* 列表模式 */
 .list { display: grid; max-width: 1100px; }
-.lrow { position: relative; display: grid; grid-template-columns: 220px 1fr auto; gap: 24px; padding: 18px 16px; border-bottom: 1px solid var(--hairline); border-radius: var(--r-card); transition: background .16s; }
+.lrow { position: relative; display: grid; grid-template-columns: clamp(148px, 19vw, 220px) minmax(0, 1fr) auto; gap: clamp(14px, 2vw, 24px); padding: 18px 16px; border-bottom: 1px solid var(--hairline); border-radius: var(--r-card); transition: background .16s; }
 .lrow:hover, .lrow.sel { background: var(--surface-1); }
-.lrow.sel { box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+.lrow.sel { background: var(--accent-soft); }
 .lmedia .media, .ltext { border-radius: 12px; }
 .ltext { aspect-ratio: 16/9; padding: 14px 16px; background: var(--surface-2); font-size: 14px; line-height: 1.7; font-weight: 600; color: var(--text-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; }
 .lbody { display: grid; gap: 7px; align-content: start; min-width: 0; }
 .lbody .kind { justify-self: start; }
 .lbody h3 { font-size: 21px; line-height: 1.45; font-weight: 700; }
+.lbody h3 a { display: block; }
 .lbody p { font-size: 14.5px; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 46em; }
 .lfoot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 .lacts { display: flex; gap: 8px; align-items: center; opacity: 0; transition: opacity .16s; }
@@ -73,16 +72,32 @@
 
 /* 瀑布流 */
 .mas { columns: 4 260px; column-gap: 16px; }
-.mcard { display: block; break-inside: avoid; margin-bottom: 16px; border-radius: var(--r-card); background: var(--surface-1); border: 1px solid var(--hairline); overflow: hidden; cursor: pointer; transition: transform .24s cubic-bezier(.2,.8,.2,1), border-color .2s; }
-.mcard:hover { transform: translateY(-3px); border-color: var(--hairline-strong); }
-.mcard-link { display: block; }
-.mcard-actions { display: flex; justify-content: space-between; padding: 5px 12px 12px; }
+.mcard { display: grid; grid-template-columns: minmax(0, 1fr) auto; break-inside: avoid; margin-bottom: 16px; border-radius: var(--r-card); background: var(--surface-1); border: 1px solid var(--hairline); overflow: hidden; transition: background-color .18s ease-out; }
+.mcard:has(.mcard-link:is(:hover, :focus-visible)) { background-color: var(--surface-2); }
+.mcard .media, .lmedia .media { background-color: var(--surface-2); }
+.mcard-link { grid-area: 1 / 1 / 3 / 3; display: grid; grid-template-columns: subgrid; grid-template-rows: subgrid; }
+.mcard-link:focus-visible h3 { text-decoration: underline; text-underline-offset: .2em; }
+.mcard-actions { grid-area: 2 / 2; position: relative; display: flex; align-items: center; gap: 4px; margin: 0 10px 14px 4px; }
+.mcard-actions .ibtn[aria-pressed="true"] { color: var(--accent); }
+.mcard-actions .ibtn:is(:hover, :focus-visible) { background-color: var(--accent-soft); }
+.m-body { grid-column: 1 / -1; min-width: 0; }
 .mcard .media { border-radius: 0; }
+.mcard .media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .m-image .media { aspect-ratio: 4/5; }
-.m-body { padding: 14px 16px 16px; display: grid; gap: 8px; }
-.m-body h3 { font-size: 17px; line-height: 1.5; font-weight: 700; }
-.m-quote { padding: 22px 20px 4px; font-size: 21px; line-height: 1.6; font-weight: 700; }
-.m-text .m-body h3 { font-family: var(--sans); font-size: 14px; font-weight: 500; color: var(--text-2); }
+.mcard .media:not(:has(img:not([hidden]))) { display: none; }
+.m-video .media:not(:has(img:not([hidden]))) { display: flex; align-items: center; gap: 6px; margin: 16px 16px -6px; aspect-ratio: auto; background: none; }
+.m-video .media:not(:has(img:not([hidden]))) .play-dot { position: static; transform: none; width: 26px; height: 26px; color: var(--primary-fg); background: var(--primary-bg); }
+.m-video .media:not(:has(img:not([hidden]))) svg { width: 13px; height: 13px; }
+.m-video .media:not(:has(img:not([hidden]))) .dur { position: static; padding: 0; color: var(--text-2); background: none; }
+.m-body h3 { margin: 15px 16px 13px; font-size: 17px; line-height: 1.55; font-weight: 700; text-wrap: pretty; }
+.m-quote { padding: 18px 16px 0; font-size: 19px; line-height: 1.6; font-weight: 700; overflow-wrap: anywhere; }
+.m-quote + h3 { font-family: var(--sans); font-size: 14px; font-weight: 500; color: var(--text-2); }
+.m-meta { min-width: 0; margin: 0 0 14px 16px; align-self: center; color: var(--text-2); font-size: 13px; }
+.m-author, .m-source { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.m-author svg { flex: none; width: 14px; height: 14px; }
+.m-author > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.m-source { flex-wrap: wrap; margin-top: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.m-source:empty { display: none; }
 .shared-tag { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--r-tag); background: var(--surface-2); color: var(--text-2); font-size: 12px; font-weight: 500; }
 .shared-tag svg { width: 12px; height: 12px; }
 .lkind { display: flex; gap: 6px; }

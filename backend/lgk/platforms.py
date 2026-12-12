@@ -845,7 +845,7 @@ async def douyin_creator_posts(identity, url):
             pass
         cookies = await page.context.cookies("https://www.douyin.com/")
         if not any(cookie["name"] in COOKIE_NAMES["douyin"] for cookie in cookies):
-            raise jobs.JobError("LOGIN_REQUIRED", "抖音没有返回该博主的作品。请在「账号登录」连接抖音浏览账号后重试。")
+            raise jobs.JobError("CREDENTIAL_MISSING", "未检测到抖音浏览账号的登录凭据。")
         raise jobs.JobError("MONITOR_EMPTY", "抖音暂未返回能核对作者的作品，请稍后重试。", retry=True)
 
     return await on_page("douyin", "scout", None, read)
@@ -865,7 +865,7 @@ async def bilibili_creator_posts(identity, url):
         payload = await (await videos.value).json()
         entries = ((payload.get("data") or {}).get("list") or {}).get("vlist")
         if not isinstance(entries, list) or str(profile.get("mid")) != identity:
-            raise jobs.JobError("MONITOR_EMPTY", "B 站暂未返回可核对的博主资料和投稿。")
+            raise jobs.JobError("MONITOR_EMPTY", "B 站暂未返回可核对的博主资料和投稿。", retry=True)
         name = profile.get("name") or identity
         avatar = bilibili_image(profile.get("face"))
         posts = []
@@ -897,13 +897,14 @@ async def x_api_read(client, path, params):
                 404: "X API 找不到这个博主，请检查用户名。",
                 429: "X API 已达到频率限制，请稍后重试。",
             }.get(response.status_code, f"X API 读取失败（{response.status_code}）。")
-            raise jobs.JobError("X_API_ERROR", message)
+            raise jobs.JobError("X_API_INVALID" if response.status_code == 401 else "X_API_ERROR", message,
+                                retry=response.status_code == 429 or response.status_code >= 500)
         result = response.json()
         if result.get("errors") and not result.get("data"):
             raise jobs.JobError("X_API_ERROR", "X API 未返回可读取的数据，请检查账号及应用权限。")
         return result
     except (httpx.HTTPError, ValueError) as exc:
-        raise jobs.JobError("X_API_ERROR", "暂时无法读取 X API，请稍后重试。") from exc
+        raise jobs.JobError("X_API_ERROR", "暂时无法读取 X API，请稍后重试。", retry=True) from exc
 
 
 def x_api_client(token):
@@ -983,7 +984,7 @@ async def creator_posts(platform, identity, url):
                         raise jobs.JobError("PLATFORM_DENIED", "X 拒绝了本次后台读取（403），本次未同步。") from exc
                 cookies = await page.context.cookies(url)
                 if not any(cookie["name"] in COOKIE_NAMES["x"] for cookie in cookies):
-                    raise jobs.JobError("LOGIN_REQUIRED", "X 主页未能加载，请先在设置完成 X 账号登录，然后重试。") from exc
+                    raise jobs.JobError("CREDENTIAL_MISSING", "未检测到 X 浏览账号的登录凭据。") from exc
                 raise
         name = (await page.title()).split(" - ")[0].strip()
         bio = None
@@ -1031,7 +1032,7 @@ async def creator_posts(platform, identity, url):
                                  body=text, cover=safe_media(element.get("cover")), published=element.get("published"),
                                  author_avatar=cdn_image(element.get("avatar"), "xhscdn.com") if platform == "xhs" else avatar)
         if not items:
-            raise jobs.JobError("MONITOR_EMPTY", "页面已打开，但未取得可核对的作品。")
+            raise jobs.JobError("MONITOR_EMPTY", "页面已打开，但未取得可核对的作品。", retry=True)
         posts = list(items.values())[:20]
         if platform == "xhs":
             for post in posts:

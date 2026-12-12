@@ -9,7 +9,7 @@
 .state.warn { color: var(--warn); } .state.warn::before { background: var(--warn); }
 
 .drop-zone { display: flex; align-items: center; gap: 14px; padding: 22px 24px; border-radius: var(--r-card); border: 1.5px dashed var(--hairline-strong); color: var(--text-2); cursor: pointer; margin-bottom: 18px; transition: border-color .2s, background .2s; }
-.drop-zone:hover { border-color: var(--text-3); background: var(--hairline); }
+.drop-zone:hover { background: var(--hairline); }
 .drop-zone svg { width: 20px; height: 20px; }
 .drop-zone .muted { margin-left: auto; }
 .inbox { display: grid; gap: 4px; }

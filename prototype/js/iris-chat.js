@@ -2,11 +2,10 @@ const irisSessions = new Map();
 let activeIrisId = S.get("iris-chat", "");
 let irisPendingSource = null;
 function irisSession(id = activeIrisId) {
-  if (!irisSessions.has(id)) irisSessions.set(id, { turns: [], pending: null, contexts: new Map(), draft: "", sending: false });
+  if (!irisSessions.has(id)) irisSessions.set(id, { turns: [], pending: null, contexts: new Map(), sending: false });
   return irisSessions.get(id);
 }
-function irisContext(chat = irisSession()) {
-  const key = currentFid() || "";
+function irisContext(chat = irisSession(), key = currentFid() || "") {
   if (!chat.contexts.has(key)) chat.contexts.set(key, { id: key || null, quote: "", t: null });
   return chat.contexts.get(key);
 }
@@ -15,7 +14,8 @@ function keepChatDraft() {
   const log = visibleChat();
   if (!log?.dataset.chat) return;
   const chat = irisSession(log.dataset.chat);
-  chat.draft = $("#work-question").value;
+  const field = $("#work-question");
+  Object.assign(irisContext(chat, log.dataset.work), { draft: field.value, draftHeight: field.style.height });
   chat.galleries = new Map($$(".gallery", log).map(el => [el.closest("[data-turn]").dataset.turn, el.scrollLeft]));
   chat.scroll = log.scrollHeight - log.scrollTop - log.clientHeight < 30 ? null : log.scrollTop;
 }
@@ -111,7 +111,6 @@ customElements.define("iris-chat-tools", IrisChatTools);
 
 function irisHead() {
   return `<header class="companion-head"><iris-chat-tools class="companion-tools">
-    ${currentFid() ? `<button class="ibtn" title="我的灵感" aria-label="我的灵感" onclick="openDrawer('notes')">${ic("pen")}</button>` : ""}
     <div class="tools-end"><details id="iris-picker" ontoggle="if(this.open) run(inspectModelTools)"><summary aria-label="选择 Iris 模型来源">${ic("agent")}</summary><div class="iris-options"></div></details>
     <details class="chat-menu" name="iris-tools" ontoggle="if(this.open) run(loadChatMenu)"><summary title="对话" aria-label="对话菜单">${ic("list")}</summary><div class="iris-options chat-popover"><div class="compact-engine-slot"></div><div class="chat-options"></div></div></details>
     <button class="ibtn" aria-label="关闭抽屉" onclick="closeDrawer()">${ic("x")}</button></div></iris-chat-tools>
@@ -383,6 +382,7 @@ function mountIris(drawer, selection = null) {
   const opening = !drawer.querySelector(".companion-portrait");
   drawer.innerHTML = irisHead() + '<div class="np-body" data-side="ai"><div class="iris-scroll-viewport"><div class="chat-log"></div></div>' + drawerComposer(true) + '</div>';
   const log = drawer.querySelector(".chat-log");
+  log.dataset.work = currentFid() || "";
   attachGalleryDrag(log, () => {});
   const input = drawer.querySelector("#work-question");
   const portrait = drawer.querySelector(".companion-portrait iris-ghost");
@@ -399,7 +399,7 @@ function mountIris(drawer, selection = null) {
     activeIrisId ||= chats[0]?.id || crypto.randomUUID();
     S.set("iris-chat", activeIrisId);
     const id = activeIrisId, chat = irisSession(id);
-    $("#work-question").value = chat.draft;
+    input.value = irisContext(chat, log.dataset.work).draft || "";
     if (selection) Object.assign(irisContext(chat), { id: currentFid(), quote: selection.quote, t: selection.t });
     syncChatContext();
     syncComposer();
@@ -561,7 +561,7 @@ function sendWorkQuestion(question, context = irisContext()) {
   const id = activeIrisId, chat = irisSession(id), field = $("#work-question");
   question = (question ?? field?.value ?? "").trim();
   if (!question) return field?.focus();
-  if (chat.sending || activeWorkJob(chat.pending) || visibleChat()?.dataset.chat !== id) return;
+  if (visibleChat()?.dataset.work !== (currentFid() || "") || chat.sending || activeWorkJob(chat.pending) || visibleChat()?.dataset.chat !== id) return;
   const data = { question, use_settings:true, content_id:context.id, selection:context.quote || null, selection_time:context.t ?? null };
   const key = JSON.stringify(data);
   if (chat.attempt?.key !== key) chat.attempt = { key, id:crypto.randomUUID() };
@@ -572,7 +572,7 @@ function sendWorkQuestion(question, context = irisContext()) {
       const {job_id} = await request(`/iris/chats/${id}/messages`, "POST", {...data, request_id:chat.attempt.id});
       chat.attempt = null;
       chat.pending = {...data, id:job_id, state:"queued"};
-      if (chat.draft.trim() === question) chat.draft = "";
+      if (context.draft?.trim() === question) context.draft = "";
       if (field?.value.trim() === question) field.value = "";
       if (context.quote === data.selection) { context.quote = ""; context.t = null; }
       if (id === activeIrisId && visibleChat()) {
@@ -693,6 +693,7 @@ function followIrisCitation() {
       const el = hit.source === "description" ? $(".r-description") : $(".r-head");
       if (!el) return showIrisPassage(hit);
       if (el.tagName === "DETAILS") el.open = true;
+      revealVideoDescription(el);
       el.scrollIntoView({block:"center"});
     }
     return;
@@ -707,5 +708,11 @@ function followIrisCitation() {
     }
   }
   else if (ref.source === "article") jumpToWorkParagraph(ref.index);
-  else $(".r-description")?.scrollIntoView({block:"center"});
+  else {
+    const description = $(".r-description");
+    if (description) {
+      revealVideoDescription(description);
+      description.scrollIntoView({block:"center"});
+    }
+  }
 }

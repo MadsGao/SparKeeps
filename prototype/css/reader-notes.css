@@ -1,0 +1,79 @@
+/* Only the controls float over the page. The header itself occupies no space. */
+#topbar:empty, #topbar:has(.reader-back) {
+  height: 0; min-height: 0; padding: 0; border: 0; background: none;
+  box-shadow: none; backdrop-filter: none; pointer-events: none;
+}
+.reader-nav, .reader-back { position: absolute; z-index: 5; left: 14px; top: 12px; display: flex; gap: 4px; pointer-events: auto; }
+.reader-nav .ibtn, #topbar .reader-back {
+  width: 36px; height: 36px; background: var(--surface-1); border-radius: 50%; color: var(--text-2);
+}
+.reader-nav .ibtn:hover { color: var(--text-1); background: var(--surface-2); }
+.research:has(#notes-launch) { min-height: 100dvh; --split-width: clamp(306px, 31vw, 400px); }
+.research:has(#notes-launch) .reader { padding-top: 60px; }
+#notes-launch {
+  position: fixed; right: 28px; bottom: calc(var(--iris-float-bottom, 18px) + 68px);
+  height: 40px; width: 40px; z-index: 46; display: flex; align-items: center;
+  border-radius: 24px; background: var(--surface-1); color: var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), 0 3px 12px #0001;
+  white-space: nowrap; transition: width .24s cubic-bezier(.2,.8,.2,1);
+}
+#notes-launch svg { flex: none; width: 20px; height: 20px; margin-inline: 10px; }
+#notes-launch span { overflow: hidden; font-size: 14px; font-weight: 500; opacity: 0; transition: opacity .14s; }
+#notes-launch b { position: absolute; right: -5px; top: -5px; padding: 0 5px; border-radius: 12px; min-width: 19px;
+  background: var(--primary-bg); color: var(--primary-fg); font: 600 11px/19px var(--sans); transition: transform .2s; }
+#notes-launch:is(:hover, :focus-visible) { width: 148px; }
+#notes-launch:is(:hover, :focus-visible) span { opacity: 1; }
+#notes-launch:is(:hover, :focus-visible) b { transform: translate(-16px,15px); }
+.drawer-open #notes-launch, body:has(#overlay.on) #notes-launch { display: none; }
+#drawer:has(.note-filters) { background: var(--surface-1); }
+#drawer:has(.note-filters) .drawer-head { padding: 14px 14px 0 19px; }
+#drawer:has(.note-filters) .drawer-head b { font: 650 18px var(--sans); }
+#drawer .note-count { font-size: 14px; color: var(--text-2); margin-left: 3px; }
+.note-filters { display: flex; padding: 3px; border-radius: 11px; background: var(--hairline); }
+.note-filters button { flex: 1; border-radius: 8px; min-height: 30px; font-size: 13px; color: var(--text-2); }
+.note-filters button:hover { color: var(--text-1); }
+.note-filters [aria-pressed=true] { color: var(--text-1); font-weight: 600; background: var(--surface-1); box-shadow: 0 1px 4px #0001; }
+#drawer .note-list .iline { border: 0; border-radius: 0; margin: 0; padding: 15px 5px; gap: 9px; }
+#drawer .iline + .iline { border-top: 1px solid var(--hairline); }
+#drawer .n-quote {
+  width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 15px/1.75 var(--sans);
+  color: color-mix(in srgb, var(--text-1) 78%, var(--surface-1)); padding-left: 11px;
+  border-color: color-mix(in srgb, var(--text-1) 25%, transparent);
+}
+#drawer .n-quote:first-child { color: var(--text-1); font-weight: 500; border-color: var(--accent); }
+#drawer .n-quote:hover { background: var(--surface-2); border-color: var(--accent); }
+#drawer .idea-footer { gap: 2px; color: var(--text-2); }
+#drawer .idea-footer time { margin-right: auto; font-size: 11px; font-variant-numeric: tabular-nums; }
+#drawer .idea-footer .ibtn, #drawer .mark-delete { min-width: 28px; height: 30px; }
+#drawer .mark-delete { padding: 0 6px; border: 0; }
+#drawer .mark-delete svg { width: 15px; height: 15px; }
+#drawer .mark-delete:not(.confirm-armed) { color: var(--text-2); }
+#drawer .note-time { display: flex; align-items: center; gap: 2px; min-height: 30px; padding-right: 6px; font-weight: 600; color: var(--ai); }
+.note-time svg { width: 13px; height: 13px; }
+#drawer .note-time:hover { text-decoration: underline; }
+.rplayer.floating { container-type: inline-size; }
+@container (max-width: 264px) {
+  .rplayer.floating .vctl { gap: 5px; font-size: 10px; white-space: nowrap; }
+  .rplayer.floating .vctl .v-float { display: none; }
+}
+@media (max-width: 600px) {
+  #research:has(#notes-launch) .research-side {
+    display: block; visibility: hidden; transform: translateX(24px); opacity: 0;
+    transition: transform .24s ease-out, opacity .18s, visibility 0s .24s;
+    position: fixed; z-index: 48; top: 8px; bottom: 8px; height: calc(100dvh - 16px); padding: 0; margin: 0;
+  }
+  #research.drawer-open:has(#notes-launch) .research-side {
+    visibility: visible; transform: none; opacity: 1; transition-delay: 0s;
+  }
+  #research:has(#notes-launch) .drawer { height: 100%; min-height: 0; }
+  body:has(#notes-launch) #iris-launch { bottom: max(76px, var(--iris-float-bottom, 18px)); }
+  #notes-launch { bottom: calc(max(76px, var(--iris-float-bottom, 18px)) + 68px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #research:has(#notes-launch) .research-side, #research, #drawer, #notes-launch, #notes-launch * { transition: none; }
+}
+/* Keep the invisible action group inside the viewport even with its grip collapsed. */
+.research:has(#notes-launch) .dock-pinned .work-dock-bar { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 400px) {
+  .research .dock-pinned.open:has(.dock-delete.confirm-armed) .work-dock-bar { transform: translateX(-50%); }
+}

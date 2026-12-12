@@ -4,7 +4,16 @@ const D = { ideaTags: new Set(), feed: [], history: [], pendingSearch: null, rec
   shared: {}, agents: [], approvals: [], runs: [], accounts: {}, overviewAccounts: {}, settings: {} };
 const PLATFORM = { bilibili: "B站", douyin: "抖音", xhs: "小红书", x: "X", youtube: "YouTube" };
 const cr = (id) => D.authors[id] || { pf: "", name: "", hue: 200 };
-const item = (id) => D.details[id] || [...D.feed, ...D.history, ...(D.pendingSearch?.rows || []), ...D.contents, ...D.favoriteWorks, ...subscriptionState(subscriptionFilter).rows].find((entry) => entry.id === id);
+// The same stored X status can contain both author commentary and article
+// blocks. Project only the active reader, keeping the cached article intact.
+function readerDetail(id) {
+  const work = D.details[id];
+  if (!work?.article?.intro || route.name !== "research" || route.arg !== id ||
+      new URLSearchParams(location.hash.split("?")[1]).get("part") !== "post") return work;
+  return { ...work, kind: "xpost", commentary: true, title: "", body: work.article.intro, images: [], cover: null,
+    description: "", article: null, is_article: false };
+}
+const item = (id) => readerDetail(id) || [...D.feed, ...D.history, ...(D.pendingSearch?.rows || []), ...D.contents, ...D.favoriteWorks, ...subscriptionState(subscriptionFilter).rows].find((entry) => entry.id === id);
 const ideasOf = (fid) => D.ideas.filter((entry) => entry.from === fid);
 const dateText = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString("zh-CN") : "";
 function feedTime(seconds) {
@@ -34,9 +43,11 @@ async function request(path, method = "GET", body, options = {}) {
     method, headers: json ? { "Content-Type": "application/json" } : undefined,
     body: json ? JSON.stringify(body) : body, ...options,
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "请检查输入内容。");
-  return result;
+  if (response.ok) return response.json();
+  const result = await response.json().catch(() => null);
+  const error = new Error(typeof result?.detail === "string" ? result.detail : "请检查输入内容。");
+  error.status = response.status;
+  throw error;
 }
 async function run(action) {
   try { return await action(); }
@@ -67,9 +78,11 @@ function normalize(entry) {
     images: entry.images || [], imageCount: entry.image_count ?? entry.images?.length ?? 0, state: entry.jobs?.some((job) => job.state === "failed") ? "fail" : "",
     analysis, duration: entry.transcript?.segments?.at(-1)?.end || 0 };
 }
-async function loadDetail(id) {
+async function loadDetail(id, signal) {
   if (!id) return;
-  const detail = normalize(await request("/contents/" + id));
+  const entry = await request("/contents/" + id, "GET", undefined, { signal });
+  if (signal?.aborted) return;
+  const detail = normalize(entry);
   const previous = D.details[id]?.reading;
   if (previous?.version > detail.reading.version) detail.reading = previous;
   else if (previous?.version === detail.reading.version) {
@@ -101,14 +114,26 @@ async function loadFilteredFeed() {
   if (route.name === "today" && feedState.history) D.history = rows;
   else D.pendingSearch = { path, rows };
 }
+let libraryRevision = 0;
+let ideaRevision = 0;
+const deletingHighlights = new Set();
 async function loadLibrary() {
+  const revision = ++libraryRevision;
   const selection = route.name === "today" && !feedState.history ? feedList()[feedState.idx]?.id : null;
-  const [feed, contents, ideas, creators, counts, recent, favoriteWorks, tags] = await Promise.all([
+  let snapshot = ideaRevision;
+  const [feed, contents, initialIdeas, creators, counts, recent, favoriteWorks, tags] = await Promise.all([
     request("/contents?view=today&source=manual"), request("/contents"), request("/ideas"), request("/creators"),
     request("/reading/counts"), route.name === "overview" ? request("/contents?view=collected") : null,
     route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadFavoriteWorks() : null,
     request("/idea-tags"), loadFilteredFeed(),
   ]);
+  // A highlight can change while other route requests are still loading.
+  let ideas = initialIdeas;
+  while (revision === libraryRevision && snapshot !== ideaRevision) {
+    snapshot = ideaRevision;
+    ideas = await request("/ideas");
+  }
+  if (revision !== libraryRevision) return;
   for (const tag of tags) D.ideaTags.add(tag);
   D.readingCounts = counts;
   if (recent) D.recent = recent.map(normalize);
@@ -120,7 +145,7 @@ async function loadLibrary() {
   D.contents = contents.map(normalize);
   if (favoriteWorks) D.favoriteWorks = favoriteWorks.map(normalize);
   D.creators = creators;
-  D.ideas = ideas.map(normalizeIdea);
+  D.ideas = ideas.filter(row => !deletingHighlights.has(row.id)).map(normalizeIdea);
 }
 function normalizeIdea(entry) {
   const date = new Date(entry.created * 1000);
@@ -145,15 +170,50 @@ async function loadSettings() {
   setConnectedAgents(agents);
   D.settings = { accounts, asr, llm, cache, reading, xApi };
 }
-async function changeRouteData() {
-  if (route.name === "research") {
-    await Promise.all([loadDetail(route.arg), loadLibrary()]);
-    return;
+let researchRequest = null;
+let researchLoadError = null;
+
+async function loadResearchRoute(id) {
+  researchRequest?.abort();
+  const controller = new AbortController();
+  researchRequest = controller;
+  const path = location.hash.split("?")[0];
+  const isCurrent = () => !controller.signal.aborted && location.hash.split("?")[0] === path;
+  // Notes and the article can load together. Library errors must not keep the reader in its loading state.
+  const detail = loadDetail(id, controller.signal);
+  const library = loadLibrary().catch(error => error);
+  try {
+    await detail;
+  } catch (error) {
+    if (!isCurrent()) return false;
+    const missing = error.status === 404;
+    if (!missing && researchDetailId === id) throw error;
+    delete D.details[id];
+    if (missing && workRound) {
+      leaveRemovedWork(id);
+      return false;
+    }
+    researchLoadError = { missing };
+    const focused = document.activeElement;
+    stopReading();
+    endReaderMotion();
+    render(false);
+    if (focused.id === "research-retry" && !missing) $("#research-retry")?.focus();
+    else if (focused === document.body || !focused.isConnected) $("#research-error-title")?.focus();
+    return false;
   }
+  const libraryError = await library;
+  if (!isCurrent()) return false;
+  if (libraryError) toast(libraryError.message);
+  researchLoadError = null;
+  return true;
+}
+
+async function changeRouteData() {
   if (route.name === "creators") {
     const key = route.arg || "";
-    const [creators] = await Promise.all([request("/creators"), loadSubscriptionPage(key)]);
-    D.creators = creators;
+    await refreshSubscriptionData(key);
+    if (route.name !== "creators" || key !== subscriptionFilter) return;
     await Promise.all(subscriptionState(key).rows.filter(row => openPostNotes.has(row.id)).map(row => loadPostNotes(row.id)));
   }
   if (["overview", "today", "ideas", "favorites"].includes(route.name)) await loadLibrary();
@@ -176,7 +236,11 @@ function liveView() {
 async function refreshPage(force = true, beforeRender) {
   const previous = route.name + route.arg;
   const before = force ? "" : liveView();
-  await changeRouteData();
+  const retryFocused = document.activeElement.id === "research-retry";
+  if (route.name === "research") {
+    if (!await loadResearchRoute(route.arg)) return;
+  } else await changeRouteData();
+  if (readerMotion?.done) await readerMotion.done;
   if (previous !== route.name + route.arg || (!force && before === liveView())) return;
   if (route.name === "today" && feedChangingView && !beforeRender) return;
   if (beforeRender && !(await beforeRender())) return;
@@ -192,18 +256,16 @@ async function refreshPage(force = true, beforeRender) {
   const focusedSearchControl = search?.contains(document.activeElement) ? document.activeElement : null;
   render(false);
   if (route.name === "research") {
-    const anchor = workAnchor($("#reader"), item(route.arg)?.kind, true, workFlight?.isText);
-    landWork(anchor);
-    if (anchor instanceof HTMLImageElement && !anchor.complete && workFlight) {
-      const flight = workFlight;
-      anchor.addEventListener("load", () => { if (workFlight === flight) landWork(anchor); }, { once: true });
+    const reader = $("#reader");
+    if (reader && retryFocused && document.activeElement === document.body) {
+      reader.tabIndex = -1;
+      reader.focus({ preventScroll: true });
     }
-    fadeInPage();
   }
   if (search) $(".browse-search")?.replaceWith(search);
   focusedSearchControl?.focus({ preventScroll: true });
-  if (!focused.isConnected && document.activeElement === document.body) focusControl(focused);
   restoreWorkPosition();
+  if (!focused.isConnected && document.activeElement === document.body) focusControl(focused);
   return true;
 }
 async function retryJob(id) {
@@ -242,6 +304,7 @@ async function contentAction(id, action, button) {
       try {
         const result = await request("/contents/" + id, "PATCH", { favorite: !f.favorite });
         f.favorite = result.favorite;
+        if (!result.favorite && workRound?.from === "favorites") leaveRemovedWork(id);
         for (const state of subscriptions.values()) {
           const cached = state.rows.find(row => row.id === id);
           if (cached) cached.favorite = result.favorite;
