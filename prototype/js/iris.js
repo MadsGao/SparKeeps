@@ -124,8 +124,15 @@ function paintAdvancedModels() {
 }
 function drawerComposer(ai) {
   const label = ai ? "发给 " + irisProfile.name : "保存灵感";
-  return '<form class="iris-composer" onsubmit="event.preventDefault(); ' + (ai ? "submitIrisDraft()" : "saveIdea()") + '">' +
-    '<div class="iris-context" hidden></div><div class="iris-input"><textarea rows="1" id="' + (ai ? "work-question" : "panelText") +
+  const switchLabel = ai ? "我的笔记" : esc("问 " + irisProfile.name);
+  const tools = currentFid() ? `<div class="composer-tools">
+    <div class="iris-context" hidden></div>
+    <button type="button" class="composer-switch ${ai ? "note-return" : "note-assistant"}"
+      onclick="openDrawer('${ai ? "notes" : "ai"}')" aria-label="${switchLabel}" title="${switchLabel}">
+      ${ai ? ic("notebook") : ghostMarkup(44)}
+    </button></div>` : '<div class="iris-context" hidden></div>';
+  return tools + '<form class="iris-composer" onsubmit="event.preventDefault(); ' + (ai ? "submitIrisDraft()" : "saveIdea()") + '">' +
+    '<div class="iris-input"><textarea rows="1" id="' + (ai ? "work-question" : "panelText") +
     '" maxlength="' + (ai ? 2000 : 30000) + '" placeholder="' + (ai ? "跟 " + esc(irisProfile.name) + " 说点什么…" : "记下此刻的想法…") + '" aria-label="' + esc(label) +
     '" oninput="syncComposer()"></textarea><button type="submit" id="' + (ai ? "iris-send" : "panelSave") + '" disabled aria-label="' + esc(label) +
     '" title="' + esc(label) + '（Enter 提交，Shift + Enter 换行）">' + ic("right") + '</button></div></form>';
@@ -140,11 +147,19 @@ function submitIrisDraft() {
   }
 }
 function syncComposer() {
-  const input = $(".iris-input textarea");
+  const input = $(".drawer.on .iris-input textarea");
   if (!input) return;
   const ai = input.id === "work-question";
+  // Measure each draft independently. Reserve the taller field on both sides so
+  // a short reply opposite a long note never moves the switch under the pointer.
+  input.style.removeProperty("min-height");
   input.style.height = "auto";
   input.style.height = Math.min(94, input.scrollHeight) + "px";
+  const work = currentFid();
+  if (work) {
+    const other = ai ? irisScroll.get(work) : irisSessions.get(activeIrisId)?.contexts.get(work);
+    if (other?.draft && other.draftHeight) input.style.minHeight = other.draftHeight;
+  }
   const button = input.form.querySelector(".iris-input button");
   if (!ai) {
     button.disabled = !input.value.trim() || noteSaving.has(currentFid());

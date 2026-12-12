@@ -614,3 +614,42 @@ def test_old_work_growth_and_on_demand_report_cache(database, monkeypatch):
     platforms.record_account("douyin","owner","ok","another","另一个账号")
     with pytest.raises(jobs.JobError):
         asyncio.run(work_reports.refresh("douyin","old"))
+
+
+def test_article_cards_resolve_only_unique_local_targets(database):
+    from lgk import api
+
+    target = "https://x.com/i/article/100"
+    intro = "这段是发帖人自己的话。"
+
+    def add(key, complete):
+        body = "文章正文" if complete else ""
+        article = {"url": target, "intro": "" if complete else intro,
+                   "blocks": [{"type": "unstyled", "text": body}] if complete else []}
+        data = platforms.Content("x", key, "https://x.com/a/status/" + key,
+                                 "标题" if complete else intro, "作者", "text",
+                                 body=body, article=article)
+        with db.connect(write=True) as conn:
+            return library.insert_content(conn, data, "author")[0]
+
+    def rows():
+        for feed in (library.list_contents(), api.subscription_feed("author", limit=30)["items"]):
+            yield {row["id"]: row for row in feed}
+
+    with db.connect(write=True) as conn:
+        conn.execute("""INSERT INTO creators(id,platform,external_id,url,name,next_check)
+                        VALUES('author','x','a','https://x.com/a','作者',0)""")
+    post_id = add("1", False)
+    for feed in rows():
+        assert feed[post_id]["article_intro"] == intro
+        assert not feed[post_id].get("linked_article")
+    article_id = add("2", True)
+    for feed in rows():
+        linked = feed[post_id]["linked_article"]
+        assert linked["id"] == article_id != post_id
+        assert linked["title"] == "标题" and linked["post_body"] == "文章正文"
+        assert not feed[article_id].get("linked_article")
+        assert "article" not in feed[article_id]
+    add("3", True)
+    for feed in rows():
+        assert not feed[post_id].get("linked_article")

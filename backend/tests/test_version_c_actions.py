@@ -83,3 +83,156 @@ def test_article_and_video_delete_are_real(isolated_database):
         with pytest.raises(HTTPException) as error:
             api.delete_article(content_id)
         assert error.value.status_code == 404
+
+
+def test_update_anchored_note_keeps_identity_and_updates_tags_atomically(isolated_database):
+    content_id = subscription_sample()[0]
+    anchor = {"layer": "author", "fragments": [{"source": "article:0", "offset": 0, "text": "原文"}]}
+    with db.connect(write=True) as connection:
+        idea_id = library.save_idea(connection, content_id, "旧笔记", "原文", anchor, tags=["原标签"])
+        library.save_idea(connection, content_id, "另一条笔记", tags=["其他标签"])
+    before = {entry["id"]: entry for entry in api.ideas(content_id)}
+
+    with pytest.raises(HTTPException) as error:
+        api.update_idea(idea_id, api.IdeaUpdate(text="不能单独提交这些文字", tags=[" "]))
+    assert error.value.status_code == 422
+    assert {entry["id"]: entry for entry in api.ideas(content_id)} == before
+
+    api.update_idea(idea_id, api.IdeaUpdate(text="新笔记", tags=[" 新标签 ", "新标签"]))
+    assert {entry["id"]: entry for entry in api.ideas(content_id)} == {
+        **before, idea_id: {**before[idea_id], "text": "新笔记", "tags": ["新标签"]},
+    }
+    assert set(api.idea_tags()) == {"原标签", "其他标签", "新标签"}
+
+    api.update_idea(idea_id, api.IdeaUpdate(text="仅改文字"))
+    assert next(entry for entry in api.ideas(content_id) if entry["id"] == idea_id)["tags"] == ["新标签"]
+    api.update_idea(idea_id, api.IdeaUpdate(tags=[]))
+    assert next(entry for entry in api.ideas(content_id) if entry["id"] == idea_id)["tags"] == []
+
+
+def test_arrivals_are_stable_scoped_and_separate_from_history(isolated_database):
+    ids = subscription_sample()
+    def attach(post_id):
+        with db.connect(write=True) as conn:
+            conn.execute("INSERT INTO sources VALUES(?,?,'monitor',NULL,NULL,?)", (db.uid(), post_id, time.time()))
+
+    attach(ids[0])
+    base = api.subscription_feed(limit=1)["snapshot"]
+    api.delete_subscription_post(ids[0])
+    with db.connect(write=True) as conn:
+        conn.execute("UPDATE contents SET historical=1 WHERE id=?", (ids[1],))
+    attach(ids[1])
+    attach(ids[2])
+    attach(ids[2])
+    assert api.subscription_feed(limit=1, snapshot=base)["items"] == []
+    assert api.subscription_feed(limit=1, since=base, creator="other")["items"] == []
+    page = api.subscription_feed(limit=1, since=base)
+    assert [p["id"] for p in page["items"]] == [ids[2]] and not page["more"]
+    assert not api.subscription_feed(limit=1, since=page["snapshot"])["items"]
+    api.delete_subscription_post(ids[2])
+    assert not api.subscription_feed(limit=1, since=base)["items"]
+
+
+def test_retry_is_silent_and_success_clears_monitor_error(isolated_database, monkeypatch):
+    import asyncio
+    from lgk import jobs
+
+    subscription_sample()
+    platforms.record_account("x", "scout", "ok", identity="sample")
+    async def fail(*args):
+        raise jobs.JobError("MONITOR_EMPTY", "未返回作品", retry=True)
+
+    monkeypatch.setattr(platforms, "creator_posts", fail)
+    task = jobs.submit("monitor", {"id": "creator"})
+    with pytest.raises(jobs.JobError):
+        asyncio.run(library.monitor(task, {"id": "creator"}))
+    assert not api.creators()[0]["error"]
+    assert db.one("SELECT state FROM accounts")["state"] == "ok"
+    with db.connect(write=True) as conn:
+        conn.execute("UPDATE jobs SET state='failed', attempts=3 WHERE id=?", (task,))
+    creator = api.creators()[0]
+    assert (creator["error_code"], creator["account_key"]) == ("MONITOR_EMPTY", "scout:sample")
+
+    async def empty(*args):
+        return "作者", [], None, None
+
+    monkeypatch.setattr(platforms, "creator_posts", empty)
+    asyncio.run(library.monitor("recovered", {"id": "creator"}))
+    assert not api.creators()[0]["error"]
+    assert len(api.subscription_feed(limit=30)["items"]) == 3
+
+
+def test_multi_page_arrivals_and_shared_reuse(isolated_database, monkeypatch):
+    import asyncio
+
+    subscription_sample()
+    posts = []
+    async def feed(*args):
+        return "作者", posts, None, None
+
+    monkeypatch.setattr(platforms, "creator_posts", feed)
+    def batch(start, size):
+        for i in range(start, start + size):
+            posts.append(platforms.Content("x", str(i), f"https://example.invalid/{i}", "样例", "作者",
+                                           "text", published="1700000000"))
+
+    batch(0, 5)
+    asyncio.run(library.monitor("first", {"id": "creator"}))
+    assert not api.subscription_feed(limit=100, since=0)["items"]
+    base = api.subscription_feed(limit=1)["snapshot"]
+    batch(5, 104)
+    with db.connect(write=True) as conn:
+        shared, _ = library.insert_content(conn, posts[-1])
+        conn.execute("INSERT INTO sources VALUES(?,?,'share',NULL,NULL,?)", (db.uid(), shared, time.time()))
+    asyncio.run(library.monitor("second", {"id": "creator"}))
+    page = api.subscription_feed(limit=100, since=base)
+    assert page["more"]
+    batch(109, 2)
+    asyncio.run(library.monitor("third", {"id": "creator"}))
+    last = page["items"][-1]
+    tail = api.subscription_feed(limit=100, since=base, snapshot=page["snapshot"],
+                                 before=last["sort_time"], after_id=last["id"])
+    ids = {item["id"] for item in page["items"] + tail["items"]}
+    assert not tail["more"] and len(ids) == 103 and shared not in ids
+    assert len(api.subscription_feed(limit=100, since=page["snapshot"])["items"]) == 2
+
+
+@pytest.mark.parametrize("status,code,retry", [
+    (401, "X_API_INVALID", False),
+    (403, "X_API_ERROR", False),
+    (429, "X_API_ERROR", True),
+    (503, "X_API_ERROR", True),
+])
+def test_subscription_token_failure_requires_explicit_rejection(status, code, retry):
+    import asyncio
+    import httpx
+    from lgk import jobs
+
+    class Client:
+        async def get(self, *args, **kwargs):
+            return httpx.Response(status)
+
+    with pytest.raises(jobs.JobError) as exc:
+        asyncio.run(platforms.x_api_read(Client(), "/local", {}))
+    assert (exc.value.code, exc.value.retry) == (code, retry)
+
+
+@pytest.mark.parametrize("cookies,code,retry", [
+    ([], "CREDENTIAL_MISSING", False),
+    ([{"name": "sessionid"}], "MONITOR_EMPTY", True),
+])
+def test_douyin_no_response_is_not_proof_of_expiration(monkeypatch, cookies, code, retry):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from lgk import jobs
+
+    async def local_page(platform, role, url, read):
+        page = Mock()
+        page.expect_response.side_effect = platforms.BrowserTimeout("fixture")
+        page.context.cookies = AsyncMock(return_value=cookies)
+        return await read(page)
+
+    monkeypatch.setattr(platforms, "on_page", local_page)
+    with pytest.raises(jobs.JobError) as exc:
+        asyncio.run(platforms.douyin_creator_posts("creator", "https://example.invalid/"))
+    assert (exc.value.code, exc.value.retry) == (code, retry)

@@ -12,6 +12,16 @@ function focusControl(control) {
   const replacement = target || (action ? document.querySelector("[onclick=" + CSS.escape(action) + "]") : null);
   replacement?.focus({ preventScroll: true });
 }
+// Editable controls match :focus-visible even after a mouse click.
+document.addEventListener("pointerdown", () => {
+  document.documentElement.dataset.pointerFocus = "";
+}, true);
+document.addEventListener("keydown", event => {
+  if (event.key === "Tab" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") ||
+      !event.target.closest?.("input, textarea, [contenteditable]")) {
+    delete document.documentElement.dataset.pointerFocus;
+  }
+}, true);
 const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 let reduced = motionPreference.matches;
 motionPreference.addEventListener("change", () => {
@@ -24,8 +34,8 @@ motionPreference.addEventListener("change", () => {
 });
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-const avatar = (c) => `<span class="avatar" aria-hidden="true" style="background:linear-gradient(135deg,hsl(${c.hue} 45% 62%),hsl(${c.hue + 40} 35% 34%))">
-  ${esc(Array.from(c.name?.trim() || "")[0] || "")}${c.avatar ? `<img src="${esc(c.avatar)}" alt="">` : ""}</span>`;
+const avatar = (c, fallbackOnError = false) => `<span class="avatar" aria-hidden="true" style="background:linear-gradient(135deg,hsl(${c.hue} 45% 62%),hsl(${c.hue + 40} 35% 34%))">
+  ${esc(Array.from(c.name?.trim() || "")[0] || "")}${c.avatar ? `<img src="${esc(c.avatar)}" alt=""${fallbackOnError ? ' onerror="this.remove()"' : ""}>` : ""}</span>`;
 const src = (c, ago) => `<span class="src">${pfIcon(c.pf)}<span>${esc(c.name)}</span>${ago ? `<span class="sep"></span><time>${ago}</time>` : ""}</span>`;
 const tagList = (t) => t.map((x) => `<span class="tag">${esc(x)}</span>`).join("");
 const KIND = { xpost: "X 帖子", article: "X 文章", video: "视频", text: "帖子", image: "图文" };

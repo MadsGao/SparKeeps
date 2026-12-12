@@ -140,28 +140,59 @@ function currentOverview(f) {
 
 function workOverview(f) {
   R.overview = workOverviewContent(f);
-  return `<section id="work-overview" class="work-overview" data-read data-layer="ai">${R.overview}</section>`;
+  const { intro, points, count } = R.overview;
+  return `<section id="work-overview" class="work-overview" data-read data-layer="ai">${intro}${count ? workPoints(points, count) : ""}</section>`;
 }
 
-function overviewParagraph(f, summary) {
-  if (f.kind !== "video") return `<p>${esc(summary)}</p>`;
-  const lead = summary.match(/^.*?[。！？](?:[”」』])?|^.*?[.!?](?=\s|$)/su)?.[0] || summary;
-  return `<p><strong>${esc(lead)}</strong>${esc(summary.slice(lead.length))}</p>`;
+function workPoints(points, count) {
+  return `<div class="work-points">
+    <button class="work-points-toggle" type="button" aria-controls="work-points-body" aria-expanded="${R.pointsOpen}" onclick="toggleWorkPoints(this)">
+      核心观点 <span class="muted work-points-count">${count}</span>${ic("chevron")}
+    </button>
+    <div id="work-points-body" class="work-points-body"${R.pointsOpen ? "" : " inert"}><div class="work-points-clip"><ol>${points}</ol></div></div>
+  </div>`;
+}
+
+function toggleWorkPoints(button) {
+  R.pointsOpen = button.getAttribute("aria-expanded") !== "true";
+  button.setAttribute("aria-expanded", R.pointsOpen);
+  $("#work-points-body").inert = !R.pointsOpen;
 }
 
 function workOverviewContent(f) {
   const ai = f.work_ai || {};
-  if (!ai.available) return "";
+  if (!ai.available) return { intro: "", points: "", count: 0 };
   const overview = currentOverview(f);
-  const busy = busyWorkDocument(ai, "overview");
-  return `<header><h2>AI 摘要</h2>${workDocumentControl(ai, "overview", "生成 AI 摘要", Boolean(overview))}</header>
+  const intro = `<header><h2>AI 摘要</h2>${workDocumentControl(ai, "overview", "生成 AI 摘要", Boolean(overview))}</header>
     ${ai.source === "description" ? '<small class="muted">基于作品简介</small>' : ""}
-    ${busy ? workDocumentLoading("overview") : overview ? overviewParagraph(f, overview.summary) : ""}
-    ${!busy && overview?.points?.length ? `<details class="work-points" ontoggle="R.pointsOpen = this.open" ${R.pointsOpen ? "open" : ""}>
-      <summary>核心观点 <span class="muted">${overview.points.length}</span></summary>
-      <ol>${overview.points.map((point, i) => `<li><p>${esc(point.text)}</p>
+    ${overview ? `<p>${esc(overview.summary)}</p>` : busyWorkDocument(ai, "overview") ? workDocumentLoading("overview") : ""}`;
+  const points = overview?.points || [];
+  return { intro, count: points.length, points: points.map((point, i) => `<li><p>${esc(point.text)}</p>
         <details data-point="${i}"><summary>查看依据</summary>${point.explanation ? `<p>${esc(point.explanation)}</p>` : ""}${workCitation(point)}
-          <button class="btn sm ghost" onclick="saveWorkPoint(${i})">存为灵感</button></details></li>`).join("")}</ol></details>` : ""}`;
+          <button class="btn sm ghost" onclick="saveWorkPoint(${i})">存为灵感</button></details></li>`).join("") };
+}
+
+function updateWorkOverview(f) {
+  const overview = $("#work-overview");
+  if (!overview) return;
+  const next = workOverviewContent(f);
+  const disclosure = $(".work-points", overview);
+  if (R.overview.intro !== next.intro) {
+    for (const child of [...overview.childNodes]) {
+      if (child !== disclosure) child.remove();
+    }
+    overview.insertAdjacentHTML("afterbegin", next.intro);
+  }
+  if (!next.count) disclosure?.remove();
+  else if (!disclosure) overview.insertAdjacentHTML("beforeend", workPoints(next.points, next.count));
+  else if (R.overview.points !== next.points) {
+    const list = $("ol", disclosure);
+    const expanded = new Set($$("details[open]", list).map(point => point.dataset.point));
+    $(".work-points-count", disclosure).textContent = next.count;
+    list.innerHTML = next.points;
+    $$("details", list).forEach(point => { point.open = expanded.has(point.dataset.point); });
+  }
+  R.overview = next;
 }
 
 function workCitation(ref, current = true) {

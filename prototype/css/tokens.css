@@ -1,4 +1,4 @@
-/* 灵感库 v3 设计令牌 —— 对应 docs/视觉规范.md 第 2～5 节 */
+/* 灵感库 v3 设计令牌 —— 使用规范见 docs/视觉规范.md */
 @font-face { font-family: "Noto Serif SC"; src: url(../assets/fonts/NotoSerifSC-latin-600.woff2) format("woff2"); font-weight: 600; unicode-range: U+0000-00FF, U+2000-206F; font-display: swap; }
 @font-face { font-family: "Noto Serif SC"; src: url(../assets/fonts/NotoSerifSC-latin-700.woff2) format("woff2"); font-weight: 700; unicode-range: U+0000-00FF, U+2000-206F; font-display: swap; }
 @font-face { font-family: "Noto Serif SC"; src: url(../assets/fonts/NotoSerifSC-600.woff2) format("woff2"); font-weight: 600; font-display: swap; }

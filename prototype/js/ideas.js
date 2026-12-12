@@ -8,7 +8,7 @@ function ideaTile(x) {
   const excerpt = (x.quote || x.text || "").replace(/^\s*\d{1,3}:\d{2}(?::\d{2})?\s*·\s*定位原片[^\S\n]*$\n?/gm, "").trim() || x.quote || x.text;
   return `<div class="idea-tile-wrap" data-idea-id="${esc(x.id)}"><button type="button" class="idea-tile" id="excerpt-${esc(x.id)}" data-idea-id="${esc(x.id)}"
     aria-haspopup="dialog" onclick="openIdeaDetail(this.dataset.ideaId)"><span class="idea-tile-text">${esc(excerpt)}</span></button>
-    <button type="button" class="ic-comment-count" data-count="${x.comments?.length || 0}" ${x.comments?.length ? "" : "hidden"} onclick="openIdeaComments('${x.id}')" aria-label="查看 ${x.comments?.length || 0} 条评论" title="查看评论">${ic("comment")}<span>${x.comments?.length > 99 ? "99+" : x.comments?.length || 0}</span></button></div>`;
+    ${ideaCommentButton(x, "ideas")}</div>`;
 }
 
 function openIdeaDetail(id, from = "ideas") {
@@ -19,8 +19,8 @@ function openIdeaDetail(id, from = "ideas") {
   sheet.setAttribute("aria-label", "灵感详情");
   sheet.setAttribute("aria-modal", "true");
 }
-function openIdeaComments(id, from) {
-  openIdeaDetail(id, from);
+function openIdeaComments(trigger) {
+  openIdeaDetail(trigger.dataset.commentIdea, trigger.dataset.from);
   const button = $(".idea-detail .comment-action");
   if (button) openCommentInput(button);
 }
@@ -39,14 +39,32 @@ function ideaCommentRow(comment) {
   return `<div class="idea-comment"><p>${esc(comment.text)}</p><time datetime="${date.toISOString()}">${esc(stamp)}</time></div>`;
 }
 
-function ideaCommentThread(idea) {
+function ideaComments(idea) {
   const comments = [...(idea.comments || [])];
-  if (idea.quote && idea.text) comments.push({ text: idea.text, created: idea.created });
+  const legacy = idea.quote && idea.text?.trim();
+  if (legacy && !comments.some(comment => compactText(comment.text) === compactText(legacy))) {
+    comments.push({ text: legacy, created: idea.created });
+  }
+  return comments;
+}
+
+const ideaCommentLabel = count => `查看 ${count} 条留言`;
+const ideaCommentBadge = count => count > 99 ? "99+" : String(count);
+
+function ideaCommentButton(idea, from) {
+  const count = ideaComments(idea).length;
+  return `<button type="button" class="ic-comment-count" id="idea-comments-${esc(from)}-${esc(idea.id)}"
+    data-comment-idea="${esc(idea.id)}" data-from="${esc(from)}"
+    ${count ? "" : "hidden"} aria-haspopup="dialog" onclick="openIdeaComments(this)" aria-label="${ideaCommentLabel(count)}"
+    title="查看留言">${ic("comment")}<span>${ideaCommentBadge(count)}</span></button>`;
+}
+
+function ideaCommentThread(idea) {
   return `<section class="idea-thread" aria-label="我的留言">
     <div class="comment-reveal" inert><div class="comment-clip"><form class="iris-composer" onsubmit="event.preventDefault(); sendIdeaComment(this)">
       <div class="iris-input"><textarea rows="1" maxlength="30000" placeholder="写下你的想法…" aria-label="写留言" oninput="updateCommentInput(this)"></textarea>
       <button type="submit" disabled title="发送留言" aria-label="发送留言">${ic("right")}</button></div>
-    </form></div></div><div class="idea-comments" aria-live="polite">${comments.map(ideaCommentRow).join("")}</div></section>`;
+    </form></div></div><div class="idea-comments" aria-live="polite">${ideaComments(idea).map(ideaCommentRow).join("")}</div></section>`;
 }
 
 function openCommentInput(button) {
@@ -73,17 +91,21 @@ function sendIdeaComment(form) {
     try {
       const comment = await request("/ideas/" + id + "/comments", "POST", { text });
       const idea = D.ideas.find(entry => entry.id === id);
-      if (idea && !idea.comments?.some(entry => entry.id === comment.id)) (idea.comments ??= []).unshift(comment);
-      const list = form.closest(".idea-thread").querySelector(".idea-comments");
-      list.insertAdjacentHTML("afterbegin", ideaCommentRow(comment));
-      document.querySelectorAll(`[data-idea-id="${CSS.escape(id)}"] > .ic-comment-count, .icard[data-idea-id="${CSS.escape(id)}"] .ic-comment-count`).forEach(button => {
-        button.hidden = false;
-        const count = Math.max(0, Number(button.dataset.count) || 0) + 1;
-        button.dataset.count = count;
-        button.setAttribute("aria-label", `查看 ${count} 条评论`);
-        button.querySelector("span").textContent = count > 99 ? "99+" : String(count);
-      });
-      list.firstElementChild.classList.add("just-added");
+      if (idea) {
+        if (!idea.comments?.some(entry => entry.id === comment.id)) (idea.comments ??= []).unshift(comment);
+        const comments = ideaComments(idea);
+        const count = comments.length;
+        for (const button of $$(`[data-comment-idea="${CSS.escape(id)}"]`)) {
+          button.hidden = !count;
+          button.setAttribute("aria-label", ideaCommentLabel(count));
+          $("span", button).textContent = ideaCommentBadge(count);
+        }
+        const list = $(`.idea-detail .icard[data-idea-id="${CSS.escape(id)}"] .idea-comments`);
+        if (list) {
+          list.innerHTML = comments.map(ideaCommentRow).join("");
+          list.firstElementChild?.classList.add("just-added");
+        }
+      }
       input.value = "";
       if (form.isConnected && !form.closest("[inert]")) input.focus();
     } finally {
@@ -102,13 +124,15 @@ function ideaCard(x, from, reading = false, detail = false) {
   const sourceLink = x.from ? `<a class="ic-src" href="${esc(source)}" title="${esc(title)}">${platform ? pfIcon(esc(platform)) : ""}<span class="ic-src-title">${esc(title)}</span>${x.t != null ? `<span class="num">${mmss(x.t)}</span>` : ""}${ic("external")}</a>` : '<span class="ic-meta">随手记</span>';
   if (detail) {
     return `<article class="icard" data-idea-id="${esc(x.id)}">
-      <header class="idea-origin">${sourceLink}</header>
+      <header class="idea-origin">${sourceLink}
+        <button class="confirm-control post-remove" type="button" onclick="deleteIdea('${x.id}')" title="删除灵感" aria-label="删除灵感">${ic("trash")}</button>
+      </header>
       <p class="idea-detail-excerpt">${esc(x.quote || x.text || "")}</p>
       <div class="idea-detail-actions" role="group" aria-label="灵感操作">
         <button class="ibtn sm comment-action" onclick="openCommentInput(this)" aria-expanded="false" title="评论" aria-label="评论">${ic("comment")}</button>
+        <button class="ibtn sm" onclick="editIdea('${x.id}')" title="编辑灵感" aria-label="编辑灵感">${ic("pen")}</button>
         ${ideaBookmark(x)}
         <button class="ibtn sm share-action" onclick="openShare('${x.id}')" title="分享" aria-label="分享">${ic("share")}</button>
-        <button class="ibtn sm mark-delete" onclick="deleteIdea('${x.id}')" title="删除" aria-label="删除">${ic("trash")}</button>
       </div>
       ${ideaCommentThread(x)}
     </article>`;
@@ -117,7 +141,7 @@ function ideaCard(x, from, reading = false, detail = false) {
     ${x.text ? `<p class="ic-text serif">${esc(x.text)}</p>` : ""}
     ${x.quote ? `<blockquote class="ic-quote">${esc(x.quote)}</blockquote>` : ""}
     <footer class="ic-foot">${sourceLink}
-    <button type="button" class="ic-comment-count" data-count="${x.comments?.length || 0}" ${x.comments?.length ? "" : "hidden"} onclick="openIdeaComments('${x.id}','${from}')" aria-label="查看 ${x.comments?.length || 0} 条评论" title="查看评论">${ic("comment")}<span>${x.comments?.length > 99 ? "99+" : x.comments?.length || 0}</span></button>
+    ${ideaCommentButton(x, from)}
     <div class="ic-acts">
       ${reading ? "" : `<button class="ibtn sm" onclick="openIdeaReader('${x.id}',this)" title="沉浸阅读" aria-label="沉浸阅读">${ic("read")}</button>`}
       ${x.text ? `<button class="ibtn sm" onclick="openShare('${x.id}')" title="生成分享图">${ic("share")}</button>` : ""}
@@ -279,12 +303,11 @@ function browseLayout(mode) {
   return `<details class="feed-layout" id="browse-layout">${layoutSummary(mode)}${layoutOptions("chooseBrowseLayout", route.name === "favorites" && route.arg !== "ideas")}</details>`;
 }
 
-function mountBrowseLayout(mode, hasItems) {
+function mountBrowseLayout(mode) {
   for (const button of $$("#browse-layout [data-layout]")) {
     const active = button.dataset.layout === mode;
     button.classList.toggle("on", active);
     button.setAttribute("aria-pressed", active);
-    if (button.dataset.layout === "immersive") button.disabled = !hasItems;
   }
 }
 
@@ -322,14 +345,36 @@ function refreshLibraryResults(animate = false) {
   };
 }
 
+function updateIdeaEdges() {
+  const list = $(".idea-journal .excerpt-list");
+  if (!list) return;
+  const { top, bottom, height } = list.getBoundingClientRect();
+  const viewport = document.documentElement.clientHeight;
+  const fade = distance => height > viewport && distance > 1 ? Math.min(distance / 24, 1) : 0;
+  list.parentElement.style.setProperty("--edge-before", fade(-top));
+  list.parentElement.style.setProperty("--edge-after", fade(bottom - viewport));
+}
+
+const ideaEdgeSize = new ResizeObserver(updateIdeaEdges);
+function mountIdeaEdges() {
+  ideaEdgeSize.disconnect();
+  const list = $(".idea-journal .excerpt-list");
+  if (!list) return;
+  ideaEdgeSize.observe(list);
+  updateIdeaEdges();
+}
+addEventListener("scroll", updateIdeaEdges, { passive: true });
+addEventListener("resize", updateIdeaEdges);
+
 function pageIdeas() {
   const tags = libraryTags();
   if (!tags.includes(ideaLibrary.tag)) ideaLibrary.tag = "";
   renderTop("");
   return `<div class="creator-feed idea-journal">
     <section class="subscription-timeline" aria-label="灵感摘录">
-      <div class="subscription-edge" aria-hidden="true"></div>
+      <div class="idea-edge idea-edge-before" aria-hidden="true"></div>
       <div class="excerpt-list">${libraryResults()}</div>
+      <div class="idea-edge idea-edge-after" aria-hidden="true"></div>
     </section>
     <aside class="subscription-panel excerpt-tools" aria-label="灵感工具">
       <button class="btn sm subscription-trigger" aria-expanded="${ideaLibrary.toolsOpen}" aria-controls="excerpt-controls"
@@ -367,9 +412,10 @@ function pageFavorites(tab) {
       <a href="#/favorites" ${!showIdeas ? 'class="on" aria-current="page"' : ""}>作品<span>${D.favoriteWorks.length}</span></a>
       <a href="#/favorites/ideas" ${showIdeas ? 'class="on" aria-current="page"' : ""}>灵感<span>${totalIdeas}</span></a>
     </nav>`);
+  reconcileIdeaRound(state, list);
   const mode = state.reader && list.length ? "immersive" : state.mode;
   $("#topbar .top-right").insertAdjacentHTML("afterbegin", `${browseSearch(state.query, placeholder)}${browseLayout(mode)}`);
-  mountBrowseLayout(mode, list.length);
+  mountBrowseLayout(mode);
   if (!list.length) {
     const kind = showIdeas ? "灵感" : "作品";
     return `<div class="page favorites"><section class="brief"><h1 class="serif">${state.query ? `没有找到匹配的${kind}。` : `还没有收藏的${kind}。`}</h1></section></div>`;
@@ -393,27 +439,29 @@ function searchBrowse(value) {
     scrollTo(0, 0);
     return;
   }
-  if (state.reader) state.reader.position = null;
+  roundOpening = null;
+  state.reader = null;
   render(false);
   $(".browse-search input").focus({ preventScroll: true });
   scrollTo(0, 0);
 }
 
 function chooseBrowseLayout(mode) {
+  roundOpening = null;
   const state = browseState();
   if (mode === "immersive") {
     closeFeedLayout();
-    if (state === favoriteState.works) openFavoriteWork(0);
+    if (state === favoriteState.works) openWorkRound("favorites");
     else if (!state.reader) openIdeaReader();
     return;
   }
-  const position = state.mode === mode ? state.reader?.position : null;
+  if (state.reader && state.mode === mode) return closeIdeaReader();
   state.reader = null;
   state.mode = mode;
   S.set(state === ideaLibrary ? "iview" : `favorites-${route.arg === "ideas" ? "ideas" : "works"}-layout`, mode);
   render(false);
   $("#browse-layout summary").focus({ preventScroll: true });
-  scrollTo(0, position?.y || 0);
+  scrollTo(0, 0);
 }
 
 function renderIdeas(list, state, from) {
@@ -427,25 +475,74 @@ function renderIdeas(list, state, from) {
     return `<div class="page ${pageClass} idea-browser idea-${state.mode}">${[...groups].map(([day, ideas]) =>
       `<section class="iday"><h2>${esc(day)}<span>${ideas.length} 条</span></h2><div class="${state.mode === "masonry" ? "mas idea-masonry-cards" : "idea-rows"}">${ideas.map((idea) => ideaCard(idea, from)).join("")}</div></section>`).join("")}</div>`;
   }
-  const index = Math.max(0, list.findIndex((idea) => idea.id === state.reader.id));
-  const idea = list[index];
-  state.reader.id = idea.id;
-  return `<div class="page ${pageClass} idea-reader">
+  return renderIdeaRound(state, list, from);
+}
+
+function reconcileIdeaRound(state, list) {
+  const round = state.reader;
+  if (!round) return;
+  const available = new Set(list.map(x => x.id));
+  for (const id of round.remaining) if (!available.has(id)) round.remaining.delete(id);
+  if (available.has(round.id)) return;
+  if (round.remaining.size) visitRound(round, drawRound(round));
+  else {
+    state.reader = null;
+    toast("本轮已看完");
+  }
+}
+
+function renderIdeaRound(state, list, from) {
+  const round = state.reader;
+  const idea = list.find(x => x.id === round.id);
+  const disabled = round.remaining.size ? "" : "disabled";
+  const label = state.mode === "list" ? "列表" : "瀑布流";
+  return `<div class="page ${from === "ideas" ? "ideas" : "favorites"} idea-reader">
     <nav class="research-queue" aria-label="沉浸阅读">
-      <button class="btn sm" data-reader-back onclick="closeIdeaReader()">${ic("back")}返回${state.mode === "list" ? "列表" : "瀑布流"}</button>
-      <span aria-live="polite"><b>${index + 1} / ${list.length}</b></span>
-      <div><button class="btn sm" data-step="-1" ${index === 0 ? "disabled" : ""} onclick="stepIdeaReader(-1)">${ic("left")}上一条</button>
-      <button class="btn sm" data-step="1" ${index === list.length - 1 ? "disabled" : ""} onclick="stepIdeaReader(1)">下一条${ic("right")}</button></div>
+      <button class="btn sm" data-reader-back onclick="closeIdeaReader()">${ic("back")}返回${label}</button>
+      <span role="status">${roundStatus(round)}</span>
+      <div><button class="btn sm" data-step="-1" ${disabled} onclick="stepIdeaReader(-1)">${ic("left")}上一条</button>
+      <button class="btn sm" data-step="1" ${disabled} onclick="stepIdeaReader(1)">下一条${ic("right")}</button></div>
     </nav>${ideaCard(idea, from, true)}</div>`;
 }
 
-function openIdeaReader(id, button) {
-  const state = browseState();
-  const list = state === ideaLibrary ? libraryIdeas() : favoriteIdeas();
-  if (!list.length) return;
-  state.reader = { id: id || list[0].id, position: { y: scrollY, id: button ? id : null } };
+// Keep the toolbar still while the two cards crossfade. Detached cards are inert.
+let ideaExit;
+function showIdeaRound(direction, y = 0) {
+  ideaExit?.remove();
+  const old = $("#view .idea-reader .icard");
+  if (old && !reduced) {
+    const box = old.getBoundingClientRect();
+    const ghost = ideaExit = document.createElement("div");
+    ghost.inert = true;
+    ghost.className = "idea-reader";
+    Object.assign(ghost.style, {position:"fixed", top:box.top+"px", left:box.left+"px", width:box.width+"px", pointerEvents:"none"});
+    const style = getComputedStyle(old);
+    const frame = { opacity:style.opacity, transform:style.transform };
+    old.getAnimations().forEach(animation => animation.cancel());
+    old.querySelectorAll("[id]").forEach(node => node.removeAttribute("id"));
+    old.removeAttribute("data-idea-id");
+    ghost.append(old);
+    document.body.append(ghost);
+    ghost.animate([frame, {opacity:0, transform:"translateX(" + (-direction*14) + "px)"}],
+      {duration:120, easing:"ease-out", fill:"forwards"}).finished.then(() => ghost.remove());
+  }
   render(false);
-  scrollTo(0, 0);
+  scrollTo(0, y);
+  const target = $("#view .idea-reader .icard") || $("#view");
+  if (!reduced) target.animate([{opacity:0, transform:"translateX(" + (direction*14) + "px)"}, {opacity:1, transform:"none"}],
+    {duration:190, easing:"ease-out"});
+}
+
+function openIdeaReader(id) {
+  if (route.name !== "favorites" || route.arg !== "ideas") return;
+  const state = favoriteState.ideas;
+  const list = favoriteIdeas();
+  const round = newRound(list);
+  if (!round.remaining.size || (id && !round.remaining.has(id))) return toast("没有符合条件的灵感");
+  round.position = { y: scrollY, id };
+  visitRound(round, id || drawRound(round));
+  state.reader = round;
+  showIdeaRound(1);
   $("[data-reader-back]").focus({ preventScroll: true });
 }
 
@@ -454,26 +551,18 @@ function closeIdeaReader() {
   if (!state.reader) return;
   const { position } = state.reader;
   state.reader = null;
-  render(false);
-  scrollTo(0, position?.y || 0);
-  const trigger = position?.id && $(`[data-idea-id="${CSS.escape(position.id)}"] button[aria-label="沉浸阅读"]`);
+  showIdeaRound(-1, position.y);
+  const trigger = position.id && $(`[data-idea-id="${CSS.escape(position.id)}"] button[aria-label="沉浸阅读"]`);
   (trigger || $("#browse-layout summary"))?.focus({ preventScroll: true });
 }
 
 function stepIdeaReader(direction) {
-  if (!$(".idea-reader")) return;
   const state = browseState();
-  const list = state === ideaLibrary ? libraryIdeas() : favoriteIdeas();
-  const next = list[list.findIndex((idea) => idea.id === state.reader.id) + direction];
-  if (!next) return;
-  state.reader.id = next.id;
-  const fromButton = document.activeElement.matches(".idea-reader [data-step]");
-  render(false);
-  if (fromButton) {
-    const target = $(`[data-step="${direction}"]:enabled`) || $("[data-step]:enabled") || $("[data-reader-back]");
-    target.focus({ preventScroll: true });
-  }
-  scrollTo(0, 0);
+  const round = state.reader;
+  if (!round?.remaining.size) return;
+  visitRound(round, drawRound(round));
+  showIdeaRound(direction);
+  ($(`[data-step="${direction}"]:enabled`) || $("[data-reader-back]")).focus({ preventScroll: true });
 }
 
 function ideasMounted(state) {

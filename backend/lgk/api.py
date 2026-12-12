@@ -398,30 +398,31 @@ def search(q: str = "", layer: Literal["author", "ai", "user"] | None = None):
 
 
 @router.get("/subscriptions")
-def subscription_feed(creator: str = "", snapshot: int | None = None, before: float | None = None,
+def subscription_feed(creator: str = "", since: int | None = None, snapshot: int | None = None, before: float | None = None,
                       after_id: str = "", limit: int = Query(30, ge=1, le=100)):
     where = "creator_id IS NOT NULL AND subscription_verified=1" + (" AND creator_id=?" if creator else "")
     args = (creator,) if creator else ()
-    newest = db.one(f"""SELECT coalesce(max(sources.rowid),0) AS n FROM sources
-                       JOIN contents ON contents.id=sources.content_id
-                       WHERE sources.kind='monitor' AND {where}""", args)["n"]
+    newest = db.one("SELECT coalesce(max(seq),0) AS n FROM subscription_arrivals")["n"]
     snapshot = newest if snapshot is None else snapshot
+    if since is not None:
+        where += " AND arrival.seq>? AND arrival.notify=1"
+        args += (since,)
     rows = db.rows(f"""WITH cards AS (
-        SELECT id,creator_id,platform,url,title,author,author_avatar,kind,cover,published,discovered,
+        SELECT id,creator_id,subscription_verified,platform,url,title,author,author_avatar,kind,cover,published,discovered,
                favorite,body AS post_body,description AS post_description,json_extract(images,'$[0]') AS preview_image,
-               article IS NOT NULL AS is_article,
+               {library.ARTICLE_FIELDS},
                coalesce(CASE WHEN length(published)=10 AND published NOT GLOB '*[^0-9]*' THEN cast(published AS integer) END,
                    unixepoch(CASE WHEN length(published)=8 THEN substr(published,1,4)||'-'||
                    substr(published,5,2)||'-'||substr(published,7,2) ELSE published END),
                    0) AS sort_time,
                (SELECT count(*) FROM ideas WHERE content_id=contents.id AND deleted IS NULL AND kind='idea'
                    AND quote IS NULL AND analysis_id IS NULL AND work_turn_id IS NULL) AS comment_count
-        FROM contents WHERE {where} AND NOT EXISTS (SELECT 1 FROM hidden_subscription_posts h WHERE h.content_id=contents.id)
-        AND coalesce((SELECT min(sources.rowid) FROM sources
-              WHERE content_id=contents.id AND sources.kind='monitor'),0)<=?)
+        FROM contents LEFT JOIN subscription_arrivals arrival ON arrival.content_id=contents.id
+        WHERE {where} AND NOT EXISTS (SELECT 1 FROM hidden_subscription_posts h WHERE h.content_id=contents.id)
+        AND coalesce(arrival.seq,0)<=?)
         SELECT * FROM cards WHERE ? IS NULL OR (sort_time,id)<(?,?)
         ORDER BY sort_time DESC,id DESC LIMIT ?""", (*args, snapshot, before, before, after_id, limit+1))
-    return {"items": [covers.with_local_images(row) for row in rows[:limit]], "more": len(rows)>limit,
+    return {"items": library.feed_cards(rows[:limit]), "more": len(rows)>limit,
             "snapshot": snapshot, "latest": newest}
 
 
@@ -437,8 +438,12 @@ def creators():
         """SELECT creators.*,
                   (SELECT author_avatar FROM contents WHERE creator_id=creators.id AND author_avatar IS NOT NULL
                    AND author_avatar != '' ORDER BY discovered DESC LIMIT 1) AS avatar,
-                  (SELECT error FROM monitor_runs WHERE creator_id=creators.id ORDER BY checked DESC LIMIT 1) AS error
-           FROM creators ORDER BY name"""
+                  run.error, coalesce(run.error_code, job.error_code) AS error_code, run.account_key
+           FROM creators LEFT JOIN monitor_runs run ON run.id=(
+               SELECT r.id FROM monitor_runs r LEFT JOIN jobs j ON j.id=r.id
+               WHERE r.creator_id=creators.id AND (r.error IS NULL OR j.state IS NULL OR j.state='failed')
+               ORDER BY r.checked DESC, r.rowid DESC LIMIT 1)
+           LEFT JOIN jobs job ON job.id=run.id ORDER BY creators.name"""
     )
     now = time.time()
     active_weeks = db.rows(
@@ -523,6 +528,13 @@ def create_idea_tag(body: IdeaTag):
     return {"name": name}
 
 
+def normalize_idea_tags(values):
+    tags = list(dict.fromkeys(tag.strip() for tag in values))
+    if any(not tag or len(tag) > 40 for tag in tags):
+        raise HTTPException(422, "标签名称需为 1 至 40 个字符。")
+    return tags
+
+
 class Idea(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=32)
     content_id: str | None = None
@@ -538,9 +550,7 @@ class Idea(BaseModel):
 def idea(body: Idea):
     if body.content_id:
         library.get(body.content_id)
-    tags = list(dict.fromkeys(tag.strip() for tag in body.tags))
-    if any(not tag or len(tag) > 40 for tag in tags):
-        raise HTTPException(422, "标签名称需为 1 至 40 个字符。")
+    tags = normalize_idea_tags(body.tags)
     if body.analysis_id:
         analysis = db.one("SELECT id FROM analyses WHERE id=? AND content_id=?", (body.analysis_id, body.content_id))
         if analysis is None:
@@ -573,6 +583,7 @@ def add_idea_comment(idea_id: str, body: IdeaComment):
 
 
 class IdeaUpdate(BaseModel):
+    tags: list[str] | None = Field(default=None, max_length=32)
     starred: bool | None = None
     text: str | None = Field(default=None, max_length=30000)
 
@@ -584,6 +595,7 @@ def reindex_idea(connection, idea):
 
 @router.patch("/ideas/{idea_id}")
 def update_idea(idea_id: str, body: IdeaUpdate):
+    tags = normalize_idea_tags(body.tags) if body.tags is not None else None
     with db.connect(write=True) as connection:
         row = connection.execute("SELECT * FROM ideas WHERE id=? AND deleted IS NULL", (idea_id,)).fetchone()
         if row is None:
@@ -594,6 +606,9 @@ def update_idea(idea_id: str, body: IdeaUpdate):
         connection.execute("""UPDATE ideas SET starred_at=CASE WHEN ?=0 THEN NULL WHEN ?=1 AND starred=0 THEN ?
                               ELSE starred_at END, starred=coalesce(?,starred), text=coalesce(?,text) WHERE id=?""",
                            (body.starred, body.starred, time.time(), body.starred, text, idea_id))
+        if tags is not None:
+            connection.executemany("INSERT OR IGNORE INTO idea_tag_catalog(name) VALUES (?)", ((tag,) for tag in tags))
+            connection.execute("UPDATE ideas SET tags=? WHERE id=?", (db.pack(tags), idea_id))
         if text is not None:
             reindex_idea(connection, row)
     return {"ok": True}

@@ -12,21 +12,22 @@
     })();
   </script>
   <link rel="stylesheet" href="css/tokens.css?v=ef89d628f9">
-  <link rel="stylesheet" href="css/base.css?v=support-motion">
-  <link rel="stylesheet" href="css/components.css?v=capture-dialog">
-  <link rel="stylesheet" href="css/overview.css">
-  <link rel="stylesheet" href="css/feed.css">
-  <link rel="stylesheet" href="css/posts.css?v=dismiss-error-021">
-  <link rel="stylesheet" href="css/research.css?v=version-c-detail-dock-1">
-  <link rel="stylesheet" href="css/library.css">
+  <link rel="stylesheet" href="css/base.css?v=early-support-1">
+  <link rel="stylesheet" href="css/components.css?v=field-focus-3">
+  <link rel="stylesheet" href="css/overview.css?v=focus-fill-1">
+  <link rel="stylesheet" href="css/feed.css?v=masonry-meta-1">
+  <link rel="stylesheet" href="css/posts.css?v=post-align-f4a4ef6">
+  <link rel="stylesheet" href="css/research.css?v=reader-motion-2">
+  <link rel="stylesheet" href="css/library.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/opinions.css">
-  <link rel="stylesheet" href="css/ideas.css?v=version-c-nora-fix">
-  <link rel="stylesheet" href="css/data.css">
-  <link rel="stylesheet" href="css/agent.css?v=b3-verify-fix">
+  <link rel="stylesheet" href="css/ideas.css?v=detail-actions-1">
+  <link rel="stylesheet" href="css/data.css?v=focus-fill-1">
+  <link rel="stylesheet" href="css/agent.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/overlays.css">
-  <link rel="stylesheet" href="css/iris.css?v=b3-verify-fix">
+  <link rel="stylesheet" href="css/iris.css?v=reader-kinds-4">
   <link rel="stylesheet" href="css/scroll-overlay.css?v=b3">
-  <link rel="stylesheet" href="css/version-c.css?v=version-c-detail-follow-2">
+  <link rel="stylesheet" href="css/reader-notes.css?v=focus-fill-1">
+  <link rel="stylesheet" href="css/version-c.css?v=reader-motion-2">
 </head>
 <body>
   <div class="ambient" id="ambient" hidden><div></div><div></div></div>
@@ -61,7 +62,7 @@
         <time datetime="2026-12-02">2026.12.02</time>
         <div><h3>支持与更新，有了固定入口</h3>
           <p>从侧栏打开「支持与更新」，就能读到最近的变化。新日志会在入口显示小圆点，读过后自动消失。</p>
-          <p>「早期支持」里可以查看桌面版买断授权的权益。内测期间仍然免费，素材数量不限。</p>
+          <p>灵感库桌面版免费使用，本地保存的素材数量不受限制。打开「早期支持」，可以了解早期支持者权益。</p>
         </div>
       </article>
       <article data-update="2026-11-25-iris" hidden>
@@ -74,26 +75,29 @@
       <div class="support-pass" onpointermove="lightSupportPass(event)" onpointerleave="this.removeAttribute('style')">
         <div class="pass-copy">
           <div class="pass-brand"><img src="assets/lingganku-logo.png" alt="">灵感库</div>
-          <h3>灵感库桌面版 <small>一次买断</small></h3>
+          <div class="pass-intro">
+            <h3>成为早期支持者</h3>
+            <p>支持灵感库持续开发，陪我们一起成长。</p>
+          </div>
           <div class="pass-price"><span>早期支持价</span><strong>¥29</strong></div>
-          <p>正式上线后恢复正价</p>
+          <p>正式版上线后，赠送一年云同步服务。</p>
         </div>
         <figure class="support-payment">
           <img src="assets/early-support.jpg" width="161" height="163" alt="早期支持付款二维码">
-          <figcaption>扫码付款时，请备注<strong>授权邮箱</strong></figcaption>
+          <figcaption>扫码支持时，请备注<strong>接收权益的邮箱</strong></figcaption>
         </figure>
       </div>
       <div class="pass-benefits">
-        <h4>正式上线后，你将获得</h4>
-        <ul><li>桌面版后续更新</li></ul>
+        <h4>早期支持者权益</h4>
+        <ul><li>正式版上线后，赠送一年官方云同步服务。</li></ul>
       </div>
-      <div class="support-rules"><p>桌面版在本机保存素材不设总数量配额。</p></div>
+      <div class="support-rules"><p>灵感库桌面版免费使用，本地保存的素材数量不受限制。官方云同步服务按需订阅。赠送期满后，可自主选择是否续订，不续订也不影响本地使用。</p></div>
     </section>
   </dialog>
   <div class="sel-bar glass" id="selBar" role="group" aria-label="选中文字" hidden>
     <button class="mine" onclick="selAction('hl')">高亮</button><button onclick="selAction('note')">记一笔</button><button class="ai" onclick="selAction('ai')">问 Iris</button>
   </div>
-  <form id="selection-note" aria-label="选区速记" hidden>
+  <form id="selection-note" class="anchored-note" aria-label="选区速记" hidden>
     <div class="note-capsule">
     <button type="button" class="note-dismiss" aria-label="取消速记" title="取消速记"></button>
     <textarea rows="1" maxlength="30000" aria-label="此刻的想法" placeholder="记下此刻的想法…"></textarea>
@@ -105,7 +109,7 @@
         <defs><clipPath id="tag-outline-clip"><path class="tag-shape"/></clipPath></defs>
         <path class="tag-shape"/>
       </svg>
-      <div class="tag-window"><div id="selection-tags" inert>
+      <div class="tag-window"><div id="selection-tags" class="anchored-note-tags" inert>
       <input type="text" maxlength="40" placeholder="搜索或新建标签" aria-label="搜索或新建标签">
       <div class="tag-choices"></div>
       </div></div>
@@ -121,33 +125,37 @@
   <button id="iris-launch" onclick="showIris()" hidden></button>
   <aside id="iris-global" class="drawer glass" aria-label="助理对话" hidden></aside>
   <div id="overlay"></div>
+  <div id="highlight-undo" role="status"></div>
   <div class="toast glass" id="toast" role="status"></div>
   <span id="confirm-status" role="status" class="sr-only"></span>
 
-  <script src="js/icons.js?v=official-marks"></script>
+  <script src="js/icons.js?v=reader-notes-1"></script>
   <script src="js/confirm-action.js?v=c1"></script>
-  <script src="js/data.js?v=version-c-feedback-1"></script>
-  <script src="js/ui.js?v=5686315d6a"></script>
+  <script src="js/data.js?v=reader-motion-2-round3"></script>
+  <script src="js/ui.js?v=field-focus-3"></script>
   <script src="js/shell.js?v=support-motion"></script>
   <script src="js/overview.js?v=9514451ff1"></script>
-  <script src="js/feed.js?v=version-c-empty"></script>
-  <script src="js/research.js?v=version-c-detail-follow-1"></script>
+  <script src="js/feed.js?v=chiton-four-fixes-fold-6-round3"></script>
+  <script src="js/research.js?v=reader-motion-2-round3"></script>
   <script type="module" src="js/iris-appearance.js?v=feab3d99a0"></script>
   <script src="js/iris-profile.js?v=e4ad1363f9"></script>
-  <script src="js/iris-chat.js?v=b3-overlay"></script>
-  <script src="js/iris.js?v=settings-model-routes"></script>
+  <script src="js/iris-chat.js?v=field-focus-3"></script>
+  <script src="js/iris.js?v=field-focus-3"></script>
   <script src="js/work-ai.js?v=settings-model-routes"></script>
-  <script src="js/reading.js?v=version-c-detail-follow-1"></script>
-  <script src="js/posts.js?v=version-c-feedback-1"></script>
-  <script src="js/library.js?v=7ebc531fd2"></script>
+  <script src="js/reading.js?v=reader-kinds-4-round3"></script>
+  <script src="js/subscription-notices.js?v=article-cards-5"></script>
+  <script src="js/article-cards.js?v=reader-motion-2"></script>
+  <script src="js/posts.js?v=article-cards-5"></script>
+  <script src="js/library.js?v=subscription-1"></script>
   <script src="js/releases.js?v=1"></script>
-  <script src="js/notes.js?v=version-c-detail-follow-1"></script>
-  <script src="js/ideas.js?v=82ac3c4d15"></script>
+  <script src="js/notes.js?v=field-focus-3"></script>
+  <script src="js/ideas.js?v=chiton-four-fixes-round4-detail89"></script>
   <script src="js/data-center.js"></script>
   <script src="js/agent.js?v=2dc3f854f4"></script>
   <script src="js/settings.js?v=version-c-feedback-1"></script>
   <script src="js/overlays.js?v=d80abe3e50"></script>
-  <script src="js/app.js?v=version-c-detail-follow-1"></script>
+  <script src="js/reader-motion.js?v=2"></script>
+  <script src="js/app.js?v=reader-motion-2-round4"></script>
   <script src="js/scroll-overlay.js?v=b3-verify-fix"></script>
 </body>
 </html>

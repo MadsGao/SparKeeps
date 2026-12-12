@@ -15,7 +15,7 @@ async function openCreators() {
       <button class="ibtn" onclick="closeOverlay()">${ic("x")}</button></header>
     <form class="add-creator" onsubmit="event.preventDefault(); addCreator(this)">
       <label class="input">${ic("link")}<input name="url" required placeholder="粘贴博主主页链接"></label><button class="btn primary">添加</button></form>
-    ${D.creators.some((c) => c.error) ? '<div class="notice">有博主的检查失败，请查看对应平台的登录状态。<a href="#/settings?section=accounts" onclick="closeOverlay()">查看账号登录</a></div>' : ""}
+    ${D.creators.some((c) => c.error) ? '<div class="notice">部分博主暂未更新。<a href="#/creators" onclick="closeOverlay()">查看订阅状态</a></div>' : ""}
     <div class="cs-list">${D.creators.map((c) => `<div class="cs-row"><span class="ct-who">${avatar({ hue: 210 })}<span><b>${esc(c.name)}</b><small>${pfIcon(PLATFORM[c.platform])}${PLATFORM[c.platform]}</small></span></span>
       <span><span class="weeks" title="近 7 周，检查到新作品的周亮起">${(c.weeks || []).map((week) => `<i class="${week ? "on" : ""}"></i>`).join("")}</span>
       <select class="btn sm" aria-label="${esc(c.name)}检查间隔" onchange="manageCreator('${c.id}', 'interval', this.value)">${[6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === c.interval_hours ? "selected" : ""}>${hours} 小时</option>`).join("")}</select></span>
@@ -33,7 +33,7 @@ function addCreator(form) {
     try {
       const result = await request("/creators", "POST", { url: new FormData(form).get("url") });
       toast("已添加，正在检查");
-      followJob(result.job_id, refreshSubscriptionsAfterCheck);
+      followJob(result.job_id, () => refreshSubscriptionsAfterCheck(true));
       if (form.closest(".subscription-panel, .subscription-empty")) {
         if (route.name === "creators") await refreshPage();
       } else if (form.isConnected) {
@@ -49,7 +49,7 @@ function manageCreator(id, action, value) {
     const path = "/creators/" + id;
     if (action === "check") {
       const result = await request(path + "/check", "POST");
-      toast("已安排检查"); followJob(result.job_id, refreshSubscriptionsAfterCheck);
+      toast("已安排检查"); followJob(result.job_id, () => refreshSubscriptionsAfterCheck());
     } else {
       await request(path, "PATCH", action === "pause" ? { paused: value } : { interval_hours: Number(value) });
       await openCreators();
@@ -57,11 +57,13 @@ function manageCreator(id, action, value) {
   });
 }
 
-async function refreshSubscriptionsAfterCheck() {
+async function refreshSubscriptionsAfterCheck(added = false) {
   if (route.name === "creators") {
     const state = subscriptionState(subscriptionFilter);
-    if (!state.rows.length) subscriptions.delete(subscriptionFilter);
-    await refreshPage();
+    if (added && !state.rows.length && !state.arrivals.length) {
+      subscriptions.delete(subscriptionFilter);
+      await refreshPage();
+    } else await refreshSubscriptionData(subscriptionFilter);
   }
   if ($(".creators-sheet")) await openCreators();
 }

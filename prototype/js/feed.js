@@ -47,6 +47,8 @@ function feedControls() {
 }
 
 function renderTodayBar() {
+  // A restored expanded post may already end on screen without another scroll.
+  if (feedState.mode === "posts" && expandedPosts.size) requestAnimationFrame(updatePostFolds);
   const panel = $(".library-controls");
   const host = panel || $("#topbar");
   if (!host.querySelector("#feed-layout")) {
@@ -86,7 +88,7 @@ function renderTodayBar() {
     const active = button.dataset.layout === feedState.mode;
     button.classList.toggle("on", active);
     if (button.dataset.layout !== "immersive") button.setAttribute("aria-pressed", active);
-    else button.disabled = !todayFeed().length;
+    else button.disabled = false;
   }
   const creators = $(".feed-creators");
   if (creators) {
@@ -167,6 +169,7 @@ function handOffFeedResults(outgoing, incoming, overlap) {
 }
 
 function setFeed(changes) {
+  roundOpening = null;
   const request = ++feedRequest;
   const results = $(".feed-results");
   const current = () => route.name === "today" && request === feedRequest;
@@ -231,8 +234,9 @@ function closeFeedLayout(focus = false) {
   if (focus) $("summary", layout).focus({ preventScroll: true });
 }
 function chooseFeedLayout(mode) {
+  roundOpening = null;
   closeFeedLayout(mode !== "immersive");
-  if (mode === "immersive") return openTodayDetail(feedState.idx);
+  if (mode === "immersive") return openWorkRound("today");
   feedState.mode = mode;
   S.set("mode", mode);
   render(false);
@@ -275,14 +279,34 @@ function openFeedLink(event, index, from) {
   else openTodayDetail(index);
   return false;
 }
+// Keep failed covers collapsed during detail returns, but retry on each render.
+const failedMasonryCovers = new Set();
+function masonryMedia(f) {
+  if (f.kind === "text") return f.summary && compactText(f.summary) !== compactText(f.title)
+    ? `<p class="m-quote serif">${esc(previewText(f.summary, 120))}</p>` : "";
+  const cover = f.cover || f.images?.[0];
+  const url = coverStyle(cover) !== "none" ? new URL(cover, location.origin).href : "";
+  const image = url ? `<img src="${esc(url)}" alt=""
+    ${failedMasonryCovers.has(url) ? 'hidden onload="failedMasonryCovers.delete(this.src);this.hidden=false"' : ""}
+    onerror="failedMasonryCovers.add(this.src);this.remove()">` : "";
+  const video = f.kind === "video";
+  if (!image && !video) return "";
+  const label = video ? f.dur : f.kind === "image" && f.imageCount ? f.imageCount + " 张" : "";
+  return `<div class="media">${image}${video ? `<span class="play-dot">${ic("play")}</span>` : ""}
+    ${label ? `<span class="dur">${esc(label)}</span>` : ""}</div>`;
+}
+
 function masonry(list, from = feedState.history ? "history" : "today") {
   return `<div class="mas">${list.map((f, i) => { const c = cr(f.c); return `
     <article class="mcard m-${f.kind}" data-feed-id="${f.id}">
       <a class="mcard-link" href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')">
-      ${f.kind === "text" ? `<p class="m-quote serif">${esc(previewText(f.summary || f.title, 120))}</p>` : f.kind === "xpost" && !f.cover ? "" : media(f)}
-      <div class="m-body"><h3 class="serif">${esc(workTitle(f.title))}</h3><div class="lfoot">${avatar(c)}${src(c, f.ago)}${["today","history"].includes(from) ? "" : sharedNote(f)}</div></div>
+        <div class="m-body">${masonryMedia(f)}<h3 class="serif">${esc(workTitle(f.title))}</h3></div>
+        <div class="m-meta">
+          <div class="m-author">${avatar(c, true)}${pfIcon(c.pf)}<span title="${esc(c.name)}">${esc(c.name)}</span></div>
+          <div class="m-source">${f.ago ? `<time>${esc(f.ago)}</time>` : ""}${["today","history"].includes(from) ? "" : sharedNote(f)}</div>
+        </div>
       </a>
-      ${from !== "today" ? `<div class="mcard-actions">${feedItemActions(f, from)}</div>` : ""}
+      <div class="mcard-actions">${feedItemActions(f, from)}</div>
     </article>`; }).join("")}</div>`;
 }
 function feedKeys(e) {
@@ -296,5 +320,5 @@ function feedKeys(e) {
     $$(".lrow", results).forEach((row, index) => row.classList.toggle("sel", index === feedState.idx));
     $("[data-feed-id='" + list[feedState.idx].id + "']", results)?.scrollIntoView({block:"nearest"});
   }
-  if (e.key === "Enter" && !e.target.closest("a, button, video") && feedState.mode !== "posts") openTodayDetail(feedState.idx);
+  if (e.key === "Enter" && !e.target.closest("a, button, summary, video") && feedState.mode !== "posts") openTodayDetail(feedState.idx);
 }

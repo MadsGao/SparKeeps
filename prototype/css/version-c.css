@@ -1,21 +1,47 @@
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-#research-underlay { position: fixed; z-index: 0; top: 64px; bottom: 0; left: var(--rail); right: 0; overflow: hidden; pointer-events: none; }
-#research-underlay > * { transform: translateY(calc(-1 * var(--underlay-scroll))); }
-.underlay-deleting { animation: post-remove-out 220ms cubic-bezier(.2,.8,.2,1) forwards; overflow: hidden; }
-.main:has(#research-underlay) > #view { position: relative; z-index: 1; }
+.main.reader-outgoing { position: fixed; inset-block: 0; overflow: hidden; overflow-anchor: none; pointer-events: none; z-index: 1; }
+.main.reader-outgoing * { pointer-events: none !important; }
+.main.reader-front { z-index: 2; }
+.main.reader-behind { z-index: 0; }
+.article.video-paper.reader-sheet { isolation: isolate; background: none; border-color: transparent; box-shadow: none; }
+.reader-paper-bg { position: absolute; inset: -1px; z-index: -1; background: var(--paper-bg); border: 1px solid var(--paper-border); border-radius: inherit; box-shadow: var(--paper-shadow); }
+.reader-front .research-loading {
+  position: fixed; top: 12px; left: 50%; min-height: 36px; padding: 0 16px;
+  background: var(--surface-1); border-radius: 18px; box-shadow: var(--paper-shadow);
+  opacity: 0; animation: reader-wait .15s .35s forwards;
+}
+@keyframes reader-wait { to { opacity: 1; } }
 .confirm-control { display: inline-flex; align-items: center; justify-content: center; gap: 0; min-width: 40px; height: 40px; padding: 0 10px; border: 1px solid var(--hairline-strong); border-radius: 22px; color: var(--text-2); background: var(--surface-1); white-space: nowrap; cursor: pointer; transition: color 180ms, background 180ms, border-color 180ms; }
 .confirm-control svg { width: 18px; height: 18px; flex: none; }
 .confirm-control:hover { color: var(--text-1); background: var(--surface-2); }
 .confirm-control .confirm-word { display: inline-block; max-width: 0; opacity: 0; overflow: hidden; transition: max-width 180ms cubic-bezier(.2,.8,.2,1), opacity 180ms; }
-.confirm-control.confirm-armed { color: var(--down); background: var(--down-soft); border-color: var(--down); }
+.confirm-control.confirm-armed { color: var(--down); background: var(--down-soft); }
 .confirm-control.confirm-armed .confirm-word { max-width: 72px; opacity: 1; margin-left: 6px; }
-.confirm-control:focus-visible { outline: 2px solid var(--ai); outline-offset: 2px; }
 .research.drawer-open:has(.x-article) .research-side { z-index: 9; }
 .stream-post { position: relative; }
-.stream-post:has(.post-remove) .post-content > header { padding-right: 48px; }
-.post-remove { position: absolute; top: 8px; right: 10px; z-index: 2; min-width: 30px; height: 30px; padding-inline: 5px; opacity: 0; pointer-events: none; transition: opacity 150ms ease-out; }
-.stream-post:hover .post-remove, .stream-post:focus-within .post-remove, .post-remove.confirm-armed { opacity: 1; pointer-events: auto; }
-.post-remove.confirm-armed .confirm-word { max-width: 75px; }
+.stream-post:has(.post-remove) .post-content > header { padding-inline-end: 44px; }
+.post-remove {
+  position: absolute; inset-block-start: 4px; inset-inline-end: 8px; z-index: 2;
+  width: 40px; height: 40px; padding: 0; border-color: transparent; background: transparent;
+  opacity: 0; pointer-events: none; transition: opacity 150ms ease-out, background-color 150ms ease-out;
+}
+.stream-post:hover .post-remove, .stream-post:focus-within .post-remove { opacity: 1; pointer-events: auto; }
+@media (any-pointer: coarse), (hover: none) {
+  .post-remove { width: 44px; height: 44px; opacity: 1; pointer-events: auto; }
+}
+.post-delete-dialog {
+  box-sizing: border-box; width: min(420px, calc(100% - 32px)); max-height: calc(100dvh - 32px);
+  inset: 0; margin: auto; padding: 24px;
+  color: var(--text-1); background: var(--surface-1); border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-float); box-shadow: var(--float-shadow);
+}
+.post-delete-dialog::backdrop { background: rgb(0 0 0 / .4); }
+.post-delete-dialog h2 { font-size: 20px; line-height: 1.35; }
+.post-delete-dialog p { margin: 10px 0 0; color: var(--text-2); line-height: 1.6; overflow-wrap: anywhere; }
+.post-delete-dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.post-delete-dialog .btn { min-height: 44px; }
+.post-delete-dialog :is(.post-delete-error, .post-delete-submit) { color: var(--down); }
+.post-delete-dialog .post-delete-submit { background: var(--down-soft); border-color: currentColor; }
 .post-removing { animation: post-remove-out 220ms cubic-bezier(.2,.8,.2,1) forwards; overflow: hidden; }
 @keyframes post-remove-out { to { opacity: 0; max-height: 0; padding-block: 0; margin-block: 0; border-width: 0; } }
 .icard:hover, .icard:active, .icard:focus-within { transform: none; box-shadow: var(--paper-shadow); }
@@ -36,26 +62,33 @@
 .highlight-actions button:hover { background: var(--surface-2); }
 .highlight-actions .confirm-control { min-width: 0; height: 31px; border: 0; background: transparent; }
 .highlight-actions .confirm-control.confirm-armed { color: var(--down); background: var(--down-soft); }
-.video-note-card { padding: 12px 13px 12.5px; font-size: 13px; line-height: 20.8px; }
-.video-note-card.editing { padding: 6px; }
-.video-note-card.editing .highlight-notes { max-height: calc(var(--viewpoint-room, 100dvh) - 14px); overflow: auto; }
+.video-note-card { max-width: none; padding: 12px 13px 12.5px; font-size: 13px; line-height: 20.8px; }
+.video-note-card.editing { padding: 0; border-width: 0; background: transparent; box-shadow: none; backdrop-filter: none; }
+.video-note-card.editing .highlight-notes { position: absolute; inset: 12px 13px auto; width: var(--note-read-width); pointer-events: none; }
+.video-note-card:not(.editing) .highlight-inline-editor { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
 .video-note-card .highlight-notes { display: grid; gap: 10px; margin-top: 0; padding-top: 0; border-top: 0; }
-.video-linked-note { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 15px; column-gap: 10px; align-items: start; }
+.video-linked-note { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 28px 28px; column-gap: 4px; align-items: start; margin: 0; }
 .video-linked-note span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.video-linked-note > button { position: absolute; right: -6.5px; top: -3.6px; width: 28px; height: 28px; padding: 0; border-radius: 7px; display: grid; place-items: center; color: var(--text-2); }
+.video-linked-note > button { margin-block: -3.6px; width: 28px; height: 28px; padding: 0; border-radius: 7px; display: grid; place-items: center; color: var(--text-2); }
 .video-linked-note > button svg { width: 15px; height: 15px; }
 .video-linked-note > button:hover { background: var(--surface-2); color: var(--text-1); }
-.video-linked-note > button:focus-visible { outline: 2px solid var(--ai); outline-offset: 2px; }
-.highlight-inline-editor { width: 100%; grid-column: 1 / -1; border-radius: 14px; }
-.highlight-inline-editor .iris-input textarea { width: auto; min-height: 32px; max-height: clamp(32px, calc(var(--viewpoint-room, 100dvh) - 26px), 142px); resize: none; border: 0; border-radius: 0; background: transparent; padding: 5px 3px 5px 9px; font: inherit; font-size: 14px; line-height: 22px; }
-.highlight-inline-editor .iris-input button.video-note-cancel { width: auto; height: 32px; padding: 0 6px; border: 0; background: none; color: var(--text-2); font-size: 12.5px; border-radius: 7px; }
-.highlight-inline-editor .iris-input button.video-note-save { width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; }
-.highlight-inline-editor .video-note-save svg { transform: none; }
-.highlight-inline-editor .iris-input button:focus-visible { outline: 2px solid var(--ai); outline-offset: 2px; }
-.highlight-inline-editor .video-note-error { padding: 6px 8px 3px; font-size: 12px; line-height: 18px; color: var(--down); }
-.highlight-inline-editor .video-note-error[hidden] { display: none; }
-.highlight-inline-editor .video-note-error button { width: auto; height: auto; display: inline; margin-left: 6px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--down); text-decoration: underline; }
-#reader .mine-hl:focus-visible { outline: 2px solid var(--ai); outline-offset: 2px; }
+.video-linked-note > button:last-child:hover { color: var(--down); background: var(--down-soft); }
+.video-note-card:not(.editing) .highlight-notes { max-height: min(50vh, 360px); overflow: auto; margin: -6px; padding: 6px; }
+.video-note-card.compact-mark:not(.editing) { padding: 4px; border-radius: 12px; }
+.video-note-card:not(.editing)::before { left: -9px; right: -9px; }
+.compact-mark .video-linked-note { grid-template-columns: repeat(2, 30px); gap: 2px; }
+.compact-mark .video-linked-note > button { margin: 0; width: 30px; height: 30px; }
+#highlight-undo { position: fixed; z-index: 91; inset: auto 0 30px; display: grid; justify-items: center; gap: 6px; max-height: 45vh; overflow: auto; pointer-events: none; }
+#highlight-undo:has(.toast) { padding: 12px; }
+#highlight-undo .toast span { max-width: min(180px, 30vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+#highlight-undo .toast:only-child span { display: none; }
+body:has(#toast.on) #highlight-undo { bottom: 88px; }
+#highlight-undo .toast { position: static; transform: none; pointer-events: auto; }
+.highlight-inline-editor { --note-tag-clip: url(#edit-tag-outline-clip); width: 100%; }
+.highlight-inline-editor .anchored-note { width: 100%; }
+.highlight-edit-error { padding: 8px 10px; margin: 4px 54px 0 0; border: 1px solid var(--hairline-strong); border-radius: 12px;
+  background: var(--surface-1); color: var(--down); font-size: 12px; line-height: 18px; }
+.highlight-edit-error button { margin-left: 6px; color: inherit; text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   .highlight-card { transition: none; }
   .confirm-control, .confirm-control .confirm-word, .post-remove { transition: none; }

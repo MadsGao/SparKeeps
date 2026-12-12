@@ -42,7 +42,6 @@
 .tabs .count { font-size: 12px; color: var(--text-3); margin-left: 4px; }
 
 .input { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid transparent; color: var(--text-3); }
-.input:focus-within { border-color: var(--hairline-strong); }
 .input input { flex: 1; border: 0; outline: 0; background: none; color: var(--text-1); }
 .input svg { width: 17px; height: 17px; }
 .panel { background: var(--surface-1); border: 1px solid var(--hairline); border-radius: var(--r-card); }

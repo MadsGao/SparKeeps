@@ -3,9 +3,10 @@ const subscriptions = new Map();
 let subscriptionFilter = "";
 let subscriptionPlatform = "";
 const expandedPosts = new Set(), openPostNotes = new Set(), postDrafts = new Map();
+const removingPosts = new Set();
 
 function subscriptionState(key) {
-  if (!subscriptions.has(key)) subscriptions.set(key, { rows: [], snapshot: null, more: false, pending: null, fresh: false });
+  if (!subscriptions.has(key)) subscriptions.set(key, { rows: [], snapshot: null, more: false, pending: null, cursor: null, arrivals: [], boundary: null });
   return subscriptions.get(key);
 }
 async function loadSubscriptionPage(key, append = false) {
@@ -13,16 +14,21 @@ async function loadSubscriptionPage(key, append = false) {
   if (state.pending) return state.pending;
   if (state.snapshot !== null && (!append || !state.more)) return;
   const params = new URLSearchParams({ creator: key });
-  const last = state.rows.at(-1);
+  const last = state.tail;
   if (append && last) {
     params.set("before", last.sort_time);
     params.set("after_id", last.id);
     params.set("snapshot", state.snapshot);
   }
   state.pending = request("/subscriptions?" + params).then(result => {
-    state.rows.push(...result.items.map(normalize));
+    const seen = new Set(state.rows.map(row => row.id));
+    const added = result.items.filter(row => !seen.has(row.id) && !removedSubscriptions.has(row.id)).map(normalize);
+    state.rows.push(...added);
+    state.tail = result.items.at(-1);
+    state.cursor ??= result.snapshot;
     state.more = result.more;
     state.snapshot = result.snapshot;
+    return added;
   }).finally(() => { state.pending = null; });
   return state.pending;
 }
@@ -58,7 +64,8 @@ function postCommentThread(id, notes) {
 }
 const postCharacters = new Intl.Segmenter("zh", {granularity: "grapheme"});
 
-function postCopy(f) {
+function postCopy(f, library = false, article = timelineArticle(f)) {
+  if (article?.speech) f = { id: f.id, post_body: article.speech };
   const body = (f.post_body || f.post_description || "").trim();
   const title = (f.title || "").trim();
   const hasHeading = title && body && !body.startsWith(title);
@@ -66,7 +73,16 @@ function postCopy(f) {
   const chars = Array.from(postCharacters.segment(full), part => part.segment);
   const long = chars.length > 280 || full.split("\n").length > 6;
   const folded = long && !expandedPosts.has(f.id);
-  const visible = folded ? chars.slice(0,280).join("").split("\n").slice(0,6).join("\n").trimEnd() : full;
+  const visible = long && (folded || library) ? chars.slice(0,280).join("").split("\n").slice(0,6).join("\n").trimEnd() : full;
+  if (library && long) {
+    // Keep the preview's text nodes in place, including when the cut falls inside the title.
+    const split = (text, cut) => esc(text.slice(0, cut)) +
+      (cut < text.length ? `<span class="post-rest">${esc(text.slice(cut))}</span>` : "");
+    const html = hasHeading
+      ? `<h3>${split(title, visible.length)}</h3><p>${split(body, Math.max(0, visible.length - title.length - 1))}</p>`
+      : `<p>${split(full, visible.length)}</p>`;
+    return {html, long, folded, animated: true};
+  }
   const html = hasHeading ? `<h3>${esc(visible.slice(0,title.length))}</h3><p>${esc(visible.slice(title.length).trimStart())}</p>` : `<p>${esc(visible)}</p>`;
   return {html, long, folded};
 }
@@ -184,10 +200,26 @@ function xPostPublishedTime(post) {
   return timestamp <= Date.now() ? feedTime(timestamp / 1000) : "";
 }
 
+function postSpeech(f, from, article, detail) {
+  if (article && !article.speech && !article.unavailable) return "";
+  const id = f.id;
+  const copy = postCopy(f, from === "today" || from === "history", article);
+  return `${copy.animated ? '<div class="post-reading">' : ""}
+    <a class="post-link${copy.animated ? " post-disclosure" : ""}${copy.folded ? " folded" : ""}" href="${esc(detail)}" onclick="postQueue('${from}')">${copy.html}</a>
+    ${copy.long ? `<button class="post-expand" ${copy.animated ? 'onmousedown="event.preventDefault()"' : ""} aria-expanded="${!copy.folded}" onclick="togglePostText('${id}',this)">${copy.animated || copy.folded ? "显示更多" : "收起"}</button>` : ""}
+    ${copy.animated ? `<div class="post-fold-track">
+      <button type="button" class="post-fold" title="收起正文" aria-label="收起正文" inert
+        onmousedown="event.preventDefault()" onclick="togglePostText('${id}',this)">${ic("chevron")}<span>收起</span></button>
+    </div></div>` : ""}
+    `;
+}
+
 function postCard(f, from) {
   const author = cr(f.c), id = f.id, notes = postComments(id);
   const count = from === "creators" ? f.comment_count : notes.length;
-  const copy = postCopy(f);
+  const article = timelineArticle(f);
+  const detail = article?.speech ? researchHref(id, from) + "&part=post"
+    : article?.id ? articleHref(article.id, from, id) : researchHref(id, from);
   const image = f.cover || f.preview_image;
   const published = postPublishedTime(f.published) || xPostPublishedTime(f);
   const discovery = from === "creators" ? feedTime(f.discovered) : "";
@@ -195,34 +227,123 @@ function postCard(f, from) {
   const platformIcon = pfIcon(author.pf);
   const byline = `<b>${esc(author.name || author.pf)}</b>${platformIcon}`;
   const meta = [author.name && !platformIcon ? author.pf : "", timeText].filter(Boolean).join(" · ");
+  const removable = ["today", "history", "creators"].includes(from) && contentDeletePath(f);
   return `<article class="stream-post" data-feed-id="${id}">
     ${avatar(author)}
     <div class="post-content"><header>${f.creator_id ? `<a href="#/creators/${encodeURIComponent(f.creator_id)}">${byline}</a>` : `<span>${byline}</span>`}${meta ? `<small>${esc(meta)}</small>` : ""}</header>
-    ${from === "creators" ? `<button class="confirm-control post-remove" type="button" aria-label="删除" aria-expanded="false" onclick="confirmAction(event,this,'删除',()=>deleteSubscriptionPost('${id}',this))">${ic("trash")}<span class="confirm-word">确认删除</span></button>` : ""}
-    <a class="post-link${copy.folded ? " folded" : ""}" href="${researchHref(id, from)}" onclick="postQueue('${from}')">${copy.html}</a>
-    ${copy.long ? `<button class="post-expand" aria-expanded="${!copy.folded}" onclick="togglePostText('${id}',this)">${copy.folded ? "显示更多" : "收起"}</button>` : ""}
-    ${postMedia(f,image)}
+    ${removable ? `<button class="confirm-control post-remove" type="button" aria-label="删除原素材" title="删除原素材"
+      aria-haspopup="dialog" onclick="confirmPostRemoval(this)">${ic("trash")}</button>` : ""}
+    ${postSpeech(f, from, article, detail)}
+    ${!article ? postMedia(f,image) : article.unavailable ? "" : articleCard(article, from, id)}
     <footer><button class="btn sm ghost" onclick="togglePostNotes('${id}',this)" aria-expanded="${openPostNotes.has(id)}">${ic("pen")}评论${count ? " · "+count : ""}</button>
     <button class="btn sm ghost" onclick="contentAction('${id}','favorite',this)" aria-pressed="${Boolean(f.favorite)}">${ic(f.favorite ? "bookmarkOn" : "bookmark")}${f.favorite ? "已收藏" : "收藏"}</button>
-    <a class="btn sm ghost post-detail" href="${researchHref(id, from)}" onclick="postQueue('${from}')">${ic("external")}查看详情</a></footer>
+    <a class="btn sm ghost post-detail" href="${esc(detail)}" onclick="postQueue('${from}')">${ic("external")}查看详情</a></footer>
     <section class="post-notes post-comments" aria-label="我的评论" ${openPostNotes.has(id) ? "" : "inert"}><div class="post-comments-clip"><div class="post-comments-body">${postCommentThread(id, notes)}</div></div></section></div>
   </article>`;
 }
-async function deleteSubscriptionPost(id, button) {
-  await request("/subscriptions/posts/" + id, "DELETE");
-  const row = button.closest(".stream-post");
-  for (const state of subscriptions.values()) state.rows = state.rows.filter(post => post.id !== id);
-  for (const key of ["feed", "history", "contents", "favoriteWorks", "recent"]) if (Array.isArray(D[key])) D[key] = D[key].filter(post => post.id !== id);
+function contentDeletePath(work) {
+  if (work?.creator_id && work.subscription_verified) return "/subscriptions/posts/" + work.id;
+  if (work?.kind === "video" || work?.is_article) return "/contents/" + work.id;
+  return null;
+}
+
+function forgetDeletedContent(id) {
+  removedSubscriptions.add(id);
+  for (const state of subscriptions.values()) {
+    if (state.boundary === id) state.boundary = state.rows[state.rows.findIndex(row => row.id === id)+1]?.id;
+    state.rows = state.rows.filter(post => post.id !== id);
+    state.arrivals = state.arrivals.filter(post => post.id !== id);
+    if (state.rows[0]?.id === state.boundary) state.boundary = null;
+  }
+  for (const key of ["feed", "history", "contents", "favoriteWorks", "recent"]) D[key] = D[key].filter(post => post.id !== id);
+  if (D.pendingSearch) D.pendingSearch.rows = D.pendingSearch.rows.filter(post => post.id !== id);
   delete D.details[id];
-  const next = row.nextElementSibling?.querySelector(".post-remove") || row.previousElementSibling?.querySelector(".post-remove");
-  row.style.maxHeight = `${row.getBoundingClientRect().height}px`;
-  row.classList.add("post-removing");
-  setTimeout(() => {
-    row.remove(); next?.focus({ preventScroll: true });
-    toast("已删除");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => $("#toast").classList.remove("on"), 3000);
-  }, matchMedia("(prefers-reduced-motion: reduce)").matches ? 120 : 220);
+  postDrafts.delete(id);
+  expandedPosts.delete(id);
+  openPostNotes.delete(id);
+  researchQueue = researchQueue.filter(entry => entry !== id);
+}
+
+function confirmPostRemoval(trigger) {
+  const row = trigger.closest(".stream-post");
+  const id = row.dataset.feedId;
+  const work = item(id);
+  const path = contentDeletePath(work);
+  if (!path || removingPosts.has(id) || $(".post-delete-dialog[open]")) return;
+
+  const dialog = document.createElement("dialog");
+  dialog.className = "post-delete-dialog";
+  dialog.setAttribute("aria-labelledby", "post-delete-title");
+  dialog.setAttribute("aria-describedby", "post-delete-description");
+  dialog.innerHTML = `<form>
+    <h2 id="post-delete-title">删除原素材？</h2>
+    <p id="post-delete-description">将从灵感库删除「${esc(workTitle(work.title))}」。内容库、历史、收藏和博主时间线中的这条素材也会移除。</p>
+    <p class="post-delete-error" role="alert" hidden></p>
+    <footer><button type="button" class="btn" autofocus>取消</button><button type="submit" class="btn post-delete-submit">删除原素材</button></footer>
+  </form>`;
+  document.body.append(dialog);
+  const cancel = $('button[type="button"]', dialog);
+  const submit = $('button[type="submit"]', dialog);
+  dialog.addEventListener("keydown", event => event.stopPropagation());
+  dialog.addEventListener("cancel", event => {
+    if (removingPosts.has(id)) event.preventDefault();
+  });
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (!removingPosts.has(id)) focusControl(trigger);
+  }, { once: true });
+  $("form", dialog).addEventListener("submit", async event => {
+    event.preventDefault();
+    if (removingPosts.has(id)) return;
+    removingPosts.add(id);
+    cancel.disabled = submit.disabled = trigger.disabled = true;
+    const error = $(".post-delete-error", dialog);
+    error.hidden = true;
+    try {
+      await request(path, "DELETE");
+    } catch (failure) {
+      error.textContent = `删除失败。${failure instanceof SyntaxError ? "请稍后重试。" : failure.message}`;
+      error.hidden = false;
+      removingPosts.delete(id);
+      cancel.disabled = submit.disabled = trigger.disabled = false;
+      submit.focus();
+      return;
+    }
+    forgetDeletedContent(id);
+    dialog.close();
+    try {
+      await finishPostRemoval(id, row);
+    } finally {
+      removingPosts.delete(id);
+    }
+  });
+  dialog.showModal();
+}
+
+async function finishPostRemoval(id, row) {
+  const origin = location.hash;
+  if (!row.isConnected) row = $(`.stream-post[data-feed-id="${CSS.escape(id)}"]`);
+  const nextId = (row?.nextElementSibling || row?.previousElementSibling)?.dataset.feedId;
+  if (row) {
+    row.inert = true;
+    $("video", row)?.pause();
+    row.style.maxHeight = `${row.getBoundingClientRect().height}px`;
+    row.classList.add("post-removing");
+    await Promise.allSettled(row.getAnimations().map(animation => animation.finished));
+    row.remove();
+  }
+  if (origin === location.hash) {
+    const active = document.activeElement;
+    await run(refreshPage);
+    if (origin === location.hash && (active === document.body || !active.isConnected)) {
+      const next = nextId && $(`.stream-post[data-feed-id="${CSS.escape(nextId)}"]`);
+      const target = next?.querySelector(".post-remove, .post-link, .timeline-article") || $(".feed-view-switch .on, .subscription-trigger, #view");
+      if (target?.id === "view") target.tabIndex = -1;
+      target?.focus({ preventScroll: true });
+    }
+  }
+  toast("已删除原素材");
 }
 function postQueue(from) {
   const rows = from === "creators" ? subscriptionState(subscriptionFilter).rows : from === "favorites" ? favoriteWorks() : todayFeed();
@@ -235,6 +356,8 @@ function togglePostText(id, button) {
   const expanded = !expandedPosts.has(id);
   if (expanded) expandedPosts.add(id); else expandedPosts.delete(id);
   const row = button.closest("article");
+  const side = row.querySelector(".post-fold");
+  if (side) return animatePostText(row, side, expanded);
   const data = route.name === "creators" ? subscriptionState(subscriptionFilter).rows : route.name === "favorites" ? favoriteWorks() : todayFeed();
   const f = data.find(post => post.id === id);
   const copy = postCopy(f);
@@ -244,6 +367,107 @@ function togglePostText(id, button) {
   button.textContent = expanded ? "收起" : "显示更多";
   button.setAttribute("aria-expanded",expanded);
 }
+const postMotions = new WeakMap();
+
+// The same control travels beside the copy and widens in the space below it.
+function positionPostFold(track) {
+  const side = track.querySelector(".post-fold");
+  const link = track.parentElement.querySelector(".post-disclosure");
+  const box = track.getBoundingClientRect();
+  if (side.inert && (box.top >= innerHeight || box.bottom <= 100)) return;
+  const limit = innerHeight - parseFloat(getComputedStyle(side).bottom);
+  const distance = box.bottom - limit;
+  const docked = distance <= (side.classList.contains("docked") ? 6 : 0);
+  let show = docked;
+  if (!show && box.top < 0) {
+    const preview = document.createRange();
+    preview.selectNodeContents(link);
+    preview.setEndBefore(link.querySelector(".post-rest"));
+    show = preview.getBoundingClientRect().bottom <= (side.inert ? 0 : 40);
+  }
+  // Reverse a little before the last line reaches the button. If a fast
+  // fling skips the transition, never let the label expand over the text.
+  side.classList.toggle("docked", docked);
+  const clearance = Math.max(0, Math.min(1, (16 - distance) / 6));
+  if (side.style.getPropertyValue("--post-clearance") !== String(clearance)) {
+    side.style.setProperty("--post-clearance", clearance);
+  }
+  show = show && box.bottom > (side.inert ? 120 : 100) && box.top < limit;
+  if (show === !side.inert) return;
+  if (!show && document.activeElement === side) link.focus({preventScroll:true});
+  side.inert = !show;
+}
+function updatePostFolds() {
+  const expanded = '.library-posts .post-expand[aria-expanded="true"] + .post-fold-track';
+  for (const track of document.querySelectorAll(expanded)) {
+    if (!track.closest("[inert]") && !postMotions.has(track.closest(".stream-post"))) positionPostFold(track);
+  }
+}
+window.addEventListener("scroll", updatePostFolds, {passive:true});
+window.addEventListener("resize", updatePostFolds);
+
+function animatePostText(row, side, expanded) {
+  const link = row.querySelector(".post-link");
+  const end = row.querySelector(".post-expand");
+  const previous = postMotions.get(row);
+  if (previous) cancelAnimationFrame(previous.frame);
+  const start = link.getBoundingClientRect().height;
+  const fade = previous?.fade ?? (expanded ? .22 : 1);
+  const top = row.getBoundingClientRect().top;
+  const motion = {fade};
+  postMotions.set(row, motion);
+
+  end.setAttribute("aria-expanded", expanded);
+  side.inert = true;
+  link.classList.add("animating");
+  (expanded ? link : end).focus({preventScroll: true});
+
+  // Measure at the current line width. Only hide the suffix once the clip reaches it.
+  function measure() {
+    link.style.height = "";
+    link.classList.toggle("folded", !expanded);
+    const height = link.getBoundingClientRect().height;
+    link.classList.remove("folded");
+    return height;
+  }
+  let width = link.clientWidth;
+  let target = measure();
+  const started = performance.now();
+  const duration = expanded ? 260 : 220;
+  function draw(now) {
+    if (!row.isConnected) return;
+    if (width !== link.clientWidth) {
+      width = link.clientWidth;
+      target = measure();
+    }
+    const time = reduced ? 1 : Math.min(1, Math.max(0, now - started) / duration);
+    const progress = 1 - (1 - time) ** 3;
+    motion.fade = fade + ((expanded ? 1 : .22) - fade) * progress;
+    if (time < 1) {
+      link.style.height = start + (target - start) * progress + "px";
+      link.style.setProperty("--post-edge", motion.fade);
+      motion.frame = requestAnimationFrame(draw);
+    } else {
+      link.classList.toggle("folded", !expanded);
+      link.style.height = "";
+      link.style.removeProperty("--post-edge");
+      link.classList.remove("animating");
+      postMotions.delete(row);
+      if (expanded) positionPostFold(side.parentElement);
+    }
+
+    // Follow this post back into view, even when the document itself is shrinking.
+    if (!expanded && !row.closest("[inert]")) {
+      const rect = row.getBoundingClientRect();
+      const previewBottom = link.getBoundingClientRect().top - rect.top + target + end.offsetHeight + 24;
+      const destination = Math.min(top < 0 ? 16 : top, innerHeight - previewBottom);
+      const delta = rect.top - (top + (destination - top) * progress);
+      if (Math.abs(delta) >= .5) scrollBy({top: delta, behavior: "instant"});
+    }
+  }
+  draw(started);
+}
+
 function togglePostNotes(id, button) {
   const notes = button.closest("article").querySelector(".post-notes");
   const opening = notes.inert;
@@ -287,6 +511,17 @@ function savePostComment(id, form) {
     }
   });
 }
+function selectSubscriptionPlatform(button) {
+  filterSubscriptionNames(button);
+  if (button.hasAttribute("aria-controls")) return toggleSubscriptionIssues(button);
+  const alert = $("#view .subscription-alert");
+  if (!alert.inert) {
+    positionIssueSource(alert);
+    alert.source = null;
+    syncSubscriptionNotices(true);
+  }
+}
+
 function filterSubscriptionNames(button) {
   if (subscriptionPlatform === button.dataset.platform) return;
   subscriptionPlatform = button.dataset.platform;
@@ -296,7 +531,7 @@ function filterSubscriptionNames(button) {
   const height = names.getBoundingClientRect().height;
   const positions = new Map(rows.filter(row => !row.hidden).map(row => [row, row.getBoundingClientRect().top]));
   names.getAnimations({subtree: true}).forEach(animation => animation.cancel());
-  [...track.children].forEach((tab, index) => {
+  $$("[data-platform]",track).forEach((tab, index) => {
     tab.setAttribute("aria-pressed", tab === button);
     if (tab === button) track.style.setProperty("--selected", index);
   });
@@ -318,14 +553,26 @@ function filterSubscriptionNames(button) {
 function closeSubscriptionMenu(focusTrigger = false) {
   const trigger = document.querySelector(".subscription-trigger[aria-expanded=true]");
   if (!trigger) return;
+  if (trigger.closest(".excerpt-tools")) ideaLibrary.toolsOpen = false;
   trigger.setAttribute("aria-expanded", "false");
   if (focusTrigger) trigger.focus({preventScroll:true});
 }
 document.addEventListener("pointerdown", event => {
-  if (!event.target.closest(".subscription-panel")) closeSubscriptionMenu();
+  if (!event.target.closest(".subscription-panel,.subscription-alert")) closeSubscriptionMenu();
 });
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && event.target.closest(".subscription-panel")) closeSubscriptionMenu(true);
+  if (!event.target.closest(".subscription-panel")) return;
+  const alert = $("#view .subscription-alert");
+  if (event.key === "Escape") {
+    if (alert?.source) dismissSubscriptionIssues();
+    else closeSubscriptionMenu(true);
+  } else if (event.key === "Tab" && !event.shiftKey && alert?.source === event.target && alert.tabIntoIssues) {
+    // The panel precedes the filters in document order. Route only the first
+    // Tab after opening so returning to this filter never traps keyboard users.
+    alert.tabIntoIssues = false;
+    event.preventDefault();
+    $("[aria-controls=subscription-issues]",alert).focus({preventScroll:true});
+  }
 });
 
 function subscriptionPanel() {
@@ -337,7 +584,7 @@ function subscriptionPanel() {
       onclick="this.setAttribute('aria-expanded',this.getAttribute('aria-expanded')!=='true')">${ic("users")}订阅</button>
     <div id="subscription-controls">
       <div class="subscription-platforms" style="--slots:${platforms.length + 1};--selected:${platforms.indexOf(subscriptionPlatform) + 1}" role="group" aria-label="按平台筛选博主">
-        ${["", ...platforms].map(key => `<button type="button" data-platform="${esc(key)}" onclick="filterSubscriptionNames(this)"
+        ${["", ...platforms].map(key => `<button type="button" data-platform="${esc(key)}" onclick="selectSubscriptionPlatform(this)"
           aria-label="${esc(PLATFORM[key] || "全部平台")}" title="${esc(PLATFORM[key] || "全部平台")}" aria-pressed="${key === subscriptionPlatform}">${key ? pfIcon(PLATFORM[key]) : ic("layers")}</button>`).join("")}
       </div>
       <nav class="subscription-names" aria-label="订阅名单" onclick="if(event.target.closest('a'))closeSubscriptionMenu()">
@@ -417,14 +664,6 @@ function creatorProfile(c, rows) {
       ${c.bio?.trim() ? `<p>${esc(c.bio.trim())}</p>` : ""}
     </div></header>`;
 }
-function creatorErrorSignature(creator) {
-  return JSON.stringify([creator.error, creator.last_success]);
-}
-function dismissCreatorError(button) {
-  const notice = button.closest(".creator-error");
-  localStorage.setItem("creator-error:" + notice.dataset.creator, notice.dataset.signature);
-  notice.remove();
-}
 function pageSubscriptions() {
   subscriptionFilter = route.arg || "";
   const state = subscriptionState(subscriptionFilter);
@@ -443,55 +682,40 @@ function pageSubscriptions() {
         </form>`}
     </section>`;
   }
-  const failures = (creator ? [creator] : D.creators).filter(c => c.error && localStorage.getItem("creator-error:" + c.id) !== creatorErrorSignature(c));
   return `<div class="subscriptions creator-feed"><section class="subscription-timeline" aria-label="${esc(creator?.name || "全部动态")}">
-    <div class="subscription-edge" aria-hidden="true"></div>
+    ${subscriptionNoticeMarkup()}
+    <div class="subscription-reading">
     ${creator ? creatorProfile(creator, state.rows) : ""}
-    ${failures.map(c=>`<div class="notice creator-error" data-creator="${esc(c.id)}" data-signature="${esc(creatorErrorSignature(c))}"><span>${esc(c.name)} · ${esc(c.error)} ${c.error.includes("账号登录") ? '<a href="#/settings?section=accounts">打开账号登录</a>' : ""} <button onclick="manageCreator('${c.id}','check')">重试</button></span><button type="button" class="dismiss-error" aria-label="关闭错误提示" title="关闭提示" onclick="dismissCreatorError(this)">${ic("x")}</button></div>`).join("")}
-    <button class="btn sm new-posts" ${state.fresh ? "" : "hidden"} onclick="reloadSubscriptions()">有新动态</button>
     ${postStream(state.rows,"creators")}
     ${state.more ? '<button class="btn sm more-posts" onclick="morePosts()">加载更多</button>' : ""}
-    ${!state.rows.length && !failures.length ? `<p class="creator-empty" role="status">${state.snapshot === null ? "正在读取博主动态…" : "暂无新作品，之后的动态会显示在这里。"}</p>` : ""}</section>${subscriptionPanel()}</div>`;
+    ${!state.rows.length ? `<p class="creator-empty" role="status">${state.snapshot === null ? "正在读取博主动态…" : "暂无新作品，之后的动态会显示在这里。"}</p>` : ""}</div></section>${subscriptionPanel()}</div>`;
 }
 const postsObserver = new IntersectionObserver(entries => {
   if (entries.some(e=>e.isIntersecting && e.target.isConnected)) morePosts();
 }, {rootMargin:"300px"});
 function mountSubscriptions() {
+  syncSubscriptionNotices();
+  positionSubscriptionViewport();
+  const boundary = subscriptionState(subscriptionFilter).boundary;
+  if (boundary && !$("#view .last-seen")) {
+    $(`#view .stream-post[data-feed-id="${CSS.escape(boundary)}"]`)?.insertAdjacentHTML("beforebegin", lastSeenLabel);
+  }
   postsObserver.disconnect();
-  if ($(".more-posts")) postsObserver.observe($(".more-posts"));
+  if ($("#view .more-posts")) postsObserver.observe($("#view .more-posts"));
 }
 function morePosts() {
   const key = subscriptionFilter, state = subscriptionState(key);
   if (state.pending || !state.more || route.name !== "creators") return;
-  const start = state.rows.length;
+  const stream = $("#view .post-stream");
   run(async () => {
-    await loadSubscriptionPage(key,true);
+    const added = await loadSubscriptionPage(key,true);
     if (route.name !== "creators" || subscriptionFilter !== key || subscriptions.get(key)!==state) return;
-    $(".post-stream").insertAdjacentHTML("beforeend",state.rows.slice(start).map(f=>postCard(f,"creators")).join(""));
-    if (!state.more) $(".more-posts")?.remove();
+    if (!stream?.isConnected || !added) return;
+    stream.insertAdjacentHTML("beforeend",added.map(f=>postCard(f,"creators")).join(""));
+    if (!state.more) $("#view .more-posts")?.remove();
     mountSubscriptions();
   });
 }
-function reloadSubscriptions() {
-  subscriptions.delete(subscriptionFilter);
-  scrollTo(0,0);
-  run(refreshPage);
-}
-let checkingSubscriptions = false;
-setInterval(async () => {
-  if (route.name !== "creators" || document.hidden || checkingSubscriptions) return;
-  const key = subscriptionFilter, state = subscriptionState(key);
-  if (state.snapshot === null || state.fresh) return;
-  checkingSubscriptions = true;
-  try {
-    const result = await request("/subscriptions?" + new URLSearchParams({creator:key,limit:1}));
-    if (result.latest > state.snapshot) {
-      state.fresh = true;
-      if (route.name === "creators" && subscriptionFilter === key) $(".new-posts").hidden = false;
-    }
-  } catch { /* A later poll retries while the cached feed stays readable. */ }
-  finally { checkingSubscriptions = false; }
-}, 15000);
 const originalRequests = new Set();
 function loadPostOriginal(id) {
   if (originalRequests.has(id)) return;
