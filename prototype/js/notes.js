@@ -1184,16 +1184,8 @@ async function deleteHighlight(id, event) {
 function confirmHighlightDelete(event, button) {
   const id = activeMarkId;
   confirmAction(event, button, "删除", async () => {
-    const marks = $$("#reader [data-mark]");
-    const index = marks.indexOf(highlightTarget);
-    try { await request(`/ideas/${id}`, "DELETE"); }
-    finally { if (button) button.disabled = false; }
-    closeHighlightCard(true);
-    await refreshPage();
-    const target = $$("#reader [data-mark]")[index] || $$("#reader [data-mark]")[index - 1] || $("#reader");
-    if (target?.id === "reader") target.tabIndex = -1;
-    target?.focus?.({ preventScroll: true });
-    toast("已删除灵感");
+    try { await deleteHighlight(id, event); }
+    finally { button.disabled = false; }
   });
 }
 document.addEventListener("pointerdown", e => {

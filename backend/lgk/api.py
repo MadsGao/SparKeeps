@@ -162,14 +162,24 @@ def update_content(content_id: str, body: ContentUpdate):
     return {"ok": True, "favorite": bool(row["favorite"]), "reading": reading.state(row)}
 
 
+def _delete_material(connection, content_id):
+    # A pending suggestion cannot be decided without its source. Keep completed
+    # decisions queryable by their agent, without retaining the removed material.
+    related = "(content_id=? OR analysis_id IN (SELECT id FROM analyses WHERE content_id=?))"
+    keys = (content_id, content_id)
+    connection.execute(f"DELETE FROM approvals WHERE state='pending' AND {related}", keys)
+    connection.execute(f"UPDATE approvals SET content_id=NULL, analysis_id=NULL WHERE {related}", keys)
+    connection.execute("DELETE FROM search_index WHERE content_id=?", (content_id,))
+    connection.execute("DELETE FROM contents WHERE id=?", (content_id,))
+
+
 @router.delete("/contents/{content_id}")
 def delete_article(content_id: str):
     with db.connect(write=True) as connection:
         row = connection.execute("SELECT kind,article,creator_id,subscription_verified FROM contents WHERE id=?", (content_id,)).fetchone()
         if not row or (row["kind"] != "video" and not row["article"]) or (row["creator_id"] and row["subscription_verified"]):
             raise HTTPException(404, "找不到这条作品。")
-        connection.execute("DELETE FROM search_index WHERE content_id=?", (content_id,))
-        connection.execute("DELETE FROM contents WHERE id=?", (content_id,))
+        _delete_material(connection, content_id)
     return {"ok": True}
 
 
@@ -180,8 +190,7 @@ def delete_subscription_post(content_id: str):
         if not row:
             raise HTTPException(404, "找不到这条订阅帖子。")
         connection.execute("INSERT OR IGNORE INTO deleted_subscription_posts(platform,external_id,deleted_at) VALUES (?,?,?)", (row["platform"],row["external_id"],time.time()))
-        connection.execute("DELETE FROM search_index WHERE content_id=?", (content_id,))
-        connection.execute("DELETE FROM contents WHERE id=?", (content_id,))
+        _delete_material(connection, content_id)
     return {"ok": True}
 
 
@@ -932,9 +941,9 @@ def agent_list():
         "calls": db.rows("""SELECT agent_calls.tool,agent_calls.created,agents.name FROM agent_calls
                             JOIN agents ON agents.id=agent_calls.agent_id ORDER BY agent_calls.created DESC LIMIT 30"""),
         "approvals": db.rows("""SELECT approvals.*,analyses.body,agents.name,contents.title FROM approvals
-                          JOIN analyses ON analyses.id=approvals.analysis_id
+                          LEFT JOIN analyses ON analyses.id=approvals.analysis_id
                           JOIN agents ON agents.id=approvals.agent_id
-                          JOIN contents ON contents.id=approvals.content_id ORDER BY approvals.created DESC LIMIT 30"""),
+                          LEFT JOIN contents ON contents.id=approvals.content_id ORDER BY approvals.created DESC LIMIT 30"""),
     }
 
 
