@@ -9,6 +9,14 @@ import urllib.request
 import uvicorn
 
 
+class DesktopServer(uvicorn.Server):
+    async def shutdown(self, sockets=None):
+        from .routines import close_presence_streams
+
+        close_presence_streams()
+        await super().shutdown(sockets=sockets)
+
+
 def open_panel(port):
     url = f"http://127.0.0.1:{port}/"
     with urllib.request.urlopen(url + "healthz", timeout=4) as response:
@@ -21,7 +29,7 @@ if __name__ == "__main__":
     port = int(os.environ.get("LGK_DESKTOP_PORT", "8765"))
     port_file = os.environ.get("LGK_DESKTOP_PORT_FILE")
     config = uvicorn.Config("lgk.app:application", host=host, port=port, access_log=False)
-    server = uvicorn.Server(config)
+    server = DesktopServer(config)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
