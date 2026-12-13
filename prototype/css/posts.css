@@ -111,6 +111,7 @@
 .stream-post:last-child { border-bottom: 0; }
 .stream-post > .avatar { width: 40px; height: 40px; }
 .post-content { min-width: 0; }
+.stream-post > .post-content:first-child { grid-column: 1 / -1; }
 .stream-post header { align-items: baseline; gap: 5px; font-size: 14px; line-height: 1.4; }
 .stream-post header > :is(a, span) { gap: 4px; max-width: 100%; }
 .stream-post header b { min-width: 0; overflow-wrap: anywhere; }

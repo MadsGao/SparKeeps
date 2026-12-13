@@ -2,6 +2,7 @@ import hashlib
 import json
 import secrets
 import time
+from typing import Literal
 
 import keyring
 from keyring.errors import KeyringError
@@ -105,24 +106,28 @@ def lgk_ping(ctx: Context) -> dict:
 
 
 @server.tool()
-def submit_content(url: str, ctx: Context, note: str | None = None) -> dict:
-    """投递用户已分享的作品链接。返回异步任务编号。"""
+def submit_content(url: str, ctx: Context, note: str | None = None,
+                   capture_mode: Literal["direct", "browser"] = "direct") -> dict:
+    """传 url 即可保存，视频按自动转写设置处理。browser 仅适用于新抖音视频。用 get_job_status 查询进度。"""
     agent = access(ctx, "submit_content", "submit")
-    return {"job_id": library.submit_url(url, agent["id"], note[:500] if note else None)}
+    return library.submission(library.submit_url(url, agent["id"], note[:500] if note else None,
+        capture_mode=capture_mode))
 
 
 @server.tool()
 def get_job_status(job_id: str, ctx: Context) -> dict:
-    """查询自己投递的作品是否已解析和转文案。"""
+    """查询自己的投递。state 仅表示解析，capture.state 表示信息、封面和文稿进度，原视频单独查看 capture.video。"""
     agent = access(ctx, "get_job_status", "submit")
-    row = db.one("SELECT * FROM jobs WHERE id=? AND json_extract(payload,'$.agent_id')=?", (job_id, agent["id"]))
+    row = library.receipt_job(job_id, agent["id"]) or db.one(
+        """SELECT * FROM jobs WHERE id=? AND kind='submit' AND json_extract(payload,'$.agent_id')=?
+           AND json_extract(payload,'$.id') IS NULL""", (job_id, agent["id"]))
     if not row:
         raise ValueError("找不到此 Agent 投递的任务。")
-    status = jobs.public(row)
-    if row["state"] == "done" and status["result"].get("content_id"):
+    status = library.receipt_status(job_id, row)
+    if row["state"] == "done" and (status["result"] or {}).get("content_id"):
         content_id = status["result"]["content_id"]
         stages = db.rows(
-            """SELECT * FROM jobs WHERE json_extract(payload,'$.id')=? AND kind IN ('process','analyze')
+            """SELECT * FROM jobs WHERE json_extract(payload,'$.id')=? AND kind IN ('process','analyze','cover','video')
                ORDER BY created DESC LIMIT 8""", (content_id,),
         )
         status["processing"] = [jobs.public(item) for item in stages]

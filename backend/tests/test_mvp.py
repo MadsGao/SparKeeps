@@ -255,7 +255,7 @@ def test_monitor_transcription_preference_and_share_reuse(database, monkeypatch)
         assert audio_only
         return mock_audio
 
-    async def transcribe(path, model):
+    async def transcribe(path, model, *, terms):
         assert path == mock_audio and model == "small"
         return segments
 

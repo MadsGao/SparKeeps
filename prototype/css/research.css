@@ -356,6 +356,7 @@ button.work-citation:hover { background: var(--ai-wash); }
 .video-paper .doc-bar { margin-top: 32px; padding: 22px 0 18px; display: grid; gap: 12px; }
 .doc-heading, .doc-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .doc-heading { min-height: 32px; }
+.doc-heading .transcript-state { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .doc-action:empty { display: none; }
 .doc-action .btn { font-weight: 400; color: var(--text-2); }
 .doc-heading h2 { font: 600 22px/1.45 var(--serif); margin-inline-end: auto; }
@@ -372,7 +373,6 @@ button.work-citation:hover { background: var(--ai-wash); }
 .video-paper .tp.now .tts { color: var(--ai); }
 @media (max-width: 600px) {
   .article.video-paper { margin: 16px calc(8px - var(--gutter)) 0; padding: 22px 16px 36px; }
-  .research:has(.rplayer.floating) .article.video-paper { padding-bottom: 180px; }
   .research.drawer-open:has(.rplayer.floating) .research-side { padding-bottom: 112px; }
   .video-paper .doc-tools { gap: 8px; }
   .video-paper .transcript-modes button { padding-inline: 8px; }

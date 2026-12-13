@@ -9,6 +9,32 @@ from . import db
 
 logger = logging.getLogger(__name__)
 previews = {}
+current_job = ContextVar("current_job", default=None)
+
+
+def remember_failure(code):
+    if code not in {"YTDLP_TIMEOUT","YTDLP_RATE_LIMIT","YTDLP_NETWORK","YTDLP_VERIFICATION",
+                    "YTDLP_DENIED","YTDLP_LOGIN","YTDLP_COOKIES","YTDLP_FETCH","PLATFORM_FETCH","PLATFORM_VERIFICATION"}:
+        code = "YTDLP_FETCH"
+    if job_id := current_job.get():
+        with db.connect(write=True) as connection:
+            connection.execute("UPDATE jobs SET first_error=coalesce(first_error,?) WHERE id=? AND state='running'", (code,job_id))
+
+
+def retry_due(connection, job, error_code, delay):
+    # Stagger only retries with the same platform and cause. First attempts
+    # and unrelated work always retain their own due time.
+    due = time.time() + delay
+    if not delay or job["kind"] != "submit":
+        return due
+    latest = connection.execute("""SELECT max(other.due) FROM jobs other
+        JOIN contents card ON card.id=json_extract(other.payload,'$.id')
+        JOIN contents current ON current.id=json_extract(?,'$.id')
+        WHERE other.kind='submit' AND other.state='queued' AND other.error_code=?
+        AND card.platform=current.platform AND other.first_error IS
+          (SELECT first_error FROM jobs WHERE id=?)""", (job["payload"],error_code,job["id"])).fetchone()[0]
+    return max(due, (latest or 0) + 2)
+
 model_preferences = ContextVar("model_preferences", default=None)
 
 
@@ -18,6 +44,11 @@ class JobError(Exception):
     message: str
     retry: bool = False
     wait: bool = False
+
+
+def require_content(connection, content_id):
+    if not connection.execute("SELECT 1 FROM contents WHERE id=?", (content_id,)).fetchone():
+        raise JobError("REMOVED", "作品已删除。")
 
 
 def enqueue(connection, kind, payload, dedupe=None):
@@ -41,6 +72,25 @@ def submit(kind, payload, dedupe=None):
         return enqueue(connection, kind, payload, dedupe)
 
 
+def finish_inactive_details(connection):
+    # Retire only the subscription's automatic request. Manual reads and
+    # independent process/share jobs on the same card keep their own lifetime.
+    connection.execute("""UPDATE jobs SET state='done', result='{"skipped":"inactive_subscription"}',
+            step=NULL,error=NULL,error_code=NULL,wait_account=NULL
+        WHERE kind='monitor_detail' AND state IN ('waiting','queued','running')
+          AND NOT coalesce(json_extract(payload,'$.manual'),0)
+          AND NOT EXISTS (SELECT 1 FROM active_monitor_cards WHERE id=json_extract(jobs.payload,'$.id'))""")
+
+
+def resume_account(platform, role):
+    with db.connect(write=True) as connection:
+        finish_inactive_details(connection)
+        connection.execute("""UPDATE jobs SET state='queued',due=0,error=NULL,error_code=NULL,wait_account=NULL
+            WHERE state='waiting' AND error_code IN ('LOGIN_REQUIRED','CHALLENGE')
+            AND wait_account=? AND (kind!='submit' OR EXISTS(SELECT 1 FROM submissions WHERE job_id=jobs.id))
+            AND (kind!='monitor' OR EXISTS(SELECT 1 FROM creators WHERE id=json_extract(jobs.payload,'$.id') AND paused=0))""", (platform + ":" + role,))
+
+
 def wake(connection, code):
     connection.execute(
         "UPDATE jobs SET state='queued',due=?,error=NULL,error_code=NULL "
@@ -61,12 +111,15 @@ def prepare_desktop_restart():
 def claim(kinds):
     if time.monotonic() < _update_pause_until:
         return None
+    order = "due,created"
+    if set(kinds) == {"video"}:
+        order = "coalesce(json_extract(payload,'$.manual'),1) DESC,due,created"
     placeholders = ','.join('?' for _ in kinds)
     with db.connect(write=True) as connection:
         row = connection.execute(
             f"""UPDATE jobs SET state='running',attempts=attempts+1,error=NULL,error_code=NULL,step=NULL
                WHERE id=(SELECT id FROM jobs WHERE state='queued' AND due<=?
-                   AND kind IN ({placeholders}) ORDER BY due,created LIMIT 1)
+                   AND kind IN ({placeholders}) ORDER BY {order},rowid LIMIT 1)
                RETURNING *""", (time.time(), *kinds)
         ).fetchone()
     return dict(row) if row else None
@@ -74,7 +127,7 @@ def claim(kinds):
 
 def progress(job_id, step):
     with db.connect(write=True) as connection:
-        connection.execute("UPDATE jobs SET step=? WHERE id=?", (step, job_id))
+        connection.execute("UPDATE jobs SET step=? WHERE id=? AND state='running'", (step, job_id))
 
 
 def public(job):
@@ -83,6 +136,8 @@ def public(job):
         "step": job["step"], "error_code": job["error_code"], "error": job["error"],
         "result": json.loads(job["result"]) if job["result"] else None,
         "created": job["created"],
+        **({"saved": True, "content_id": job["content_id"]} if job.get("content_id") else {}),
+        **({"first_error": job["first_error"]} if job.get("first_error") else {}),
     }
 
 
@@ -109,31 +164,51 @@ async def work(handlers, schedule=None):
 
         state, error_code, error, result, delay = "done", None, None, None, 0
         payload = json.loads(job["payload"])
+        account = None
+        task_token = current_job.set(job["id"])
         token = model_preferences.set({"default_only": payload.get("default_api", False)})
         try:
             result = await handlers[job["kind"]](job["id"], payload)
         except JobError as exc:
             error_code, error = exc.code, exc.message
             state = "waiting" if exc.wait else "failed"
+            if exc.code in {"LOGIN_REQUIRED","CHALLENGE"} and job["kind"] not in {"login","youtube_login"}:
+                owner = payload.get("platform")
+                if not owner and payload.get("id"):
+                    table = "creators" if job["kind"] == "monitor" else "contents"
+                    owner = (db.one(f"SELECT platform FROM {table} WHERE id=?", (payload["id"],)) or {}).get("platform")
+                if owner:
+                    account = owner + (":owner" if job["kind"] == "metrics" else ":scout")
+                    state = "waiting"
+            if exc.code == "VIDEO_YIELD":
+                state = "queued"
             if exc.retry and job["attempts"] < 3:
                 state, delay = "queued", 5 * 2 ** job["attempts"]
         except Exception as exc:
             logger.error("Task %s failed (%s)", job["kind"], type(exc).__name__)
             state, error_code, error = "failed", "TASK_FAILED", "任务执行失败，请重试。"
         finally:
+            current_job.reset(task_token)
             model_preferences.reset(token)
             previews.pop(job["id"], None)
         with db.connect(write=True) as connection:
             connection.execute(
-                """UPDATE jobs SET state=?,error_code=?,error=?,result=?,due=?,
-                          attempts=CASE WHEN ?='waiting' THEN attempts-1 ELSE attempts END
+                """UPDATE jobs SET state=?,error_code=?,error=?,result=?,due=?,wait_account=?,
+                          attempts=CASE WHEN ? THEN attempts-1 ELSE attempts END
                    WHERE id=? AND state='running'""",
-                (state, error_code, error, db.pack(result), time.time() + delay, state, job["id"]),
+                (state, error_code, error, db.pack(result), retry_due(connection, job, error_code, delay), account,
+                 state == "waiting" or error_code == "VIDEO_YIELD", job["id"]),
             )
 
 
 def reset_interrupted():
     with db.connect(write=True) as connection:
+        finish_inactive_details(connection)
+        # A monitor can commit its feed before work() gets to its final UPDATE.
+        connection.execute("""UPDATE jobs SET state='done',error_code=NULL,error=NULL,wait_account=NULL,
+                result=json_object('new_count',r.new_count)
+            FROM monitor_runs r WHERE jobs.kind='monitor' AND jobs.state='running'
+                AND jobs.id=r.id AND r.error IS NULL""")
         connection.execute(
             "UPDATE jobs SET state='queued',due=?,attempts=max(attempts-1,0) WHERE state='running'",
             (time.time(),),

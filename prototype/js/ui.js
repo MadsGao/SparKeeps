@@ -37,6 +37,13 @@ const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Mat
 const avatar = (c, fallbackOnError = false) => `<span class="avatar" aria-hidden="true" style="background:linear-gradient(135deg,hsl(${c.hue} 45% 62%),hsl(${c.hue + 40} 35% 34%))">
   ${esc(Array.from(c.name?.trim() || "")[0] || "")}${c.avatar ? `<img src="${esc(c.avatar)}" alt=""${fallbackOnError ? ' onerror="this.remove()"' : ""}>` : ""}</span>`;
 const src = (c, ago) => `<span class="src">${pfIcon(c.pf)}<span>${esc(c.name)}</span>${ago ? `<span class="sep"></span><time>${ago}</time>` : ""}</span>`;
+function pendingWithoutAuthor(f, c) {
+  return Boolean(f.link_pending && !c.name?.trim());
+}
+function workSource(f, c) {
+  if (!pendingWithoutAuthor(f, c)) return avatar(c) + src(c, f.ago);
+  return `<span class="src">${pfIcon(c.pf)}${f.ago ? `<time>${esc(f.ago)}</time>` : ""}</span>`;
+}
 const tagList = (t) => t.map((x) => `<span class="tag">${esc(x)}</span>`).join("");
 const KIND = { xpost: "X 帖子", article: "X 文章", video: "视频", text: "帖子", image: "图文" };
 
@@ -64,14 +71,29 @@ function workTitle(value) {
 }
 
 function transcriptStatus(f) {
-  const task = f.jobs?.find((job) => job.kind === "process");
-  if (task?.state === "queued") return '<span role="status" class="muted">文稿排队中</span>';
-  if (task?.state === "running") return `<span role="status" class="muted">${esc(task.step || "正在准备完整文稿")}</span>`;
-  if (task?.error_code === "ASR_NOT_CONFIGURED") return `<span class="muted">${esc(task.error)}</span>
-    <a class="btn sm" href="#/settings?section=asr">启用本地转写</a>`;
-  if (task?.state === "failed" || task?.state === "waiting") return `<span class="muted">${esc(task.error || "生成文稿失败")}</span>
-    <button class="btn sm" onclick="retryJob('${task.id}')">重试</button>`;
-  return `<button class="btn sm" onclick="contentAction('${f.id}','transcribe')">生成完整文稿</button>`;
+  const status = text => `<span role="status" class="muted transcript-state">${esc(text)}</span>`;
+  const tasks = '<button class="btn sm" onclick="openTaskList()">查看任务</button>';
+  if (f.link_pending || f.card_only) {
+    return status(f.capture?.info?.error || "链接已保存，等待补全作品信息。") + tasks;
+  }
+  // The recent-job list is capped. The capture stage tracks this work independently.
+  const task = f.capture?.transcript || f.jobs?.find(job => job.kind === "process");
+  if (task?.state === "queued") return status("文稿排队中");
+  if (task?.state === "running") return status(task.step || "正在准备完整文稿");
+  if (task?.state === "off") {
+    return `<button class="btn sm" onclick="contentAction('${f.id}','transcribe')">生成完整文稿</button>`;
+  }
+  if (task?.state !== "failed" && task?.state !== "waiting") return status("尚未安排转写");
+  const reason = status(task.error || "暂时无法生成文稿");
+  if (task.error_code === "ASR_NOT_CONFIGURED") {
+    return reason + '<a class="btn sm" href="#/settings?section=asr">启用本地转写</a>';
+  }
+  if (task.error_code === "DOWNLOAD_RESTRICTED" && task.id) {
+    return status("上次未获取音轨") + `<button class="btn sm" onclick="retryJob('${task.id}')">重试转写</button>`;
+  }
+  if (!task.id || ["LOGIN_REQUIRED", "CHALLENGE", "PLATFORM_DENIED"].includes(task.error_code)
+      || task.error_code?.startsWith("COMPONENT_")) return reason + tasks;
+  return reason + `<button class="btn sm" onclick="retryJob('${task.id}')">重试转写</button>`;
 }
 
 // 媒体：视频封面、图文首图、纯文字帖的正文。纯文字帖不用占位图

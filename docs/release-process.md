@@ -4,7 +4,8 @@
 
 ## 构建
 
-- 用 uv sync 准备 Python 环境，并按 start.sh 准备 Chromium。
+- 用 uv sync 准备锁定的 Python 环境。公开构建只从 desktop/capture_components.py 指定的 Chrome for Testing 官方 HTTPS 地址下载 mac-arm64 原始 ZIP，拒绝跳转，先验证大小及 SHA-256，再用 ditto 解压，按 backend/lgk/runtime_integrity.py 的独立固定值核对目录树、架构、版本、驱动配对和签名类型。源码启动和本地构建使用同源的独立版本目录。
+- 此版本浏览器只有链接器临时签名，接受依据是预先审查的官方包和目录摘要，不表示 Google 签名或 Apple 公证。发行签名必须严格通过，Node 始终单独验证。升级时先独立复核上游来源、原包、目录、身份和驱动锁，再评审固定值变更。不得从待发布的目录反推白名单。发布前复测安装、跨归档复用、损坏拒绝、隔离启动以及实际系统安全提示。
 - 从 Sparkle 官方 Release 取 2.10.1 的 Sparkle-2.10.1.tar.xz，解到 dist/sparkle-2.10.1。
 - 用 Sparkle generate_keys 的 --account com.madsgao.lingganku 建立专用签名身份。通过 Keychain 保管私钥，将独立恢复备份保存在受保护的位置。
 - 执行 `SPARKEEPS_PUBLIC_BUILD=1 sh desktop/build.sh`。公开包使用 CPython 3.12、锁定的基础依赖和独立构建的 FFmpeg。三个功能归档输出至 dist/light-构建号。将同一次构建的归档、DMG 和校验文件一起上传至对应版本，应用内清单绑定其 SHA-256。测试源可以在隔离服务中用 LGK_COMPONENT_MANIFEST 和 LGK_COMPONENT_ROOT 指定不同清单及安装目录。基础包及组件最低 macOS 13.5。

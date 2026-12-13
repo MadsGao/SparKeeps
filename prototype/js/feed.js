@@ -258,10 +258,10 @@ function listMode(list, from = feedState.history ? "history" : "today", selected
     <article class="lrow${f.kind === "xpost" && !f.cover ? " post-no-cover" : ""}${i === selected ? " sel" : ""}" data-feed-id="${f.id}">
       <a class="lmedia" href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')" aria-label="${esc(workTitle(f.title))}">
         ${f.kind === "text" ? `<div class="ltext serif">${esc(previewText(f.summary || f.title, 90))}</div>` : media(f)}</a>
-      <div class="lbody"><span class="lkind"><span class="kind">${KIND[f.kind]}</span>${["today","history"].includes(from) ? "" : sharedNote(f)}</span>
+      <div class="lbody"><span class="lkind"><span class="kind">${f.link_pending ? "链接已保存 · 待补全" : KIND[f.kind]}</span>${["today","history"].includes(from) ? "" : sharedNote(f)}</span>
         <h3 class="serif"><a href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')">${esc(workTitle(f.title))}</a></h3>
         ${f.brief && f.kind !== "xpost" ? `<p>${esc(previewText(f.brief, 110))}</p>` : f.noteTopics?.length ? `<p>${tagList(f.noteTopics.slice(0, 2))}</p>` : ""}
-        <div class="lfoot">${avatar(c)}${src(c, f.ago)}${n ? `<span class="mine-count">${ic("pen")}${n} 条灵感</span>` : ""}</div></div>
+        <div class="lfoot">${workSource(f, c)}${n ? `<span class="mine-count">${ic("pen")}${n} 条灵感</span>` : ""}</div></div>
       <div class="lacts">${feedItemActions(f, from)}</div>
     </article>`; }).join("")}</div>`;
 }
@@ -302,7 +302,8 @@ function masonry(list, from = feedState.history ? "history" : "today") {
       <a class="mcard-link" href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')">
         <div class="m-body">${masonryMedia(f)}<h3 class="serif">${esc(workTitle(f.title))}</h3></div>
         <div class="m-meta">
-          <div class="m-author">${avatar(c, true)}${pfIcon(c.pf)}<span title="${esc(c.name)}">${esc(c.name)}</span></div>
+          <div class="m-author">${pendingWithoutAuthor(f, c) ? pfIcon(c.pf) :
+            `${avatar(c, true)}${pfIcon(c.pf)}<span title="${esc(c.name)}">${esc(c.name)}</span>`}</div>
           <div class="m-source">${f.ago ? `<time>${esc(f.ago)}</time>` : ""}${["today","history"].includes(from) ? "" : sharedNote(f)}</div>
         </div>
       </a>

@@ -14,5 +14,9 @@ done
 uv sync --quiet --locked --no-dev
 export PYTHONPATH="$PWD/backend"
 export PLAYWRIGHT_BROWSERS_PATH="${LGK_DATA:-$PWD/data}/browser-engines"
-.venv/bin/python -m playwright install chromium --no-shell
+if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+    PLAYWRIGHT_BROWSERS_PATH="$(.venv/bin/python desktop/capture_components.py "$PLAYWRIGHT_BROWSERS_PATH")"
+else
+    .venv/bin/python -m playwright install chromium --no-shell
+fi
 .venv/bin/python -m lgk

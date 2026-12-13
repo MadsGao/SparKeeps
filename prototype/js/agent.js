@@ -61,6 +61,7 @@ document.addEventListener("keydown", event => {
   }
 }, true);
 function agentJob(job) {
+  if (job.kind === "submit" && job.state === "done") job = { ...job, step: "链接已保存", error: "作品信息已获取" };
   const style = { done: "done", running: "run", failed: "fail" }[job.state] || "";
   const icon = { done: "checkCircle", failed: "x" }[job.state] || "circle";
   return `<div class="log ${style}"><span class="log-ic">${ic(icon)}</span><div><b>${esc(job.step || jobTitle[job.kind] || job.kind)}</b><span>${esc(job.error || jobState[job.state])}</span></div>
@@ -89,8 +90,9 @@ function openAgentSetup() {
   openOverlay(`<form class="intake" onsubmit="event.preventDefault(); createAgent(this)">
     <h3 class="serif">接入新的 Agent</h3>
     <label class="input"><input name="name" required maxlength="80" placeholder="Agent 名称" aria-label="Agent 名称"></label>
-    <label><input type="checkbox" name="read"> 允许读取灵感和整体数据</label>
-    <label><input type="checkbox" name="analysis"> 允许写入 AI 分析</label>
+    <label class="ik-local"><input type="checkbox" name="read"> 允许读取文稿、灵感和整体数据</label>
+    <label class="ik-local"><input type="checkbox" name="analysis"> 允许写入 AI 分析</label>
+    <p class="muted">Agent 只需投递链接，视频会按自动转写设置处理。</p>
     <div class="ik-foot"><button type="button" class="btn ghost" onclick="closeOverlay()">取消</button><button class="btn primary">生成投递令牌</button></div>
   </form>`, "intake-sheet");
   $(".sheet input[name='name']")?.focus();

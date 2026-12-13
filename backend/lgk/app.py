@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import routines, douyin_cli, components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, platforms, releases, speech, work_ai
+from . import routines, douyin_cli, components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, platforms, releases, speech, video_downloads, work_ai
 
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines"))
 os.environ.setdefault("HF_HOME", str(db.DATA / "hf"))
@@ -20,6 +20,7 @@ ASSETS = db.ROOT / "prototype"
 async def browser_login(job_id, payload):
     result = await platforms.login(job_id, payload)
     platform, role = payload["platform"], payload["role"]
+    jobs.resume_account(platform, role)
     if role == "owner":
         for days in (7, 30):
             jobs.submit("metrics", {"platform": platform, "days": days, "summary_only": days == 7}, f"metrics:{platform}:{days}")
@@ -37,17 +38,24 @@ async def lifespan(app):
     with (db.DATA / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         db.initialize()
+        library.recover_links()
+        platforms.clean_interrupted()
         jobs.reset_interrupted()
+        await asyncio.to_thread(video_downloads.reclaim_removed)
+        await asyncio.to_thread(components.resume_ready)
         async with agents.server.session_manager.run():
             tasks = [
                 asyncio.create_task(routines.tick()),
                 asyncio.create_task(jobs.work({
-                    "submit": library.resolve_job, "monitor": library.monitor, "monitor_detail": library.monitor_detail, "brief": library.brief,
-                    "process": library.process, "cover": covers.fetch, "gallery": covers.gallery, "analyze": library.analyze,
+                    "monitor": library.monitor, "monitor_detail": library.monitor_detail, "brief": library.brief,
+                    "gallery": covers.gallery, "analyze": library.analyze,
                     "selection": library.selected_analysis, "metrics": metrics.refresh, "local": speech.local,
                 }, schedule)),
                 asyncio.create_task(jobs.work({"iris_routine": routines.execute, "douyin_routine": douyin_cli.daily})),
-                asyncio.create_task(jobs.work({"video": library.video})),
+                *(asyncio.create_task(jobs.work({"submit": library.resolve_job})) for _ in range(2)),
+                *(asyncio.create_task(jobs.work({"process": library.process})) for _ in range(2)),
+                asyncio.create_task(jobs.work({"cover": covers.fetch})),
+                *(asyncio.create_task(jobs.work({"video": library.video})) for _ in range(3)),
                 asyncio.create_task(jobs.work({"image_text": image_text.recognize, "article_video": article_video.transcribe})),
                 *(asyncio.create_task(jobs.work({"work_document": work_ai.generate})) for _ in range(3)),
                 asyncio.create_task(jobs.work({"work_chat": work_ai.answer})),
@@ -112,6 +120,7 @@ def agent_setup(request: Request):
 在同一台 Mac 连接 {request.base_url}mcp，使用 Streamable HTTP。
 请求头 Authorization 设为 Bearer 加上用户交付的专属令牌。
 先调用 lgk_ping。用户私信分享作品时，提取作品链接调用 submit_content。
+只传 url 即可保存。视频按自动转写设置处理，平台拒绝访问时停止。读取文稿还需读取资料权限。
 可以使用 get_job_status 查询解析、转写与分析是否完成。
 只投递用户指定会话中的分享链接，备注可选。
 """

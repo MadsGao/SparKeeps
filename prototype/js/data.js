@@ -31,9 +31,9 @@ async function loadFavoriteWorks() {
     if (rows.length < 100) return works;
   }
 }
-const jobState = { queued: "排队中", running: "处理中", waiting: "等待配置", failed: "失败", done: "已完成" };
-const jobTitle = { submit: "投递链接", process: "转写文案", monitor: "检查博主", install: "启用本地转写",
-  login: "账号登录", youtube_login: "YouTube 授权", analyze: "AI 整理与分析", cover: "获取视频封面", gallery: "缓存小红书图集", image_text: "识别图中文字",
+const jobState = { queued: "排队中", running: "处理中", waiting: "等待处理", failed: "失败", done: "已完成" };
+const jobTitle = { component: "安装组件", submit: "补全作品信息", process: "生成文稿", monitor: "检查博主", install: "启用本地转写",
+  login: "账号登录", youtube_login: "YouTube 授权", analyze: "AI 整理与分析", cover: "缓存封面", gallery: "缓存小红书图集", image_text: "识别图中文字",
   local: "转写本地文件", brief: "生成简介", monitor_detail: "读取订阅作品", metrics: "更新创作数据", video: "加载视频", selection: "分析选中文字",
   work_document: "生成作品摘要或文稿", work_chat: "回答作品问题" };
 
@@ -163,12 +163,12 @@ function setConnectedAgents(state) {
   D.agents = state.agents.filter((agent) => !agent.revoked);
 }
 async function loadSettings() {
-  const [accounts, asr, llm, cache, agents, reading, xApi] = await Promise.all([
-    request("/accounts"), request("/settings/asr"), request("/settings/llm"), request("/settings/cache"),
+  const [accounts, asr, llm, video, agents, reading, xApi] = await Promise.all([
+    request("/accounts"), request("/settings/asr"), request("/settings/llm"), request("/settings/video"),
     request("/agents"), request("/settings/reading"), request("/settings/x-api"),
   ]);
   setConnectedAgents(agents);
-  D.settings = { accounts, asr, llm, cache, reading, xApi };
+  D.settings = { accounts, asr, llm, video, reading, xApi };
 }
 let researchRequest = null;
 let researchLoadError = null;
@@ -336,8 +336,13 @@ function followJob(id, finish, update, { promptForComponents = true } = {}) {
     for (;;) {
       job = await request("/jobs/" + id);
       if (job.state === "waiting" && (job.error_code?.startsWith("COMPONENT_") || job.error_code === "ASR_NOT_CONFIGURED")) {
+        if (captureWaits(job)) {
+          await refreshActiveJobs();
+          if (promptForComponents && !S.get("browser-later",false)) await paintCapture(true);
+          break;
+        }
         if (!promptForComponents) {
-          job = { ...job, error: "播放原片需要采集组件。可点击视频播放按钮安装后继续。" };
+          job = { ...job, error: "播放原片需要浏览器组件。可点击视频播放按钮安装后继续。" };
           break;
         }
         if (await resumeComponentJob(job, update)) continue;
@@ -359,7 +364,7 @@ async function chooseComponent(group, preferred) {
   const dialog = document.createElement("dialog");
   dialog.className = group === "asr" ? "component-prompt" : "component-prompt capture-prompt";
   dialog.setAttribute("aria-labelledby", "component-prompt-title");
-  dialog.innerHTML = `<form method="dialog"><h3 id="component-prompt-title">${models.length ? "启用本地转写" : "下载采集组件"}</h3>
+  dialog.innerHTML = `<form method="dialog"><h3 id="component-prompt-title">${models.length ? "启用本地转写" : "下载浏览器组件"}</h3>
     <p>${models.length ? "模型保存在这台 Mac，下载后可离线转写。" : "所有平台共用一次下载，各自保留登录状态。"}</p>
     ${models.length ? '<label>转写模型 <select></select></label>' : ""}
     <p class="muted" role="status"></p><button class="btn" value="later">暂不</button>

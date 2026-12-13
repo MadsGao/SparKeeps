@@ -1,5 +1,8 @@
 import json
+import subprocess
+from functools import lru_cache
 from hashlib import sha256
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
@@ -15,10 +18,34 @@ AVATAR_HOSTS = {
 }
 
 
+@lru_cache(maxsize=2048)
+def decoded(path, fingerprint):
+    try:
+        raw = path.read_bytes()
+        if not (raw.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) or
+                (raw.startswith(b"RIFF") and raw[8:12] == b"WEBP")):
+            return False
+        probe = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-nostdin",
+                                "-protocol_whitelist", "file,pipe", "-f", "image2pipe", "-i", "pipe:0",
+                                "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo", "-"],
+                               input=raw, capture_output=True, timeout=5)
+        return not probe.returncode and bool(probe.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def valid_image(path):
+    try:
+        info = path.stat()
+        return 0 < info.st_size <= 4 * 1024**2 and decoded(path, (info.st_ino, info.st_size, info.st_mtime_ns))
+    except OSError:
+        return False
+
+
 def local_image(folder, key):
     for extension, mime in FORMATS.items():
         path = db.DATA / folder / f"{key}.{extension}"
-        if path.is_file():
+        if path.is_file() and (folder != "covers" or valid_image(path)):
             return path, mime
     return None
 
@@ -37,7 +64,7 @@ def cached_avatar_url(url):
 
 
 def with_local_images(content):
-    if (content["platform"] == "douyin" or (content["platform"] == "bilibili" and content["kind"] == "video")) and local_cover(content["id"]):
+    if local_cover(content["id"]):
         content["cover"] = f"/api/v1/contents/{content['id']}/cover"
     if content["platform"] == "xhs" and content["kind"] == "image":
         def cached(url):
@@ -98,53 +125,53 @@ async def gallery(job_id, payload):
 
 
 async def fetch(job_id, payload):
-    content = db.one("""SELECT id,url,external_id,cover,author_avatar,platform,card_only,kind FROM contents
-                     WHERE id=? AND (platform='douyin' OR (platform='bilibili' AND kind='video'))""",
-                     (payload["id"],))
+    content = db.one("SELECT * FROM contents WHERE id=?", (payload["id"],))
     if not content:
         return
-    key = content["id"]
-    if content["platform"] == "bilibili":
-        if local_cover(key):
-            return
-        jobs.progress(job_id, "获取 B 站封面")
-        url = platforms.bilibili_image(content["cover"])
-        referer = "https://www.bilibili.com/"
-        if url and await download("covers", key, url, referer):
-            return
-        post = await platforms.get_content(content["url"])
-        url = platforms.bilibili_image(post.cover)
-        if not url or not await download("covers", key, url, referer):
-            raise jobs.JobError("COVER_UNAVAILABLE", "暂时无法获取 B 站封面。", retry=True)
-        with db.connect(write=True) as connection:
-            connection.execute("UPDATE contents SET cover=? WHERE id=?", (url, key))
-        return
-    url = platforms.douyin_image(content["cover"])
-    avatar = content["author_avatar"]
-    jobs.progress(job_id, "获取作品图片")
-    cached_cover = local_cover(key) or (url and await download("covers", key, url, "https://www.douyin.com/"))
-    if content["card_only"] or content["kind"] != "video":
-        if not cached_cover:
-            raise jobs.JobError("COVER_UNAVAILABLE", "抖音暂未返回可用的作品封面。", retry=True)
-        return
-    if not cached_cover or not avatar:
+    key, platform = content["id"], content["platform"]
+    if payload.get("avatar"):
         post = await platforms.douyin_page(content["url"], content["external_id"])
-        avatar = post.author_avatar or avatar
-        if not cached_cover:
-            url = platforms.douyin_image(post.cover)
-            cached_cover = url and await download("covers", key, url, "https://www.douyin.com/")
-    await cache_avatar("douyin", avatar)
-    with db.connect(write=True) as connection:
-        connection.execute("UPDATE contents SET cover=coalesce(?,cover),author_avatar=coalesce(?,author_avatar) WHERE id=?",
-                           (url if cached_cover else None, avatar, key))
-    if not cached_cover:
-        raise jobs.JobError("COVER_UNAVAILABLE", "抖音暂未返回可用的作品封面。")
+        if not db.one("SELECT 1 FROM contents WHERE id=?", (key,)):
+            return
+        await cache_avatar(platform, post.author_avatar)
+        with db.connect(write=True) as connection:
+            connection.execute("UPDATE contents SET author_avatar=coalesce(author_avatar,?) WHERE id=?",
+                               (post.author_avatar, key))
+        return
+    if local_cover(key):
+        return
+    jobs.progress(job_id, "缓存封面")
+    domains = {"youtube": "ytimg.com", "bilibili": "hdslb.com", "xhs": "xhscdn.com", "x": "twimg.com"}
+    referer = "https://www." + platforms.DOMAINS[platform][0] + "/"
+    source = content["cover"]
+    for attempt in range(2):
+        if attempt:
+            if not db.one("SELECT 1 FROM contents WHERE id=?", (key,)):
+                return
+            if content["card_only"]:
+                break
+            post = (await platforms.douyin_page(content["url"], content["external_id"])
+                    if platform == "douyin" else await platforms.get_content(content["url"]))
+            if not db.one("SELECT 1 FROM contents WHERE id=?", (key,)):
+                return
+            if post.external_id != content["external_id"]:
+                break
+            source = post.cover
+        url = (platforms.douyin_image(source) if platform == "douyin"
+               else platforms.cdn_image(source, domains[platform]))
+        if url and await download("covers", key, url, referer):
+            with db.connect(write=True) as connection:
+                connection.execute("UPDATE contents SET cover=? WHERE id=?", (url, key))
+            return
+    raise jobs.JobError("COVER_UNAVAILABLE", "暂未获得可解码的作品封面。", retry=True)
 
 
 async def download(folder_name, key, url, referer=None):
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             async with client.stream("GET", url, headers={"Referer": referer} if referer else None) as response:
+                if folder_name == "covers":
+                    platforms.check_access(response.status_code)
                 if not response.is_success:
                     return False
                 mime = response.headers.get("content-type", "").split(";", 1)[0]
@@ -163,7 +190,17 @@ async def download(folder_name, key, url, referer=None):
                     if size:
                         temp.close()
                         target = folder / f"{key}.{extension}"
-                        target.hardlink_to(temp.name)
+                        if folder_name == "covers":
+                            incoming = Path(temp.name)
+                            if not valid_image(incoming):
+                                return False
+                            with db.connect(write=True) as connection:
+                                jobs.require_content(connection, key)
+                                if not local_cover(key):
+                                    target.unlink(missing_ok=True)
+                                    target.hardlink_to(incoming)
+                        else:
+                            target.hardlink_to(temp.name)
                         return True
     except (httpx.HTTPError, FileExistsError):
         return bool(local_image(folder_name, key))

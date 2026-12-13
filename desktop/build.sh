@@ -48,9 +48,8 @@ if [ "${SPARKEEPS_PUBLIC_BUILD:-0}" = 1 ]; then
     "$python" desktop/build_components.py "$resources"
 else
     rsync -a --exclude __pycache__ "$packages/" "$resources/python/lib/$version/site-packages/"
-    for browser in data/browser-engines/chromium-* data/browser-engines/ffmpeg-*; do
-        rsync -a "$browser" "$resources/browser-engines/"
-    done
+    browser="$(PYTHONPATH="$PWD/backend" "$python" desktop/capture_components.py data/browser-engines)"
+    rsync -a --exclude DEPENDENCIES_VALIDATED "$browser/" "$resources/browser-engines/"
 fi
 if [ "${SPARKEEPS_PUBLIC_BUILD:-0}" = 1 ]; then
     ffmpeg="$PWD/dist/ffmpeg-source/runtime"
