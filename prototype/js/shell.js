@@ -133,7 +133,100 @@ window.addEventListener("storage", event => {
 });
 
 let activeJobs = [], fetchingJobs = false;
+let waitingCount = null, savedWaiting = null, captureOpen = false, captureError = "";
+function captureWaits(job) {
+  return job.state === "waiting" && ["COMPONENT_CAPTURE", "COMPONENT_DRIVER"].includes(job.error_code);
+}
+function hideCapture() {
+  S.set("browser-later", true);
+  captureOpen = false;
+  $("#browser-download")?.remove();
+  $("#task-summary")?.focus({preventScroll:true});
+}
+async function downloadCapture(button) {
+  button.disabled = true;
+  captureError = "";
+  try {
+    const task = await request("/components/capture/install", "POST");
+    await refreshActiveJobs();
+    followJob(task.job_id, async job => {
+      captureError = job.error || "";
+      if (job.state === "done") {
+        S.set("browser-later", false);
+        toast("浏览器组件已就绪");
+      }
+      await refreshActiveJobs();
+    });
+  } catch (error) {
+    captureError = error.message;
+    await refreshActiveJobs();
+  }
+}
+function captureSummary(waits) {
+  const labels = new Map([
+    ["monitor", "博主监测"], ["login", "账号登录"], ["metrics", "创作数据更新"],
+    ["video", "视频加载"], ["process", "文稿处理"], ["monitor_detail", "订阅作品补全"],
+    ["cover", "封面获取"], ["brief", "简介生成"], ["article_video", "文章视频转写"],
+  ]);
+  let saved = 0;
+  const counts = new Map();
+  for (const job of waits) {
+    if (job.kind === "submit") { saved++; continue; }
+    const label = labels.get(job.kind) ?? "其他";
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  const pending = Array.from(counts, ([label, n]) => `${n} 个${label}任务`).join("、");
+  const links = saved ? `${saved} 条链接已保存` : "";
+  const text = pending ? `${links ? links + "，另有 " : ""}${pending}等待处理` : links;
+  return { saved, text: text ? text + "。" : "" };
+}
+async function paintCapture(explicit = false) {
+  const waits = activeJobs.filter(captureWaits);
+  const count = waits.length;
+  const { saved, text } = captureSummary(waits);
+  if (explicit || (savedWaiting !== null && saved > savedWaiting && !S.get("browser-later", false))) captureOpen = true;
+  savedWaiting = saved;
+  waitingCount = count;
+  if (!count || !captureOpen) {
+    if (!count) captureOpen = false;
+    $("#browser-download")?.remove();
+    return;
+  }
+  const parts = await request("/components");
+  if (!captureOpen || !waitingCount) return;
+  const bytes = ["driver","browser"].reduce((sum,key) => {
+    const item = parts[key];
+    return sum + (item && !item.installed ? Math.max(0,item.bytes-item.downloaded) : 0);
+  },0);
+  let panel = $("#browser-download");
+  if (!panel) {
+    panel = document.createElement("aside");
+    panel.id = "browser-download";
+    panel.setAttribute("aria-label","任务中心");
+    panel.innerHTML = '<strong></strong><p class="muted" role="status"></p><details hidden><summary>其他任务</summary><div></div></details><footer><button class="btn sm" onclick="hideCapture()">稍后</button><button class="btn primary sm" onclick="downloadCapture(this)"></button></footer>';
+    document.body.append(panel);
+  }
+  const installing = activeJobs.find(j => j.kind === "component" && j.capture);
+  $("strong",panel).textContent = `有 ${count} 个任务需要浏览器组件`;
+  const status = text + (captureError || installing?.step || "安装后自动继续，其他任务照常进行。");
+  const message = $("p",panel);
+  if (message.textContent !== status) message.textContent = status;
+  const others = activeJobs.filter(j => !captureWaits(j) && j !== installing);
+  $("details",panel).hidden = !others.length;
+  $("details div",panel).textContent = others.map(j => taskLabel(j) + " · " + jobState[j.state]).join("、");
+  const action = $(".primary",panel);
+  action.disabled = !!installing;
+  action.textContent = installing ? "正在安装…" : `${captureError ? "重试" : "下载"} · ${(bytes/1048576).toFixed(1)} MiB`;
+}
 function taskLabel(job) {
+  if (captureWaits(job)) return "等待浏览器组件";
+  if (job.error_code === "ASR_NOT_CONFIGURED") return "等待启用本地转写";
+  if (job.error_code === "PLATFORM_DENIED") return "平台拒绝读取";
+  if (job.error_code === "PLATFORM_RATE_LIMIT") return "访问过于频繁";
+  if (["PLATFORM_VERIFICATION", "ACCESS_UNCONFIRMED"].includes(job.error_code)) return "访问状态待确认";
+  if (job.error_code === "COMPONENT_SIGNATURE") return "组件未通过安全校验";
+  if (job.wait_account) return (PLATFORM[job.wait_account.split(":")[0]] || "") +
+    (job.error_code === "CHALLENGE" ? " 等待验证" : " 等待登录");
   return (job.state === "running" && job.step) || jobTitle[job.kind] || "后台任务";
 }
 function paintActiveJobs() {
@@ -150,20 +243,52 @@ function paintActiveJobs() {
     }
   }
   const list = $("#active-job-list");
-  if (list) list.innerHTML = activeJobs.map(job =>
-    `<p><strong>${esc(taskLabel(job))}</strong> · ${esc(jobState[job.state])}${job.title ? "<br>" + esc(job.title) : ""}</p>`
-  ).join("") || "<p>当前没有进行中的任务</p>";
+  if (!list) return;
+  const waits = activeJobs.filter(captureWaits);
+  const componentSummary = waits.length ?
+    `<p><strong>等待浏览器组件</strong><br>${esc(captureSummary(waits).text)}</p>` : "";
+  const rows = componentSummary + activeJobs.filter(job => !captureWaits(job)).map(job => {
+    const label = job.kind === "submit" ? "链接已保存 · " + taskLabel(job) : taskLabel(job);
+    const account = job.wait_account && ["LOGIN_REQUIRED", "CHALLENGE"].includes(job.error_code) ?
+      '<a class="btn sm" href="#/settings?section=accounts" onclick="closeOverlay()">前往账号连接</a>' : "";
+    const original = /^https?:\/\//i.test(job.url) && ["PLATFORM_DENIED", "PLATFORM_VERIFICATION", "ACCESS_UNCONFIRMED", "COMPONENT_SIGNATURE"].includes(job.error_code) ?
+      `<a class="btn sm" href="${esc(job.url)}" target="_blank" rel="noopener noreferrer">打开原链接</a>` : "";
+    const retry = job.state === "failed" && !["PLATFORM_DENIED", "COMPONENT_SIGNATURE"].includes(job.error_code) ?
+      `<button class="btn sm" onclick="retryJob('${job.id}')" aria-label="重试${esc(label)}">重试</button>` : "";
+    const error = job.error_code === "PLATFORM_VERIFICATION" ? "上次未能读取作品，原因未确认。请打开原链接查看。" : job.error;
+    return `<p><strong>${esc(label)}</strong> · ${esc(jobState[job.state])}
+      ${job.title ? "<br>" + esc(job.title) : ""}${error ? "<br>" + esc(error) : ""} ${original} ${account} ${retry}</p>`;
+  }).join("") || "<p>当前没有进行中的任务</p>";
+  const transcription = activeJobs.some(j => j.error_code === "ASR_NOT_CONFIGURED") ?
+    '<a class="btn sm" href="#/settings?section=asr" onclick="closeOverlay()">启用本地转写</a>' : "";
+  const html = transcription + rows;
+  if (list.rendered !== html) {
+    list.innerHTML = html;
+    list.rendered = html;
+  }
 }
 function openTaskList() {
-  openOverlay('<h3 class="serif">后台任务</h3><div id="active-job-list"></div><button class="btn" onclick="closeOverlay()">关闭</button>', "intake-sheet");
+  if (activeJobs.length && activeJobs.every(captureWaits)) return run(() => paintCapture(true));
+  const install = activeJobs.some(captureWaits) ? '<button class="btn sm" onclick="closeOverlay();paintCapture(true)">查看浏览器组件</button>' : "";
+  openOverlay(`<h3 class="serif">后台任务</h3><div id="active-job-list"></div>${install}<button class="btn" onclick="closeOverlay()">关闭</button>`, "intake-sheet");
   paintActiveJobs();
 }
 async function refreshActiveJobs() {
   if (fetchingJobs || document.hidden) return;
   fetchingJobs = true;
   try {
+    const previous = activeJobs;
     activeJobs = await request("/jobs/active", "GET", undefined, {cache: "no-store"});
     paintActiveJobs();
+    await paintCapture();
+    const savedChanged = previous.filter(j => j.kind === "submit").map(j => j.id).sort().join() !==
+      activeJobs.filter(j => j.kind === "submit").map(j => j.id).sort().join();
+    if (savedChanged && ["today","overview"].includes(route.name) && !$("#overlay.on") &&
+        !document.activeElement?.matches("input, textarea, [contenteditable]")) {
+      const page = route.name;
+      await loadLibrary();
+      if (route.name === page) render(false);
+    }
   } catch {
     // Keep the previous snapshot until the local service responds again.
   } finally { fetchingJobs = false; }

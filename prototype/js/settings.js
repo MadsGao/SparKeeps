@@ -11,7 +11,7 @@ const toggle = (on, js) => `<button class="switch${on ? " on" : ""}" onclick="${
 function pageSettings() {
   renderTop('<div class="crumb"><b>设置</b></div>');
   const pref = S.get("theme-pref", null);
-  const { accounts, asr, llm = {}, cache } = D.settings;
+  const { accounts, asr, llm = {}, video } = D.settings;
   if (!accounts) return '<div class="page set muted">正在读取设置…</div>';
   const deepseek = !llm.base || /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(llm.base);
   return `<div class="page set">
@@ -78,12 +78,9 @@ function pageSettings() {
     <div class="settings-group" id="subscription-settings"><h2 class="serif">订阅设置</h2><div class="settings-surface">
       <section class="sgroup"><h3>订阅来源</h3><p class="sdesc">在博主时间线查看已订阅的创作者与新帖子。</p><a class="btn sm" href="#/creators">去时间线</a></section>
     </div></div>
-    <div class="settings-group"><h2 class="serif">本地处理与存储</h2><div class="settings-surface">
+    <div class="settings-group"><h2 class="serif">视频与存储</h2><div class="settings-surface">
+    ${videoSettingsSection(video, asr.auto_transcribe_monitored)}
     <section class="sgroup" id="local-transcription"><h3>本地转写</h3>
-      ${row("自动为监测博主的新视频生成完整文稿", "仅对之后收录的新视频生效", `
-        <button class="switch${asr.auto_transcribe_monitored ? " on" : ""}" role="switch"
-          aria-label="自动为监测博主的新视频生成完整文稿" aria-checked="${Boolean(asr.auto_transcribe_monitored)}"
-          onclick="saveMonitorTranscription(this)"><i></i></button>`)}
       ${row(asr.ready ? "这台 Mac 可以转写" : "启用本地转写", `芯片 ${asr.chip} · FFmpeg ${asr.ffmpeg ? "可用" : "待安装"} · MLX ${asr.engine ? "可用" : "待安装"}`,
         `<select class="btn" id="asr-model" aria-label="本地模型">${asr.models.map((model) => `<option value="${model.name}" ${asr.ready === model.name ? "selected" : ""}>Whisper ${model.name} · ${model.installed ? "已下载" : (model.bytes / 1e9).toFixed(2) + " GB"}</option>`).join("")}</select>
         <button class="btn primary" onclick="installAsr()" ${asr.ffmpeg ? "" : "disabled"}>${asr.ready ? "验证转写能力" : "启用本地转写"}</button>`)}
@@ -91,9 +88,7 @@ function pageSettings() {
       <div id="asr-progress"></div>
     </section>
 
-    <section class="sgroup"><h3>存储</h3>
-      ${row("视频缓存", "到期后保留文稿、链接和笔记", `<div class="seg glass">${[[7, "7 天"], [30, "30 天"], [0, "永久"]].map(([days, title]) =>
-        `<button class="${cache.days === days ? "on" : ""}" onclick="saveCache(${days})">${title}</button>`).join("")}</div>`)}
+    <section class="sgroup"><h3>内容导出</h3>
       ${row("导出", "选择要打包的内容", `<select class="btn" id="export-range" aria-label="导出范围">
         <option value="all">全部内容</option><option value="today">内容库</option><option value="assets">我的素材</option></select>
         <button class="btn" onclick="exportContent('markdown')">导出 Markdown</button><button class="btn" onclick="exportContent('json')">导出 JSON</button>`)}
@@ -274,10 +269,6 @@ function gateway(action) {
     }
   });
 }
-function saveCache(days) {
-  run(async () => { await request("/settings/cache", "PUT", { days }); await refreshPage(); });
-}
-
 function saveReadingSetting(percent) {
   run(async () => { await request("/settings/reading", "PUT", { percent }); await refreshPage(); });
 }

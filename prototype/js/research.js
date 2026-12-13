@@ -112,7 +112,7 @@ async function deleteCurrentArticle(id) {
 function head(f, c) {
   const original = f.url ? `<a class="muted r-orig" href="${esc(f.url)}" target="_blank" rel="noreferrer">${ic("external")}原链接</a>` : "";
   return `<header class="r-head">
-    ${c ? `<div class="r-meta">${avatar(c)}${src(c, f.ago)}<span class="kind">${KIND[f.kind]}</span><span id="research-reading"></span>${f.pick ? `<span class="ai-badge">${f.pick}</span>` : ""}</div>` : ""}
+    ${c ? `<div class="r-meta">${workSource(f, c)}<span class="kind">${f.link_pending ? "链接已保存 · 待补全" : KIND[f.kind]}</span><span id="research-reading"></span>${f.pick ? `<span class="ai-badge">${f.pick}</span>` : ""}</div>` : ""}
     <h1 class="serif" data-annotation="title">${esc(workTitle(f.title))}</h1>
     ${f.tags.length || c ? `<div class="r-tags">${tagList(f.tags)}${c ? original : ""}</div>` : ""}
   </header>`;
@@ -146,7 +146,7 @@ function readerAuthor(f, creator) {
 function researchVideo(f, c) {
   R.document = researchDocument(f);
   const wash = S.get("ambient", true) && f.cover ? coverStyle(f.cover) : "none";
-  return `<div class="video-stage" style="--cover-wash:${esc(wash)}"><div class="vslot" id="vslot">${researchPlayer(f)}</div></div>
+  return `<div class="video-stage" style="--cover-wash:${esc(wash)}"><div class="vslot" id="vslot" style="--player-ratio:${window.onlinePlayer.dimensions(f).ratio}">${researchPlayer(f)}${researchDownloadButton(f)}</div></div>
   <button class="back-video glass" id="backVideo" onclick="backToVideo()" hidden>${ic("play")}返回视频</button>
   <article class="article video-paper video-reader"><div class="manuscript">${head(f)}
     ${videoDescription(videoCaption(f))}
@@ -155,13 +155,32 @@ function researchVideo(f, c) {
   </div></article>`;
 }
 
+function researchDownloadButton(f) {
+  return `<button type="button" class="video-download" ${f.media ? "hidden disabled" : ""} aria-label="下载视频">
+    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path class="download-arrow" d="M20 10v14m-6-6 6 6 6-6M12 25v4h16v-4"/>
+      <g class="download-stop"><circle cx="20" cy="20" r="15" opacity=".25"/>
+        <circle class="download-ring" cx="20" cy="20" r="15" pathLength="100" stroke-dasharray="100"/>
+        <rect x="15" y="15" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></g>
+      <g class="download-blocked"><circle cx="20" cy="20" r="10"/><path d="m13 13 14 14"/></g>
+    </svg>${ic("refresh", "download-refresh")}
+    <span class="download-detail" aria-hidden="true"></span></button>`;
+}
+
+function researchLocalControls(f) {
+  return `<button class="rp-play" aria-label="播放">${ic("play")}</button>${videoBar(f.duration)}`;
+}
+
+function researchPlaceholder(f) {
+  return `<div class="media${f.cover ? "" : " media-empty"}" style="background-image:${esc(coverStyle(f.cover))}"></div>
+      <button class="rp-load" onclick="R.playback.action(true)">下载后播放</button>`;
+}
+
 function researchPlayer(f) {
   return `<div class="rplayer" id="rplayer">
-    ${f.media ? `<video id="actualVideo" preload="metadata" playsinline src="${esc(f.media)}" poster="${esc(f.cover)}"></video>
-      <button class="rp-play" aria-label="播放">${ic("play")}</button>` :
-      `<div class="media${f.cover ? "" : " media-empty"}" style="background-image:${esc(coverStyle(f.cover))}"></div>${videoLoadControl(f, "rp-play")}`}
+    <div class="rp-source">${f.media ? `<video id="actualVideo" preload="metadata" playsinline src="${esc(f.media)}" poster="${esc(f.cover)}"></video>
+      ${researchLocalControls(f)}` : researchPlaceholder(f)}</div>
     <div class="rp-float-bar"><span class="grip" id="grip" title="拖动小窗">${ic("moreV")}</span><button onclick="closeFloat()" aria-label="关闭小窗">${ic("x")}</button></div>
-    ${f.media ? videoBar(f.duration) : ""}
     <span class="rp-resize" id="rpResize" title="拖动缩放小窗"></span>
   </div>`;
 }
@@ -320,7 +339,7 @@ function researchDocument(f) {
     <div class="doc-wait-track" aria-hidden="true"></div>
     <details class="doc-first-passage" hidden><summary>生成中预览<span class="doc-excerpt"></span></summary><div class="doc-stream"></div></details></div>` :
     taskStatus && !hasAction ? `<div class="work-ai-status">${taskStatus}</div>` : "";
-  const source = f.transcript?.engine === "platform" ? "平台字幕" : ["本地转写", f.transcript?.model].filter(Boolean).join(" · ");
+  const source = f.transcript?.engine === "platform" ? ["平台字幕", f.transcript.language].filter(Boolean).join(" · ") : ["本地转写", f.transcript?.model].filter(Boolean).join(" · ");
   const heading = `<div class="doc-bar"><div class="doc-heading"><h2>完整文稿</h2>
     <span class="doc-action">${hasAction ? taskStatus : ""}</span>
     ${f.transcript ? `<details class="doc-source"><summary>来源</summary><small>${esc(source)}</small></details>` : transcriptStatus(f)}</div></div>`;
@@ -458,7 +477,7 @@ function updateResearchDocument(f, immediate = false) {
     const body = $("#transcript");
     body.targetBody = body.shownBody = next.body;
     renderAnnotations(f);
-    setT($("#actualVideo")?.currentTime ?? -1);
+    R.playback.active = setT($("#actualVideo")?.currentTime ?? R.playback.saved.watch?.time ?? -1);
     restoreTranscriptAnchor(position, body);
     if (animate && !reduced) {
       const timeline = body.dataset.view === "timeline";
@@ -542,16 +561,7 @@ function updateResearchView(f) {
   if (f.kind === "video") updateVideoDescription(f);
   updateResearchDocument(f);
   updateWorkOverview(f);
-  const slot = $("#vslot");
-  const video = $("#actualVideo");
-  if (slot && (!video || (!f.media && video.error))) {
-    const markup = researchPlayer(f);
-    if (R.player !== markup) {
-      R.player = markup;
-      slot.innerHTML = markup;
-      wireResearchVideo();
-    }
-  }
+  if (R.playback?.item.id === f.id) R.playback.syncMedia(f.media, f);
   const imageText = $("#image-text");
   const textMarkup = imageText && imageTextContent(f);
   if (imageText && R.imageText !== textMarkup) {
@@ -775,7 +785,8 @@ async function adoptAnalysis(id, index) {
 }
 // —— 播放与文稿同步 ——
 function setT(t) {
-  const cues = $$("#transcript [data-cue]");
+  const body = $("#transcript");
+  const cues = body ? transcriptCues(body) : [];
   const active = cues.findLast((node) => +node.dataset.t <= t);
   const previous = $("#transcript .now");
   if (previous !== active) {
@@ -786,20 +797,31 @@ function setT(t) {
 }
 function togglePlay() {
   const video = $("#actualVideo");
-  if (!video) return contentAction(route.arg, "video");
+  if (!video) return $(".rp-load")?.click();
   toggleVideo(video);
 }
-function stopPlay() { $("#actualVideo")?.pause(); }
+function stopPlay() {
+  $("#actualVideo")?.pause();
+  const playback = R.playback;
+  if (!playback?.online) return;
+  if (playback.online.pause) return playback.online.pause();
+  // Official embeds without a pause API must be removed to stop hidden audio.
+  playback.online.destroy();
+  playback.online = null;
+  clearInterval(playback.timer);
+  $(".rp-source").innerHTML = '<button class="rp-load" data-reopen onclick="R.playback.startOnline()">重新打开在线播放</button>';
+}
 function seek(t) {
   if (!Number.isFinite(t) || t < 0 || item(route.arg)?.kind !== "video") return;
   if (R.deep) {
     toggleDeep(false);
     setT(t)?.scrollIntoView({ block: "center" });
   }
-  R.seek = { id: route.arg, time: t };
+  R.playback.following = true;
   R.floatDismissed = false;
   const video = $("#actualVideo");
-  if (!video) return loadResearchVideo(route.arg, true);
+  if (!video) return R.playback.jump(t);
+  R.seek = { id: route.arg, time: t };
   resumeResearchVideo();
 }
 
@@ -858,16 +880,20 @@ function onScroll() {
   const slotRect = slot.getBoundingClientRect();
   const visibleHeight = slotRect.bottom - $("#topbar").getBoundingClientRect().bottom;
   // Leave enough of the picture visible to see where the small player comes from.
-  const threshold = slotRect.height * (R.floated ? .5 : .32);
+  const atEnd = scrollY > 0 && scrollY + innerHeight >= document.scrollingElement.scrollHeight - 1;
+  const threshold = slotRect.height * (R.floated || atEnd ? .5 : .32);
 
   if (R.floated && visibleHeight > threshold) dock(true);
   else if (!R.floated && visibleHeight <= threshold && !R.floatDismissed) floatNow();
 }
 
-let playerFlight;
+let playerFlight, downloadFlight;
 function movePlayer(player, changeLayout, travel) {
   const from = player.getBoundingClientRect();
+  const button = $(".video-download");
+  const buttonFrom = button.getBoundingClientRect();
   playerFlight?.cancel();
+  downloadFlight?.cancel();
   changeLayout();
   if (!travel || reduced) return;
   const to = player.getBoundingClientRect();
@@ -876,16 +902,21 @@ function movePlayer(player, changeLayout, travel) {
   // A seek can skip the entire stage. In that case arrive locally at the destination.
   const transform = visible
     ? `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width})`
-    : "translateY(-12px) scale(.98)";
-  playerFlight = player.animate([{ transform }, { transform: "none" }], {
-    duration: visible ? 560 : 220, easing: "cubic-bezier(.45,0,.1,1)",
-  });
+    : "translateY(-12px)";
+  const timing = { duration: visible ? 560 : 220, easing: "cubic-bezier(.45,0,.1,1)" };
+  playerFlight = player.animate([{ transform }, { transform: "none" }], timing);
+  if (button.hidden) return;
+  const dest = button.getBoundingClientRect();
+  const travelButton = visible
+    ? `translate(${buttonFrom.left - dest.left}px, ${buttonFrom.top - dest.top}px)`
+    : "translateY(-12px)";
+  downloadFlight = button.animate([{ transform: travelButton }, { transform: "none" }], timing);
 }
 function floatNow() {
   const player = $("#rplayer");
   if (!player) return;
   R.floated = true;
-  R.floatPosition = S.get("float", { right: 28, bottom: 28, w: 380 });
+  R.floatPosition = S.get("float", null);
   movePlayer(player, () => {
     player.classList.add("floating", "glass");
     restoreFloatingPosition();
@@ -911,21 +942,18 @@ function toggleDeep(on = !R.deep) {
 }
 function backToVideo() { toggleDeep(false); scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" }); }
 
-// 小窗随阅读区调整，侧栏展开后也能拖动和缩放。
-function floatingBounds() {
-  const reader = $(".research-main").getBoundingClientRect();
-  return { left: Math.max(8, reader.left + 12), right: Math.min(innerWidth, reader.right) - 12,
-    top: 64, bottom: innerHeight - 76 };
+// The same media element stays mounted. Only the floating layer moves.
+function playerRatio() {
+  return Number($("#vslot").style.getPropertyValue("--player-ratio")) || 16 / 9;
 }
 
-function placeFloating(player, left, top, width, bounds = floatingBounds()) {
-  const limit = Math.max(1, Math.min(bounds.right - bounds.left, (bounds.bottom - bounds.top) * 16 / 9));
-  width = Math.min(limit, Math.max(innerWidth <= 600 ? 200 : 220, width));
-  const height = width * 9 / 16;
-  const x = Math.max(bounds.left, Math.min(left, bounds.right - width));
-  const y = Math.max(bounds.top, Math.min(top, bounds.bottom - height));
-  Object.assign(player.style, { left: x + "px", top: y + "px", width: width + "px" });
-  const nearLauncher = x + width > innerWidth - 176 && y + height > innerHeight - 145;
+function placeFloating(player, left, top, width) {
+  const button = $(".video-download");
+  const rect = immersivePlayer.floatingRect(left, top, width, innerWidth, innerHeight, !button.hidden, playerRatio());
+  const { x, y, height } = rect;
+  Object.assign(player.style, { left: x + "px", top: y + "px", width: rect.width + "px" });
+  if (rect.button) Object.assign(button.style, { left: rect.button.x + "px", top: rect.button.y + "px" });
+  const nearLauncher = x + rect.width > innerWidth - 176 && y + height > innerHeight - 145;
   document.documentElement.style.setProperty("--iris-float-bottom", nearLauncher ? (innerHeight - y + 8) + "px" : "18px");
 }
 
@@ -933,14 +961,14 @@ function restoreFloatingPosition() {
   const player = $("#rplayer.floating");
   if (!player || R.draggingFloat) return;
   const pos = R.floatPosition;
-  const bounds = floatingBounds();
-  // Keep the reading column clickable on narrow desktop windows.
-  const width = innerWidth <= 600 ? Math.min(pos.w, 200) : innerWidth <= 900 ? Math.min(pos.w, 220) : pos.w;
-  const bottom = innerWidth <= 600 ? 0 : pos.bottom;
-  placeFloating(player, bounds.right - pos.right - width, bounds.bottom - bottom - width * 9 / 16, width, bounds);
+  const width = innerWidth <= 600 && pos?.viewport !== innerWidth ? 200 : pos?.w ?? 380;
+  // Legacy offsets were measured from an inset reading area.
+  const right = pos?.viewport ? pos.right : (pos?.right ?? 28) + 64;
+  const bottom = pos?.viewport ? pos.bottom : (pos?.bottom ?? 28) + 76;
+  const box = immersivePlayer.floatingRect(0, 0, width, innerWidth, innerHeight, !$(".video-download").hidden, playerRatio());
+  placeFloating(player, innerWidth - right - box.width, innerHeight - bottom - box.height, box.width);
 }
 
-const floatingResize = new ResizeObserver(restoreFloatingPosition);
 addEventListener("resize", restoreFloatingPosition, { passive: true });
 
 function dragger(handle, onStart, onMove, onEnd) {
@@ -972,46 +1000,48 @@ function wireFloat() {
     R.draggingFloat = true;
     initial = player.getBoundingClientRect();
     playerFlight?.cancel();
+    downloadFlight?.cancel();
     placeFloating(player, initial.left, initial.top, initial.width);
   };
   const save = () => {
     R.draggingFloat = false;
     if (!player.isConnected || !R.floated) return;
     const rect = player.getBoundingClientRect();
-    const bounds = floatingBounds();
-    R.floatPosition = { right: bounds.right - rect.right, bottom: bounds.bottom - rect.bottom, w: rect.width };
+    R.floatPosition = { right: innerWidth - rect.right, bottom: innerHeight - rect.bottom, w: rect.width, viewport: innerWidth };
     S.set("float", R.floatPosition);
+    restoreFloatingPosition();
   };
   dragger($("#grip"), start, (dx, dy) => {
     if (R.floated) placeFloating(player, initial.left + dx, initial.top + dy, initial.width);
   }, save);
   dragger($("#rpResize"), start, (dx, dy) => {
     if (!R.floated) return;
-    const bounds = floatingBounds();
-    const heightDelta = dy * 16 / 9;
+    const heightDelta = dy * playerRatio();
     const delta = Math.abs(dx) >= Math.abs(heightDelta) ? dx : heightDelta;
-    const limit = Math.min(bounds.right - initial.left, (bounds.bottom - initial.top) * 16 / 9, 720);
-    placeFloating(player, initial.left, initial.top, Math.min(initial.width + delta, limit), bounds);
+    const limit = Math.min(innerWidth - initial.left, (innerHeight - initial.top) * playerRatio(), 720);
+    placeFloating(player, initial.left, initial.top, Math.min(initial.width + delta, limit));
   }, save);
 }
-function wireResearchVideo() {
+function wireResearchVideo(swapping = false) {
   const video = $("#actualVideo");
   const player = $("#rplayer");
   if (!player) return;
-  R.floated = false;
+  if (!swapping) R.floated = false;
+  const playback = R.playback;
   if (video) wireVideo(player, { float: () => {
     R.floatDismissed = false;
     if (video.paused) toggleVideo(video);
+    if (!R.floated) floatNow();
     $("#research-document").scrollIntoView({ block: "start" });
     onScroll();
-  }, onTime: setT });
+  }, onTime: time => playback.tick(time, !video.paused) });
   video?.addEventListener("loadedmetadata", () => applyResearchSeek(video));
   video?.addEventListener("play", () => { R.floatDismissed = false; onScroll(); });
   for (const event of ["pause", "ended"]) video?.addEventListener(event, () => {
     if ($("#actualVideo") === video) R.seek = null;
   });
   watchVideoReading(video);
-  wireFloat();
+  if (!swapping) wireFloat();
   onScroll();
 }
 
@@ -1021,13 +1051,13 @@ function researchMounted(id) {
   if (f.card_only) loadPostOriginal(id);
   syncNoteLauncher(f);
   syncSplitTop();
-  floatingResize.disconnect();
-  floatingResize.observe($(".research-main"));
   ambient(f.kind !== "video" && f.cover ? coverStyle(f.cover) : null);
   mountVideoDescription($(".video-description"));
   if (!f.commentary) startReading(f);
-  R.player = f.kind === "video" ? researchPlayer(f) : "";
+  R.playback?.dispose();
+  R.playback = f.kind === "video" ? new ReaderPlayback(f) : null;
   wireResearchVideo();
+  R.playback?.mount();
   const documentPanel = $("#research-document");
   documentPanel?.addEventListener("pointerdown", trackTranscriptPointer);
   documentPanel?.addEventListener("pointermove", trackTranscriptPointer);

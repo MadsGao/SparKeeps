@@ -37,10 +37,10 @@ function pageOverview() {
           <article class="pick${f.kind === "xpost" && !f.cover ? " post-no-cover" : ""}" data-feed-id="${f.id}">
             <a class="pick-media" href="${researchHref(f.id, "today")}">${media(f)}</a>
             <div class="pick-body">
-              <div class="pick-meta"><span class="kind">${KIND[f.kind]}</span></div>
+              <div class="pick-meta"><span class="kind">${f.link_pending ? "链接已保存 · 待补全" : KIND[f.kind]}</span></div>
               <h3 class="serif"><a href="${researchHref(f.id, "today")}">${esc(previewText(f.title, 64))}</a></h3>
               ${["text","xpost"].includes(f.kind) ? "" : `<p>${esc(previewText(f.brief, 100))}</p>`}
-              <div class="pick-foot">${avatar(c)}${src(c, f.ago)}<a class="btn sm" href="${researchHref(f.id, "today")}">${ic(f.kind === "video" ? "read" : "pen")}${f.kind === "video" ? "深入研究" : "阅读笔记"}</a></div>
+              <div class="pick-foot">${workSource(f, c)}<a class="btn sm" href="${researchHref(f.id, "today")}">${ic(f.kind === "video" ? "read" : "pen")}${f.kind === "video" ? "深入研究" : "阅读笔记"}</a></div>
             </div>
           </article>`; }).join("") ||
           '<div class="tools empty-inline"><p class="muted">关注的更新会出现在这里。</p><button class="btn sm" onclick="openIntake()">投递链接</button></div>'}
@@ -96,7 +96,7 @@ function agentFeed() {
   const active = D.runs.some((job) => job.state === "running");
   return `<section class="panel agentfeed">
     <header class="ph"><h2>Agent 工作动态</h2>${active ? '<span class="live">运行中</span>' : ""}</header>
-    ${D.runs.slice(0, 3).map((job) => `<div class="run ${job.state === "failed" ? "fail" : job.state}">${ic(job.state === "done" ? "checkCircle" : "circle")}<span>${esc(job.step || jobTitle[job.kind])}</span><time title="${jobState[job.state]}">${feedTime(job.created)}</time></div>`).join("") ||
+    ${D.runs.slice(0, 3).map((job) => `<div class="run ${job.state === "failed" ? "fail" : job.state}">${ic(job.state === "done" ? "checkCircle" : "circle")}<span>${esc(job.kind === "submit" && job.state === "done" ? "作品信息已获取" : job.step || jobTitle[job.kind])}</span><time title="${jobState[job.state]}">${feedTime(job.created)}</time></div>`).join("") ||
       '<p class="tools muted">执行记录会出现在这里。</p>'}
     ${D.approvals.length ? `<div class="run wait">${ic("circle")}<span>待确认：${D.approvals.length} 项 Agent 建议</span><a class="btn sm" href="#/agent">查看</a></div>` : ""}
   </section>`;

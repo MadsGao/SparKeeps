@@ -511,6 +511,7 @@ async def refresh(job_id, payload):
 async def youtube_login(job_id, payload):
     jobs.progress(job_id, "等待 Google 授权")
     await asyncio.to_thread(authorize_google)
+    jobs.resume_account("youtube", "owner")
     result = await refresh(job_id, {"platform": "youtube"})
     jobs.submit("metrics", {"platform": "youtube", "days": 30}, "metrics:youtube:30")
     return result

@@ -223,13 +223,14 @@ function postCard(f, from) {
   const image = f.cover || f.preview_image;
   const published = postPublishedTime(f.published) || xPostPublishedTime(f);
   const discovery = from === "creators" ? feedTime(f.discovered) : "";
-  const timeText = published || (discovery ? "发现于 " + discovery : "");
+  const pending = pendingWithoutAuthor(f, author);
+  const timeText = published || (discovery ? "发现于 " + discovery : pending ? f.ago : "");
   const platformIcon = pfIcon(author.pf);
-  const byline = `<b>${esc(author.name || author.pf)}</b>${platformIcon}`;
+  const byline = `<b>${esc(pending ? author.pf : author.name || author.pf)}</b>${platformIcon}`;
   const meta = [author.name && !platformIcon ? author.pf : "", timeText].filter(Boolean).join(" · ");
   const removable = ["today", "history", "creators"].includes(from) && contentDeletePath(f);
   return `<article class="stream-post" data-feed-id="${id}">
-    ${avatar(author)}
+    ${pending ? "" : avatar(author)}
     <div class="post-content"><header>${f.creator_id ? `<a href="#/creators/${encodeURIComponent(f.creator_id)}">${byline}</a>` : `<span>${byline}</span>`}${meta ? `<small>${esc(meta)}</small>` : ""}</header>
     ${removable ? `<button class="confirm-control post-remove" type="button" aria-label="删除原素材" title="删除原素材"
       aria-haspopup="dialog" onclick="confirmPostRemoval(this)">${ic("trash")}</button>` : ""}

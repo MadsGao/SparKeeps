@@ -1,11 +1,16 @@
+import asyncio
+import hashlib
 import json
 import re
+import sqlite3
 import time
+from contextlib import closing
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
+from urllib.parse import urlsplit
 
-from . import article_video, covers, db, jobs, llm, platforms, reading, speech
+from . import article_video, covers, db, jobs, llm, platforms, reading, speech, video_downloads
 
 
 PENDING = "ignored=0 AND read_at IS NULL AND (historical=0 OR queued_at IS NOT NULL) AND coalesce(queued_at,discovered)>=?"
@@ -55,6 +60,9 @@ def insert_content(connection, data, creator_id=None, historical=False):
            ON CONFLICT(platform,external_id) DO NOTHING RETURNING id""", values
     ).fetchone()
     if row:
+        if data.video_width and data.video_height:
+            connection.execute("UPDATE contents SET video_width=?, video_height=? WHERE id=?",
+                               (data.video_width, data.video_height, row["id"]))
         if data.article:
             connection.execute("UPDATE contents SET article=? WHERE id=?", (db.pack(data.article), row["id"]))
         return row["id"], True
@@ -70,48 +78,337 @@ def insert_content(connection, data, creator_id=None, historical=False):
 
 
 def enqueue_content(connection, kind, content_id):
+    if kind != "monitor":
+        jobs.require_content(connection, content_id)
     return jobs.enqueue(connection, kind, {"id": content_id}, f"{kind}:{content_id}")
 
 
-def submit_url(url, agent_id=None, note=None):
-    clean = url.strip()
-    if len(clean) > 4096:
-        raise jobs.JobError("UNSUPPORTED_LINK", "分享链接过长。")
-    platforms.identify(clean)
-    return jobs.submit("submit", {"url": clean, "agent_id": agent_id, "note": note})
+def canonical_submission_url(url):
+    # Never navigate to the signed-in user's profile. Only accept an unambiguous
+    # official modal link, without extra parameters, fragments or credentials.
+    match = re.fullmatch(r"https://www[.]douyin[.]com/user/self[?]modal_id=([1-9][0-9]{18})", url)
+    if match and int(match[1]) <= 2**63 - 1:
+        return "https://www.douyin.com/video/" + match[1]
+    if ("/user/self" in url or "modal_id=" in url) and platforms.identify(url) == "douyin":
+        raise jobs.JobError("INVALID_CONTENT", "请提供完整的抖音作品链接，且只含一个有效的作品编号。")
+    return url
+
+
+def link_identity(url):
+    url = canonical_submission_url(url)
+    platform = platforms.identify(url)
+    key = platforms.content_id(platform, url)
+    parsed = urlsplit(url)
+    if not key and parsed.hostname in {"v.douyin.com", "b23.tv", "xhslink.com", "xhslink.cn", "t.co"} and parsed.path.strip("/"):
+        key = "short:" + hashlib.sha256((parsed.hostname + parsed.path).encode()).hexdigest()
+    if not key or len(url) > 4096 or any(c.isspace() for c in url):
+        raise jobs.JobError("INVALID_CONTENT", "请提供单条作品的分享链接。")
+    return platform, key
+
+
+def save_link(connection, payload, *, original=None):
+    source_url = payload["url"]
+    url = canonical_submission_url(source_url)
+    platform, key = link_identity(url)
+    alias = ("https://www.douyin.com/user/self?modal_id=" + key
+             if url == "https://www.douyin.com/video/" + key else url)
+    mode = payload.get("capture_mode", "direct")
+    if mode not in {"direct", "browser"} or mode == "browser" and not re.fullmatch(
+            r"https://www[.]douyin[.]com/video/[0-9]+", url):
+        raise jobs.JobError("INVALID_CONTENT", "浏览器采集仅支持抖音公开视频的完整作品链接。")
+    existing = connection.execute("SELECT id,capture_mode,media FROM contents WHERE platform=? AND external_id=?",
+                                  (platform, key)).fetchone()
+    # A self-modal share has no public profile to extract. Resolve only its
+    # canonical public work page, just as for an explicit browser submission.
+    removed = connection.execute("SELECT 1 FROM removed_links WHERE platform=? AND external_id=?",
+                                 (platform, key)).fetchone() if mode == "browser" or source_url != url else None
+    if not existing and not removed and source_url != url and mode == "direct":
+        mode = "browser"
+        payload = {**payload, "capture_mode": mode}
+    if existing and mode == "direct":
+        for kind in ("submit", "process"):
+            latest = connection.execute("""SELECT state,error_code FROM jobs
+                WHERE dedupe=? ORDER BY created DESC,rowid DESC LIMIT 1""", (kind + ":" + existing["id"],)).fetchone()
+            if latest and latest["error_code"] in {"PLATFORM_DENIED", "PLATFORM_RATE_LIMIT", "CHALLENGE",
+                                                  "LOGIN_REQUIRED", "ACCESS_UNCONFIRMED", "PLATFORM_VERIFICATION"}:
+                if (kind == "process" and latest["error_code"] == "PLATFORM_DENIED"
+                        and video_downloads.cached(existing)):
+                    # Reuse only this sender's resolved receipt. No new metadata,
+                    # cover or media request after a refusal.
+                    saved = connection.execute("""SELECT s.id FROM sources s
+                        JOIN submissions b ON b.receipt=s.id JOIN jobs j ON j.id=b.job_id
+                        WHERE s.content_id=? AND s.agent_id IS ? AND s.note IS ?
+                        AND j.state='done' ORDER BY s.rowid LIMIT 1""",
+                        (existing["id"], payload.get("agent_id"), payload.get("note"))).fetchone()
+                    if saved:
+                        if (video_downloads.setting(connection, "auto_transcribe", True)
+                                and not full_text(existing["id"], connection)):
+                            jobs.enqueue(connection, "process", {"id": existing["id"], "local_only": True},
+                                         "process:" + existing["id"])
+                        return saved["id"]
+                raise jobs.JobError(latest["error_code"], "平台访问受限，本地转写不会更改作品访问权限。")
+    # URL-only resubmission keeps the original reader even when no ASR job
+    # exists yet (e.g. auto-transcription was off at the first save).
+    resume = bool(existing and existing["capture_mode"] == "browser" and mode == "direct")
+    if resume:
+        mode = "browser"
+        payload = {**payload, "capture_mode": mode}
+    if existing and existing["capture_mode"] != mode:
+        raise jobs.JobError("LINK_CONFLICT", "这条作品已有采集记录，不能切换采集模式。")
+    if existing and mode == "browser" and not resume:
+        receipt = connection.execute("""SELECT s.id FROM sources s JOIN submissions b ON b.receipt=s.id
+            WHERE s.content_id=? AND s.agent_id IS ? AND s.note IS ? AND b.original_url IN (?,?) LIMIT 1""",
+            (existing["id"], payload.get("agent_id"), payload.get("note"), url, alias)).fetchone()
+        if receipt:
+            return receipt["id"]  # Idempotent read, never restart a denied download.
+        raise jobs.JobError("LINK_CONFLICT", "浏览器采集仅适用于新作品，请查看已有任务。")
+    if mode == "browser" and removed:
+        raise jobs.JobError("INVALID_CONTENT", "浏览器采集仅适用于新作品。")
+    if original is None:
+        previous = connection.execute("""SELECT s.id,s.content_id FROM submissions b JOIN sources s ON s.id=b.receipt
+            JOIN jobs j ON j.id=b.job_id JOIN contents c ON c.id=s.content_id
+            WHERE b.original_url IN (?,?) AND s.agent_id IS ? AND s.note IS ? AND j.state='done'
+            AND c.link_pending=0 ORDER BY s.created DESC,s.rowid DESC LIMIT 1""",
+            (url,alias,payload.get("agent_id"),payload.get("note"))).fetchone()
+        if previous:
+            enqueue_missing(connection, previous["content_id"])
+            return previous["id"]
+        # Keep separate receipts per submitter, but reuse the resolved work and transcript.
+        if existing and full_text(existing["id"], connection):
+            done = connection.execute("""SELECT j.id FROM jobs j JOIN submissions b ON b.job_id=j.id
+                JOIN sources s ON s.id=b.receipt WHERE s.content_id=? AND j.state='done'
+                AND json_extract(j.result,'$.content_id')=? LIMIT 1""", (existing["id"], existing["id"])).fetchone()
+            if done:
+                receipt = db.uid()
+                connection.execute("INSERT INTO sources VALUES (?,?,?,?,?,?)",
+                    (receipt, existing["id"], "share", payload.get("agent_id"), payload.get("note"), time.time()))
+                connection.execute("INSERT INTO submissions VALUES(?,?,?)", (receipt, done["id"], source_url))
+                return receipt
+    now = original["created"] if original else time.time()
+    content_id, fresh = insert_content(connection, platforms.Content(
+        platform, key, url, platforms.NAMES[platform] + " · " + key.split(":")[-1][:22],
+        "", "video"))
+    if fresh:
+        connection.execute("UPDATE contents SET link_pending=1,card_only=1,discovered=?,capture_mode=? WHERE id=?", (now, mode, content_id))
+        reindex(connection, content_id)
+    connection.execute("UPDATE contents SET receipt_seq=CASE WHEN historical THEN (SELECT max(receipt_seq)+1 FROM contents) ELSE receipt_seq END,discovered=CASE WHEN historical THEN ? ELSE discovered END,historical=0 WHERE id=?", (now, content_id))
+    # Keep the first save's intent across metadata delays, retries and duplicate senders.
+    payload = {**payload, "id": content_id, "url": url,
+               "auto_transcribe": video_downloads.setting(connection, "auto_transcribe", True)}
+    dedupe = "submit:" + content_id
+    if original:
+        job_id = original["id"]
+        connection.execute("UPDATE jobs SET payload=?,dedupe=? WHERE id=?", (db.pack(payload), dedupe, job_id))
+    else:
+        # Snapshot the first submission, even when another sender shares the pending URL.
+        if fresh and video_downloads.setting(connection, "auto_download", False):
+            payload["auto_download"] = True
+        # enqueue returns the existing job without replacing its original payload.
+        job_id = jobs.enqueue(connection, "submit", payload, dedupe)
+    prior = connection.execute("""SELECT s.id FROM sources s JOIN submissions b ON b.receipt=s.id
+        WHERE b.job_id=? AND s.agent_id IS ? AND s.note IS ?""", (job_id, payload.get("agent_id"), payload.get("note"))).fetchone()
+    if prior:
+        return prior["id"]
+    receipt = db.uid() if connection.execute("SELECT 1 FROM sources WHERE id=?", (job_id,)).fetchone() else job_id
+    connection.execute("INSERT INTO sources VALUES (?,?,?,?,?,?)",
+                       (receipt, content_id, "share", payload.get("agent_id"), payload.get("note"), now))
+    connection.execute("INSERT INTO submissions VALUES(?,?,?)", (receipt, job_id, source_url))
+    return receipt
+
+
+def submit_url(url, agent_id=None, note=None, *, capture_mode="direct"):
+    with db.connect(write=True) as connection:
+        payload = {"url": url.strip(), "agent_id": agent_id, "note": note}
+        if capture_mode != "direct":
+            payload["capture_mode"] = capture_mode
+        return save_link(connection, payload)
+
+
+def receipt_job(receipt, agent=None):
+    return db.one("""SELECT j.*,s.content_id FROM submissions b JOIN jobs j ON j.id=b.job_id
+        JOIN sources s ON s.id=b.receipt WHERE b.receipt=? AND (? IS NULL OR s.agent_id=?)""",
+        (receipt, agent, agent))
+
+
+def recover_links():
+    # Back up before touching legacy rows. Never infer ownership from a matching URL.
+    if db.setting("saved_links_v1"):
+        return
+    if (not (db.DATA / "backups/links-before-026.sqlite3").exists() and
+            db.one("SELECT 1 FROM jobs WHERE kind='submit' AND state='waiting' AND error_code='COMPONENT_CAPTURE'")):
+        folder = db.DATA / "backups"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with db.connect() as src, closing(sqlite3.connect(folder / ("links-" + db.uid() + ".sqlite3"))) as dst:
+            src.backup(dst)
+    with db.connect(write=True) as conn:
+        completed = set()
+        for previous in conn.execute("SELECT payload FROM jobs WHERE kind='submit' AND state='done'"):
+            try:
+                url = json.loads(previous["payload"])["url"]
+                if isinstance(url, str):
+                    completed.add(link_identity(url))
+            except (KeyError, TypeError, ValueError, jobs.JobError):
+                continue
+        for row in conn.execute("""SELECT * FROM jobs WHERE kind='submit' AND state='waiting'
+                AND error_code='COMPONENT_CAPTURE' AND dedupe IS NULL AND coalesce(result,'null')='null'
+                AND NOT EXISTS(SELECT 1 FROM sources WHERE sources.id=jobs.id) ORDER BY created,rowid""").fetchall():
+            try:
+                p = json.loads(row["payload"])
+                if not isinstance(p, dict) or set(p) != {"url","agent_id","note"} or not isinstance(p["url"], str):
+                    continue
+                platform, key = link_identity(p["url"])
+            except (ValueError, TypeError, jobs.JobError):
+                continue
+            if key.startswith("short:") or not isinstance(p["note"], (str, type(None))):
+                continue
+            if not isinstance(p["agent_id"], str) or not conn.execute("""SELECT 1 FROM agents,json_each(agents.scopes) scope
+                    WHERE agents.id=? AND revoked IS NULL AND scope.value='submit'""", (p["agent_id"],)).fetchone():
+                continue
+            if any(conn.execute(f"SELECT 1 FROM {table} WHERE platform=? AND external_id=?", (platform,key)).fetchone()
+                   for table in ("removed_links", "deleted_subscription_posts", "contents")):
+                continue
+            if (platform, key) in completed:
+                continue
+            save_link(conn, p, original=row)
+        db.set_value(conn, "saved_links_v1", True)
 
 
 async def resolve_job(job_id, payload):
-    source = db.one("SELECT content_id FROM sources WHERE id=?", (job_id,))
-    if source:
-        return {"content_id": source["content_id"]}
-    jobs.progress(job_id, "识别与获取作品")
-    post = await platforms.get_content(payload["url"])
+    row = db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if row:
+        payload = json.loads(row["payload"])
+        if row["state"] in ("queued","running","done") and row["result"] and json.loads(row["result"]):
+            if receipt_job(job_id):
+                return json.loads(row["result"])
+            raise jobs.JobError("REMOVED", "作品已删除。")
+        if not receipt_job(job_id) or row["state"] not in ("queued","running"):
+            raise jobs.JobError("REMOVED", "原投递已失效。")
+    jobs.progress(job_id, "已保存，正在补全作品")
+    if row and payload.get("id"):
+        with db.connect(write=True) as connection:
+            current = connection.execute("""SELECT c.id FROM contents c JOIN sources s ON s.content_id=c.id
+                WHERE s.id=? AND c.id=? AND c.link_pending=0 AND c.card_only=0 AND c.url=?""",
+                (job_id, payload["id"], payload["url"])).fetchone()
+            if current:
+                result = {"content_id": current["id"]}
+                if task := enqueue_missing(connection, current["id"], transcribe=payload.get("auto_transcribe")):
+                    result["job_id"] = task
+                connection.execute("UPDATE jobs SET result=? WHERE id=?", (db.pack(result), job_id))
+                return result
+    platform, key = link_identity(payload["url"])
+    if payload.get("capture_mode") == "browser":
+        jobs.progress(job_id, "从抖音公开作品页读取信息")
+        post = await platforms.douyin_page("https://www.douyin.com/video/" + key, key)
+    else:
+        post = await platforms.get_content(payload["url"])
+    if row and not receipt_job(job_id):
+        raise jobs.JobError("REMOVED", "原投递已失效。")
     await covers.cache_avatar(post.platform, post.author_avatar)
     with db.connect(write=True) as connection:
-        content_id, _ = insert_content(connection, post)
+        if row:
+            content_id = payload["id"]
+            source = connection.execute("""SELECT c.* FROM contents c JOIN sources s ON c.id=s.content_id
+                JOIN jobs j ON j.id=s.id WHERE s.id=? AND c.id=? AND j.state IN ('queued','running')""",
+                (job_id,content_id)).fetchone()
+            if not source or source["platform"] != post.platform:
+                raise jobs.JobError("REMOVED", "原投递已失效。")
+            if source["external_id"] != post.external_id:
+                pair = (post.platform,post.external_id)
+                if connection.execute("SELECT 1 FROM removed_links WHERE platform=? AND external_id=? AND removed>=?", (*pair,row["created"])).fetchone():
+                    raise jobs.JobError("REMOVED", "作品已删除。")
+                existing = connection.execute("SELECT id,capture_mode FROM contents WHERE platform=? AND external_id=?", pair).fetchone()
+                # A short URL starts in direct mode before its destination is known.
+                # When both receipts actually used the same public work page, merge.
+                same_page = (existing and existing["capture_mode"] == "browser"
+                             and source["external_id"].startswith("short:") and post.public_page)
+                if existing and existing["capture_mode"] != source["capture_mode"] and not same_page:
+                    raise jobs.JobError("LINK_CONFLICT", "作品已使用另一种采集模式。")
+                if existing:
+                    # Never discard annotations when merging a redirect.
+                    related = ("ideas", "analyses", "work_ai_documents", "work_ai_turns", "transcripts", "approvals")
+                    if (source["favorite"] or source["read_at"] or source["reading_version"] or source["ignored"]
+                            or not source["link_pending"] or any(connection.execute(
+                                f"SELECT 1 FROM {table} WHERE content_id=?", (content_id,)).fetchone() for table in related)):
+                        raise jobs.JobError("LINK_CONFLICT", "已收录同一作品，保留两张卡片上的修改。")
+                    target = existing["id"]
+                    # Redirects may finish out of order. Preserve the first receipt
+                    # without moving a user's explicit queue or reading timestamps.
+                    connection.execute("""UPDATE contents SET discovered=?,receipt_seq=?,historical=0
+                        WHERE id=? AND (historical=1 OR (discovered,receipt_seq)>(?,?))""",
+                        (source["discovered"], source["receipt_seq"], target,
+                         source["discovered"], source["receipt_seq"]))
+                    connection.execute("UPDATE sources SET content_id=? WHERE content_id=?", (target,content_id))
+                    connection.execute("UPDATE jobs SET payload=json_set(payload,'$.id',?) WHERE id=?", (target,job_id))
+                    connection.execute("DELETE FROM search_index WHERE content_id=?", (content_id,))
+                    connection.execute("DELETE FROM contents WHERE id=?", (content_id,))
+                    content_id = target
+                else:
+                    connection.execute("UPDATE contents SET external_id=? WHERE id=?", (post.external_id,content_id))
+        else:
+            existing = connection.execute("SELECT id FROM contents WHERE platform=? AND external_id=?",
+                                          (post.platform,post.external_id)).fetchone()
+            if not existing:
+                raise jobs.JobError("REMOVED", "原投递已失效。")
+            content_id = existing["id"]
+            connection.execute("INSERT INTO sources VALUES (?,?,?,?,?,?)",
+                               (job_id, content_id, "share", payload["agent_id"], payload["note"], time.time()))
         connection.execute(
-            """UPDATE contents SET card_only=0, discovered=CASE WHEN historical=1 THEN ? ELSE discovered END, historical=0, url=?, kind=?, description=?, body=?, images=?,
+            """UPDATE contents SET link_pending=0,card_only=0, discovered=CASE WHEN historical=1 THEN ? ELSE discovered END, historical=0, url=?, kind=?, description=?, body=?, images=?,
                       author=?, title=?, cover=coalesce(?,cover), published=coalesce(?,published),
+                      video_width=coalesce(?,video_width), video_height=coalesce(?,video_height),
                       author_avatar=coalesce(?,author_avatar) WHERE id=?""",
             (time.time(), post.url, post.kind, post.description, post.body, db.pack(post.images), post.author,
-             post.title, post.cover, post.published, post.author_avatar, content_id),
+             post.title, post.cover, post.published, post.video_width, post.video_height, post.author_avatar, content_id),
         )
+        if post.public_page and post.platform == "douyin" and post.kind == "video":
+            connection.execute("UPDATE contents SET capture_mode='browser' WHERE id=?", (content_id,))
         if post.article:
             connection.execute("UPDATE contents SET article=? WHERE id=?", (db.pack(post.article), content_id))
-        connection.execute("INSERT INTO sources VALUES (?,?,?,?,?,?)",
-                           (job_id, content_id, "share", payload["agent_id"], payload["note"], time.time()))
         reindex(connection, content_id)
         if post.platform == "xhs" and post.kind == "image":
             enqueue_content(connection, "gallery", content_id)
-        if post.platform == "bilibili" and not covers.local_cover(content_id):
-            enqueue_content(connection, "cover", content_id)
         result = {"content_id": content_id}
-        if not connection.execute(
-            "SELECT 1 FROM transcripts WHERE content_id=? AND kind='full'", (content_id,)
-        ).fetchone():
-            result["job_id"] = enqueue_content(connection, "process", content_id)
+        video_downloads.resolved(connection, content_id, post.kind)
+        if (post.kind == "video" and payload.get("auto_download")
+                and not video_downloads.latest(connection, content_id)):
+            video_downloads.enqueue(connection, content_id, manual=False)
+        if task := enqueue_missing(connection, content_id, initial=True, transcribe=payload.get("auto_transcribe")):
+            result["job_id"] = task
+        # Persist the checkpoint with the card so a crash before worker completion is safe.
+        connection.execute("UPDATE jobs SET result=? WHERE id=?", (db.pack(result),job_id))
     return result
+
+
+def valid_segments(segments):
+    return isinstance(segments, list) and bool(segments) and all(
+        isinstance(cue, dict) and isinstance(cue.get("text"), str) and cue["text"].strip()
+        and isinstance(cue.get("start"), (int, float)) and isinstance(cue.get("end"), (int, float))
+        and 0 <= cue["start"] < cue["end"] < float("inf") for cue in segments
+    )
+
+
+def full_text(content_id, connection=None):
+    query = "SELECT * FROM transcripts WHERE content_id=? AND kind='full'"
+    row = (connection.execute(query, (content_id,)).fetchone() if connection else db.one(query, (content_id,)))
+    if row:
+        try:
+            cues = json.loads(row["segments"])
+        except (ValueError, TypeError):
+            return None
+        if valid_segments(cues):
+            return {**dict(row), "segments": cues, "language": row["model"] if row["engine"] == "platform" else None}
+
+
+def enqueue_missing(connection, content_id, initial=False, *, transcribe=None):
+    row = connection.execute("SELECT kind,cover FROM contents WHERE id=?", (content_id,)).fetchone()
+    if (row["kind"] == "video" or row["cover"]) and not covers.local_cover(content_id):
+        enqueue_content(connection, "cover", content_id)
+    if transcribe is None:  # Legacy receipts and a new submission of an already resolved URL.
+        transcribe = video_downloads.setting(connection, "auto_transcribe", True)
+    if row["kind"] == "video" and not transcribe:
+        return
+    if (initial or row["kind"] == "video") and not full_text(content_id, connection):
+        return enqueue_content(connection, "process", content_id)
 
 
 def get(content_id):
@@ -121,10 +418,68 @@ def get(content_id):
     return row
 
 
+def capture_status(content_id, receipt=None):
+    card = get(content_id)
+    latest = {}
+    for job in db.rows("""SELECT * FROM jobs WHERE json_extract(payload,'$.id')=?
+                       AND kind IN ('submit','process','cover','video')
+                       AND coalesce(dedupe,'') NOT LIKE 'avatar:%' ORDER BY created DESC,rowid DESC""", (content_id,)):
+        latest.setdefault(job["kind"], job)
+    if receipt:
+        latest["submit"] = receipt
+
+    def stage(kind, ready, required=True):
+        if not required:
+            return {"state": "not_applicable"}
+        if ready:
+            return {"state": "done"}
+        job = latest.get(kind)
+        if not job or job["state"] == "done":
+            return {"state": "missing"}
+        return {key: job[key] for key in ("id", "state", "step", "error_code", "error")}
+
+    resolved = not card["link_pending"] and not card["card_only"]
+    video = card["kind"] == "video"
+    transcript = full_text(content_id) if video else None
+    stages = {
+        "info": stage("submit", resolved),
+        "cover": stage("cover", covers.local_cover(content_id), video or bool(card["cover"])),
+        "transcript": stage("process", transcript, video),
+    }
+    if video and stages["transcript"]["state"] == "missing":
+        submission = latest.get("submit")
+        enabled = json.loads(submission["payload"]).get("auto_transcribe") if submission else None
+        if enabled is None:
+            enabled = db.setting("auto_transcribe" if submission else "auto_transcribe_monitored", bool(submission))
+        if not enabled:
+            stages["transcript"] = {"state": "off"}
+    if transcript:
+        stages["transcript"].update({k: transcript[k] for k in ("engine", "language", "model")})
+    states = {part["state"] for part in stages.values()}
+    overall = next((s for s in ("failed", "waiting", "running", "queued", "missing") if s in states), "done")
+    stages["video"] = stage("video", video_downloads.cached(card), video)
+    return {"state": overall, "mode": card["capture_mode"], **stages}
+
+
+def receipt_status(receipt, row):
+    status = {**jobs.with_preview(row), "id": receipt}
+    if row.get("content_id"):
+        status["capture"] = capture_status(row["content_id"], row)
+    return status
+
+
+def submission(receipt):
+    row = receipt_job(receipt)
+    return {"job_id": receipt, "saved": True, "content_id": row["content_id"],
+            "capture": capture_status(row["content_id"], row)}
+
+
 def full(content_id):
     from . import work_ai
 
     result = get(content_id)
+    result["saved"] = True
+    result["capture"] = capture_status(content_id)
     result["reading"] = reading.state(result)
     result["is_article"] = bool(result.get("article"))
     result["article"] = json.loads(result["article"]) if result.get("article") else None
@@ -134,23 +489,22 @@ def full(content_id):
     if result["kind"] == "image":
         transcript = db.one("SELECT pages FROM image_transcripts WHERE content_id=?", (content_id,))
         result["image_text"] = json.loads(transcript["pages"]) if transcript else None
-        task = db.one("SELECT * FROM jobs WHERE dedupe=? ORDER BY created DESC LIMIT 1", (f"image_text:{content_id}",))
+        task = db.one("SELECT * FROM jobs WHERE dedupe=? ORDER BY created DESC,rowid DESC LIMIT 1", (f"image_text:{content_id}",))
         result["image_text_job"] = jobs.public(task) if task else None
-    result["media"] = f"/api/v1/contents/{content_id}/media" if result["media"] else None
+    result["media"] = f"/api/v1/contents/{content_id}/media" if result["capture"]["video"]["state"] == "done" else None
     result["sources"] = db.rows("SELECT kind,agent_id,note,created FROM sources WHERE content_id=?", (content_id,))
     result["brief"] = db.one("SELECT * FROM briefs WHERE content_id=?", (content_id,))
-    for key, table, filters in (("transcript", "transcripts", "AND kind='full'"), ("polished", "polished", "")):
-        row = db.one(f"SELECT * FROM {table} WHERE content_id=? {filters}", (content_id,))
-        if row:
-            row["segments"] = json.loads(row["segments"])
-        result[key] = row
-    result["analyses"] = db.rows("SELECT * FROM analyses WHERE content_id=? ORDER BY created DESC", (content_id,))
+    result["transcript"] = full_text(content_id)
+    result["polished"] = db.one("SELECT * FROM polished WHERE content_id=?", (content_id,))
+    if result["polished"]:
+        result["polished"]["segments"] = json.loads(result["polished"]["segments"])
+    result["analyses"] = db.rows("SELECT * FROM analyses WHERE content_id=? ORDER BY created DESC,rowid DESC", (content_id,))
     result["work_ai"] = work_ai.detail(result, result["transcript"])
     result["work_chat"] = work_ai.conversation(content_id)
     result["ideas"] = ideas(content_id)
     result["jobs"] = [
         jobs.public(job) for job in db.rows(
-            "SELECT * FROM jobs WHERE json_extract(payload,'$.id')=? ORDER BY created DESC LIMIT 12", (content_id,)
+            "SELECT * FROM jobs WHERE json_extract(payload,'$.id')=? ORDER BY created DESC,rowid DESC LIMIT 12", (content_id,)
         )
     ]
     result.pop("media_expires")
@@ -215,12 +569,12 @@ def list_contents(view="all", source="all", limit=100, offset=0, query=""):
     where = " AND ".join(clauses) or "1"
     order = "coalesce(queued_at,discovered)" if view == "today" else "read_at" if view == "read" else "discovered"
     rows = db.rows(
-        f"""SELECT contents.id,creator_id,subscription_verified,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,{ARTICLE_FIELDS},platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
+        f"""SELECT contents.id,contents.link_pending,creator_id,subscription_verified,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,{ARTICLE_FIELDS},platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
                     CASE WHEN article IS NOT NULL THEN contents.description ELSE coalesce(briefs.body, nullif(contents.description,''), contents.body) END AS summary, briefs.level,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share') AS shared,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor') AS monitored
              FROM contents LEFT JOIN briefs ON briefs.content_id=contents.id
-             WHERE {where} ORDER BY {order} DESC,contents.id LIMIT ? OFFSET ?""", (*args, limit, offset)
+             WHERE {where} ORDER BY {order} DESC,contents.receipt_seq DESC LIMIT ? OFFSET ?""", (*args, limit, offset)
     )
     return feed_cards(rows)
 
@@ -235,6 +589,8 @@ def reindex(connection, content_id):
         condition = "AND kind='full'" if table == "transcripts" else ""
         row = connection.execute(f"SELECT segments FROM {table} WHERE content_id=? {condition}", (content_id,)).fetchone()
         if row:
+            if table == "transcripts" and not full_text(content_id, connection):
+                continue
             original += "\n" + "\n".join(item["text"] for item in json.loads(row["segments"]))
     if content["kind"] == "image":
         image_text = connection.execute("SELECT pages FROM image_transcripts WHERE content_id=?", (content_id,)).fetchone()
@@ -298,16 +654,29 @@ def save_idea(connection, content_id, text, quote=None, anchor=None, analysis_id
 
 
 def mark(connection, content_id, favorite=None, ignored=None):
+    new_favorite = favorite and connection.execute(
+        "SELECT 1 FROM contents WHERE id=? AND favorite=0 AND kind='video'", (content_id,)).fetchone()
     connection.execute(
         """UPDATE contents SET favorited_at=CASE WHEN ?=0 THEN NULL WHEN ?=1 AND favorite=0 THEN ? ELSE favorited_at END,
            favorite=coalesce(?,favorite), ignored=coalesce(?,ignored) WHERE id=?""",
         (favorite, favorite, time.time(), favorite, ignored, content_id),
     )
+    if new_favorite and video_downloads.setting(connection, "auto_download", False):
+        video_downloads.enqueue(connection, content_id, manual=False)
+
+
+def completed_monitor(connection, job_id):
+    row = connection.execute("SELECT new_count FROM monitor_runs WHERE id=? AND error IS NULL", (job_id,)).fetchone()
+    if row:
+        return {"new_count": row["new_count"]}
 
 
 async def monitor(job_id, payload):
     identity = payload["id"]
-    creator = db.one("SELECT * FROM creators WHERE id=?", (identity,))
+    with db.connect() as connection:
+        if result := completed_monitor(connection, job_id):
+            return result
+        creator = connection.execute("SELECT * FROM creators WHERE id=?", (identity,)).fetchone()
     if not creator or (creator["paused"] and not payload.get("manual")):
         return
     jobs.progress(job_id, "读取博主主页")
@@ -315,11 +684,14 @@ async def monitor(job_id, payload):
     try:
         name, posts, bio, profile_avatar = await platforms.creator_posts(platform, creator["external_id"], creator["url"])
     except jobs.JobError as exc:
-        if exc.wait:
-            raise
         with db.connect(write=True) as connection:
-            if not connection.execute("SELECT 1 FROM creators WHERE id=?", (identity,)).fetchone():
+            if result := completed_monitor(connection, job_id):
+                return result
+            if not connection.execute("SELECT 1 FROM creators WHERE id=? AND (paused=0 OR ?)",
+                                      (identity, bool(payload.get("manual")))).fetchone():
                 return
+            if exc.wait:
+                raise
             account = connection.execute(
                 "SELECT identity FROM accounts WHERE platform=? AND role='scout'", (platform,)
             ).fetchone()
@@ -337,9 +709,10 @@ async def monitor(job_id, payload):
         await covers.cache_avatar(platform, avatar)
     found = 0
     with db.connect(write=True) as connection:
-        if connection.execute("SELECT 1 FROM monitor_runs WHERE id=? AND error IS NULL", (job_id,)).fetchone():
-            return {"new_count": 0}
-        if not connection.execute("SELECT 1 FROM creators WHERE id=?", (identity,)).fetchone():
+        if result := completed_monitor(connection, job_id):
+            return result
+        if not connection.execute("SELECT 1 FROM creators WHERE id=? AND (paused=0 OR ?)",
+                                  (identity, bool(payload.get("manual")))).fetchone():
             return
         if platform in {"xhs", "bilibili"}:
             avatar = next((post.author_avatar for post in posts if post.author_avatar), None)
@@ -366,8 +739,8 @@ async def monitor(job_id, payload):
                        AND (creator_id IS ? OR subscription_verified=0)""",
                     (identity, post.author or name, post.cover, post.author_avatar, post.published,
                      content_id, identity))
-                if post.cover and not covers.local_cover(content_id):
-                    enqueue_content(connection, "cover", content_id)
+            if post.cover and not covers.local_cover(content_id):
+                enqueue_content(connection, "cover", content_id)
             if not created:
                 continue
             reindex(connection, content_id)
@@ -388,11 +761,23 @@ async def monitor(job_id, payload):
     return {"new_count": found}
 
 
-async def hydrate_card(content_id):
+def detail_active(connection, content_id, job_id):
+    return connection.execute("""SELECT 1 FROM active_monitor_cards WHERE id=?
+        AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=? AND state IN ('done','failed'))""",
+        (content_id, job_id)).fetchone()
+
+
+async def hydrate_card(content_id, *, monitor_job=None):
     content = get(content_id)
     if content["card_only"]:
+        if monitor_job:
+            with db.connect() as connection:
+                if not detail_active(connection, content_id, monitor_job):
+                    return
         post = await platforms.get_content(content["url"])
         with db.connect(write=True) as connection:
+            if monitor_job and not detail_active(connection, content_id, monitor_job):
+                return
             connection.execute(
                 """UPDATE contents SET card_only=0,kind=?,body=?,description=?,title=?,author=?,images=?,
                    cover=coalesce(?,cover),article=coalesce(?,article),author_avatar=coalesce(?,author_avatar)
@@ -404,10 +789,13 @@ async def hydrate_card(content_id):
 
 
 async def monitor_detail(job_id, payload):
-    content = await hydrate_card(payload["id"])
-    if content["kind"] == "video":
+    automatic = not payload.get("manual")
+    content = await hydrate_card(payload["id"], monitor_job=job_id if automatic else None)
+    if content and content["kind"] == "video":
         with db.connect(write=True) as connection:
-            if not connection.execute("SELECT 1 FROM transcripts WHERE content_id=? AND kind='full'", (content["id"],)).fetchone():
+            if automatic and not detail_active(connection, content["id"], job_id):
+                return
+            if not full_text(content["id"], connection):
                 enqueue_content(connection, "process", content["id"])
 
 
@@ -421,8 +809,10 @@ async def brief(job_id, payload):
     except jobs.JobError:
         post = None
     if post:
+        get(content["id"])
         await covers.cache_avatar(post.platform, post.author_avatar)
     with db.connect(write=True) as connection:
+        jobs.require_content(connection, content["id"])
         if post:
             if post.article:
                 connection.execute("UPDATE contents SET article=? WHERE id=?", (db.pack(post.article), content["id"]))
@@ -433,9 +823,7 @@ async def brief(job_id, payload):
                  post.cover, post.author_avatar, content["id"]),
             )
         kind = post.kind if post else content["kind"]
-        if payload.get("auto_transcribe") and kind == "video" and not connection.execute(
-            "SELECT 1 FROM transcripts WHERE content_id=? AND kind='full'", (content["id"],)
-        ).fetchone():
+        if payload.get("auto_transcribe") and kind == "video" and not full_text(content["id"], connection):
             enqueue_content(connection, "process", content["id"])
         reindex(connection, content["id"])
     raw = (post.body or post.description or post.title) if post else (
@@ -448,6 +836,7 @@ async def brief(job_id, payload):
         if exc.code != "LLM_NOT_CONFIGURED":
             raise
     with db.connect(write=True) as connection:
+        jobs.require_content(connection, content["id"])
         connection.execute("INSERT OR IGNORE INTO briefs VALUES(?,?,?,?,?)",
                            (content["id"], "metadata", text, model, time.time()))
         reindex(connection, content["id"])
@@ -455,38 +844,66 @@ async def brief(job_id, payload):
 
 def store_transcript(content_id, engine, model, segments, kind="full"):
     with db.connect(write=True) as connection:
+        jobs.require_content(connection, content_id)
+        if not valid_segments(segments):
+            raise jobs.JobError("INVALID_TRANSCRIPT", "未获得有效文稿。")
+        if kind == "full":
+            if full_text(content_id, connection):
+                return
+            connection.execute("DELETE FROM transcripts WHERE content_id=? AND kind='full'", (content_id,))
         connection.execute("INSERT OR IGNORE INTO transcripts VALUES (?,?,?,?,?,?)",
                            (content_id, kind, engine, model, db.pack(segments), time.time()))
         reindex(connection, content_id)
 
 
+# Overlap network waits without loading multiple Whisper models on the same GPU.
+_inference = asyncio.Lock()
+
+
 async def process(job_id, payload):
     content = get(payload["id"])
     content_id = content["id"]
-    if content["kind"] == "video" and not db.one(
-        "SELECT 1 FROM transcripts WHERE content_id=? AND kind='full'", (content_id,)
-    ):
-        jobs.progress(job_id, "查找平台字幕")
-        captions = await platforms.subtitles(content)
-        if captions:
-            store_transcript(content_id, "platform", None, captions)
+    if content["link_pending"]:
+        raise jobs.JobError("INFO_PENDING", "链接已保存，请先补全作品信息。")
+    if content["kind"] == "video" and not full_text(content_id):
+        # A previously denied subtitle request is never repeated for a local
+        # recovery. If the cache vanishes, stop instead of fetching more media.
+        previous = db.one("""SELECT error_code FROM jobs WHERE dedupe=? AND id<>?
+                           ORDER BY created DESC,rowid DESC LIMIT 1""", ("process:" + content_id, job_id))
+        local_only = payload.get("local_only", False) or bool(previous and previous["error_code"] in {
+            "PLATFORM_DENIED", "LOGIN_REQUIRED", "CHALLENGE", "PLATFORM_RATE_LIMIT", "PLATFORM_VERIFICATION"
+        } and video_downloads.cached(content))
+        if local_only:
+            captions = []
         else:
+            jobs.progress(job_id, "查找平台字幕")
+            try:
+                captions = await platforms.subtitles(content)
+            except jobs.JobError as exc:
+                if exc.code != "PLATFORM_DENIED" or not video_downloads.cached(content):
+                    raise
+                # A rejected caption request must never trigger another network fetch.
+                local_only = True
+                captions = []
+        if platforms.usable_captions(captions):
+            store_transcript(content_id, "platform", content.get("_subtitle_language"), captions)
+        else:
+            get(content_id)
             name = speech.verified_model()
             if name is None:
-                raise jobs.JobError("ASR_NOT_CONFIGURED", "此视频缺少可用字幕，请启用本地转写。", wait=True)
-            media_file = await platforms.prepare_video(job_id, content, audio_only=True)
-            jobs.progress(job_id, "本地转写")
-            segments = await speech.transcribe(media_file, name)
-            store_transcript(content_id, "mlx-whisper", name, segments)
-            if media_file.name == "audio.m4a":
-                media_file.unlink(missing_ok=True)
+                message = ("此视频缺少可用字幕，请启用本地转写。" if speech.available()
+                           else "缺少转写引擎或 FFmpeg，请在设置中启用本地转写。")
+                raise jobs.JobError("ASR_NOT_CONFIGURED", message, wait=True)
+            from .transcription_media import audio_source
+            async with audio_source(job_id, content, local_only=local_only) as media_file:
+                jobs.progress(job_id, "等待本地转写")
+                async with _inference:
+                    get(content_id)
+                    jobs.progress(job_id, "本地转写")
+                    segments = await speech.transcribe(media_file, name, terms=speech.title_terms(content.get("title")))
+                    store_transcript(content_id, "mlx-whisper", name, segments)
+    # The transcript transaction has committed. AI work keeps its own job state.
     with db.connect(write=True) as connection:
-        if content["kind"] == "video":
-            media_path = db.DATA / "media" / content_id / "video.mp4"
-            if media_path.is_file():
-                days = db.setting("cache_days", 7)
-                connection.execute("UPDATE contents SET media=?,media_expires=? WHERE id=?",
-                                   (media_path.name, time.time() + days * 86400 if days else None, content_id))
         enqueue_content(connection, "analyze", content_id)
     return {"content_id": content_id}
 
@@ -496,8 +913,8 @@ async def analyze(job_id, payload):
 
     content = get(payload["id"])
     content_id = content["id"]
-    raw = db.one("SELECT segments FROM transcripts WHERE content_id=? AND kind='full'", (content_id,))
-    segments = json.loads(raw["segments"]) if raw else []
+    raw = full_text(content_id)
+    segments = raw["segments"] if raw else []
     source_kind, blocks = work_ai.source(content, {"segments": segments} if segments else None)
     if blocks:
         with db.connect(write=True) as connection:
@@ -530,7 +947,28 @@ async def analyze(job_id, payload):
             reindex(connection, content_id)
 
 
+_cover_cursor = ""
+
+
+def repair_covers(limit=10):
+    global _cover_cursor
+    # Cycle through successful jobs in small batches. A failed repair is left
+    # visible for manual retry instead of polling an inaccessible platform.
+    rows = db.rows("""SELECT c.id FROM contents c JOIN jobs j ON j.dedupe='cover:' || c.id
+                     WHERE j.state='done' AND c.historical=0 AND c.ignored=0 AND c.card_only=0
+                       AND NOT EXISTS(SELECT 1 FROM jobs n WHERE n.dedupe=j.dedupe AND n.created>j.created)
+                       AND c.id>? ORDER BY c.id LIMIT ?""", (_cover_cursor, limit))
+    missing = [row["id"] for row in rows if not covers.local_cover(row["id"])]
+    _cover_cursor = rows[-1]["id"] if len(rows) == limit else ""
+    if missing:
+        with db.connect(write=True) as connection:
+            for key in missing:
+                if connection.execute("SELECT 1 FROM contents WHERE id=?", (key,)).fetchone():
+                    enqueue_content(connection, "cover", key)
+
+
 def schedule():
+    repair_covers()
     now = time.time()
     with db.connect(write=True) as connection:
         for row in connection.execute(
@@ -540,7 +978,7 @@ def schedule():
         ).fetchall():
             enqueue_content(connection, "gallery", row["id"])
         for row in connection.execute(
-            """SELECT id FROM contents WHERE platform IN ('douyin','bilibili') AND kind='video' AND historical=0 AND card_only=0
+            """SELECT id FROM contents WHERE (kind='video' OR cover IS NOT NULL) AND historical=0 AND card_only=0
                AND ignored=0 AND NOT EXISTS(SELECT 1 FROM jobs WHERE dedupe='cover:' || contents.id)
                ORDER BY discovered DESC LIMIT 25"""
         ).fetchall():
@@ -552,34 +990,22 @@ def schedule():
                AND NOT EXISTS(SELECT 1 FROM jobs AS a WHERE a.dedupe='avatar:' || contents.id)
                ORDER BY discovered DESC LIMIT 10"""
         ).fetchall():
-            jobs.enqueue(connection, "cover", {"id": row["id"]}, f"avatar:{row['id']}")
+            jobs.enqueue(connection, "cover", {"id": row["id"], "avatar": True}, f"avatar:{row['id']}")
         for row in connection.execute(
             "SELECT id,interval_hours FROM creators WHERE paused=0 AND next_check<=?", (now,)
         ).fetchall():
             enqueue_content(connection, "monitor", row["id"])
             connection.execute("UPDATE creators SET next_check=? WHERE id=?",
                                (now + row["interval_hours"] * 3600, row["id"]))
-    expired = db.rows(
-        """SELECT id,media FROM contents WHERE media IS NOT NULL AND media_expires<=?
-           AND NOT EXISTS (SELECT 1 FROM jobs WHERE state='running' AND dedupe IN
-                           ('process:' || contents.id, 'video:' || contents.id))""", (now,)
-    )
-    for row in expired:
-        path = db.DATA / "media" / row["id"] / row["media"]
-        path.unlink(missing_ok=True)
-        with db.connect(write=True) as connection:
-            connection.execute("UPDATE contents SET media=NULL,media_expires=NULL WHERE id=?", (row["id"],))
+    video_downloads.cleanup(now)
+    video_downloads.schedule()
 
 
 async def video(job_id, payload):
     content = get(payload["id"])
     if content["kind"] != "video":
         raise jobs.JobError("NOT_VIDEO", "这条素材不包含视频。")
-    path = await platforms.prepare_video(job_id, content)
-    days = db.setting("cache_days", 7)
-    with db.connect(write=True) as connection:
-        connection.execute("UPDATE contents SET media=?,media_expires=? WHERE id=?",
-                           (path.name, time.time() + days * 86400 if days else None, content["id"]))
+    return await video_downloads.run(job_id, content)
 
 
 async def selected_analysis(job_id, payload):

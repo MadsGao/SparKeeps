@@ -127,3 +127,15 @@
 .model-picker-options[hidden] { display: none; }
 .model-picker-option { display: block; width: 100%; padding: 8px 10px; text-align: left; color: var(--text-1); border-radius: 6px; overflow-wrap: anywhere; }
 .model-picker-option:hover, .model-picker-option:focus-visible { background: var(--surface-2); }
+
+#video-settings { scroll-margin-top: 128px; }
+#video-settings .srow { grid-template-columns: minmax(0, 1fr) auto; }
+#video-settings button:disabled { opacity: .48; cursor: not-allowed; }
+#video-settings :focus-visible { outline: 2px solid var(--text-1, currentColor); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  #video-settings .switch, #video-settings .switch i { transition: none; }
+}
+#video-cache-size { font-variant-numeric: tabular-nums; }
+#video-cache-clear { min-width: 120px; gap: 0; }
+#video-cache-clear.confirm-armed { color: var(--down); background: var(--down-soft); }
+#video-cache-clear.confirm-armed::before { content: "确认"; }

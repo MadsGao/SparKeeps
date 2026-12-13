@@ -7,6 +7,12 @@
 .input.big { height: 54px; font-size: 16px; }
 .intake h3 { font-size: 24px; font-weight: 700; }
 .intake > .muted { margin: 4px 0 18px; }
+.ik-local:not([hidden]) { display: flex; align-items: flex-start; gap: 10px; margin-top: 16px; cursor: pointer; border-radius: 6px; }
+.ik-local input { width: 16px; height: 16px; margin-top: 4px; flex: none; accent-color: var(--ai); }
+.intake-sheet .intake > .muted { color: var(--text-2); }
+.intake-sheet .ik-local + .muted { margin: 12px 0 0; }
+.intake-sheet .intake > h3 + .input { margin-top: 16px; }
+.intake-sheet .ik-foot { justify-content: flex-end; }
 .ik-foot { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
 .ik-pfs { display: flex; gap: 10px; color: var(--text-3); margin-right: auto; }
 .ik-pfs svg { width: 18px; height: 18px; }
@@ -72,3 +78,4 @@ mark { background: var(--accent-wash); color: inherit; border-radius: 3px; paddi
   .intake .ik-foot .ik-pfs { display: none; }
   .pc-media { width: 100px; }
 }
+#intake-steps .step span, .pipe .pipe-status { color: var(--text-2); }

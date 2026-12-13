@@ -44,12 +44,15 @@ document.addEventListener("click", event => {
 }, true);
 
 // —— 投递：五步流水线 ——
+function intakeLink(value) {
+  return value.match(/https?:\/\/[^\s，。；、）\]<>]+/)?.[0];
+}
 function openIntake(url = "") {
   const s = openOverlay(`<form class="intake" onsubmit="event.preventDefault(); runIntake()">
-    <h3 class="serif">投递一条内容</h3><p class="muted">主动分享的内容会直接转写，不需要再确认。</p>
-    <label class="input big">${ic("link")}<input id="intakeUrl" autocomplete="off" placeholder="粘贴抖音、B站、小红书、X 或 YouTube 链接" value="${esc(url)}"></label>
+    <h3 class="serif">投递一条内容</h3><p class="muted">保存后会补全作品信息。开启自动转写后，还会生成视频文稿。</p>
+    <label class="input big">${ic("link")}<input id="intakeUrl" aria-label="作品链接" autocomplete="off" placeholder="粘贴抖音、B站、小红书、X 或 YouTube 链接" value="${esc(url)}"></label>
     <div class="ik-foot"><span class="ik-pfs">${["抖音", "B站", "小红书", "X", "YouTube"].map(pfIcon).join("")}</span><button type="button" class="btn ghost" onclick="closeOverlay()">取消</button><button class="btn primary lg">存进灵感库</button></div></form>`, "intake-sheet");
-  setTimeout(() => $("#intakeUrl", s)?.focus(), 30);
+  $("#intakeUrl", s)?.focus({ preventScroll: true });
 }
 function intakeStep(label, state, detail = "") {
   return `<div class="step ${state}"><i></i><b>${label}</b><span>${esc(detail)}</span></div>`;
@@ -59,21 +62,25 @@ function intakeState(job) {
 }
 async function runIntake() {
   const sheet = $(".sheet");
-  const url = $("#intakeUrl").value.match(/https?:\/\/[^\s，。；、）\]<>]+/)?.[0];
+  const url = intakeLink($("#intakeUrl", sheet).value);
   if (!url) return toast("请粘贴作品链接");
   const submit = $(".ik-foot button[type='submit'], .ik-foot button:not([type])", sheet);
+  if (submit?.disabled) return;
   if (submit) submit.disabled = true;
   await run(async () => {
     const result = await request("/contents", "POST", { url });
     refreshActiveJobs();
+    await loadLibrary();
+    if (!["research", "settings"].includes(route.name)) render(false);
     if (!sheet.isConnected) return;
-    sheet.innerHTML = `<div class="pipe"><div class="pipe-card"><h4 class="serif">正在识别链接</h4></div>
+    sheet.innerHTML = `<div class="pipe"><div class="pipe-card"><h4 class="serif">链接已保存，正在补全</h4></div>
       <div class="steps" id="intake-steps"></div><p class="pipe-status muted" role="status">关闭后，任务会继续在后台运行。</p>
       <div class="pipe-actions"><button class="btn" onclick="closeOverlay()">在后台继续</button></div></div>`;
     const steps = $("#intake-steps", sheet);
     const display = (job) => {
-      steps.innerHTML = intakeStep("识别", intakeState(job), job.error || job.step || "正在排队") +
-        ["获取", "转写", "整理", "分析"].map((label) => intakeStep(label, "")).join("");
+      steps.innerHTML = intakeStep("链接", "done", "已保存") +
+        intakeStep("信息", intakeState(job), jobState[job.state]) +
+        intakeStep("封面", "", "待获取") + intakeStep("文稿", "", result.capture?.transcript?.state === "off" ? "自动转写已关" : "等待作品信息") + intakeStep("原片", "", "按需加载");
     };
     display({ state: "queued" });
     followJob(result.job_id, async (job) => {
@@ -82,9 +89,12 @@ async function runIntake() {
       if (!sheet.isConnected) return;
       if (job.state !== "done") {
         display(job);
-        $(".pipe-status", sheet).textContent = job.error || "暂未完成投递。";
+        $(".pipe-status", sheet).textContent = "链接已保存。" + (job.error || "暂未完成处理。");
         $(".pipe-actions", sheet).innerHTML = '<button class="btn" onclick="closeOverlay()">关闭</button><button class="btn primary" id="intake-back">重新投递</button>';
-        $("#intake-back", sheet).onclick = () => openIntake(url);
+        const retry = $("#intake-back", sheet);
+        retry.hidden = job.state === "waiting";
+        retry.textContent = "重试处理";
+        retry.onclick = () => { closeOverlay(); retryJob(job.id); };
         return;
       }
       const content = await loadDetail(job.result.content_id);
@@ -97,32 +107,41 @@ async function runIntake() {
   if (submit?.isConnected) submit.disabled = false;
 }
 
+function captureSteps(capture, platform) {
+  const stage = (label, part, ready, missing) => intakeStep(label, intakeState(part),
+    part.state === "done" ? ready : part.state === "not_applicable" ? "无需处理" :
+      part.state === "off" ? "自动转写已关" : part.state === "missing" ? missing : jobState[part.state]);
+  const text = capture.transcript;
+  const source = text.engine === "platform" ? ["平台字幕", text.language].filter(Boolean).join(" · ") : "本地转写";
+  return intakeStep("链接", "done", "已保存") +
+    stage("信息", capture.info, "已获取", "待获取") +
+    stage("封面", capture.cover, "已缓存", "待补全") +
+    stage("文稿", text, source, "尚未安排转写") +
+    stage("原片", capture.video, "已缓存", platform === "douyin" ? "未保存" : "按需加载");
+}
+
 async function watchIntake(sheet, content) {
   while (sheet.isConnected) {
-    const process = content.jobs?.find((job) => job.kind === "process");
-    const analysis = content.jobs?.find((job) => job.kind === "analyze");
-    const overview = content.work_ai?.jobs.overview;
-    const video = content.kind === "video";
-    const steps = [
-      ["识别", "done", PLATFORM[content.platform]],
-      ["获取", "done", "已存入「我分享的」"],
-      ["转写", !video || content.transcript ? "done" : intakeState(process), !video ? "已保存原文" : content.transcript ? "文稿已就绪" : process?.step],
-      ["整理", !video || content.polished ? "done" : analysis?.step === "整理文稿" ? intakeState(analysis) : "", !video ? "保留原文顺序" : content.polished ? "整理稿已就绪" : ""],
-      ["分析", currentOverview(content) ? "done" : intakeState(overview || analysis), overview?.step || ""],
-    ];
-    $("#intake-steps", sheet).innerHTML = steps.map((step) => intakeStep(...step)).join("");
-    const issue = [process, analysis, overview].find((job) => ["failed", "waiting"].includes(job?.state));
-    const active = [process, analysis, overview].some((job) => ["queued", "running"].includes(job?.state));
+    const capture = content.capture;
+    $("#intake-steps", sheet).innerHTML = captureSteps(capture, content.platform);
+    const parts = [capture.info, capture.cover, capture.transcript];
+    const active = parts.some(part => ["queued", "running"].includes(part.state));
+    const errors = parts.filter(part => ["failed", "waiting"].includes(part.state));
     const state = $(".pipe-status", sheet);
-    if (issue) {
-      state.textContent = issue.error || jobState[issue.state];
-      if (issue.state === "waiting") {
-        const link = document.createElement("a");
-        link.className = "more"; link.href = "#/settings"; link.textContent = " 去设置"; link.onclick = closeOverlay;
-        state.append(link);
+    const message = errors.map(part => part.error || jobState[part.state]).join(" ") ||
+      (capture.state === "done" ? "作品已收录。" :
+       active ? "链接已保存，关闭后会在后台继续处理。" : "链接已保存，仍有内容待补全。");
+    if (state.textContent !== message) state.textContent = message;
+    if (!active) {
+      if (errors.length) {
+        const button = document.createElement("button");
+        button.className = "btn sm";
+        button.textContent = "查看任务";
+        button.onclick = () => { closeOverlay(); openTaskList(); };
+        $(".pipe-actions", sheet).prepend(button);
       }
-    } else state.textContent = active ? "作品已收录，文稿和分析处理完成后会自动出现。" : "作品已处理，打开研究页继续。";
-    if (issue || !active) return;
+      return;
+    }
     await sleep(1500);
     if (sheet.isConnected) content = await loadDetail(content.id);
   }

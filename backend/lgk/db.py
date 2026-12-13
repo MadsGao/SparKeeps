@@ -1,7 +1,7 @@
 import json
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -50,6 +50,17 @@ def initialize():
                 "SELECT 1 FROM migrations WHERE name=?", (migration.name,)
             ).fetchone():
                 continue
+            if migration.name == "026_saved_links.sql" and connection.execute(
+                "SELECT 1 FROM jobs WHERE kind='submit' AND state='waiting' AND error_code='COMPONENT_CAPTURE'"
+            ).fetchone():
+                folder = DATA / "backups"
+                folder.mkdir(mode=0o700, exist_ok=True)
+                backup = folder / "links-before-026.sqlite3"
+                if not backup.exists():
+                    temp = folder / (uid() + ".tmp")
+                    with closing(sqlite3.connect(temp)) as target:
+                        connection.backup(target)
+                    temp.rename(backup)
             connection.executescript(
                 "BEGIN IMMEDIATE;\n" + migration.read_text()
                 + f"\nINSERT INTO migrations VALUES ('{migration.name}');\nCOMMIT;"

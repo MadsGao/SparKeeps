@@ -116,8 +116,9 @@ const AFTER = {
   research: (id) => researchMounted(id),
   data: () => { countUp(); drawLines(); },
   settings: () => {
+    refreshVideoCache();
     const section = new URLSearchParams(location.hash.split("?")[1]).get("section");
-    const target = { accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", models: "#model-settings", subscriptions: "#subscription-settings" }[section];
+    const target = { video: "#video-settings", accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", models: "#model-settings", subscriptions: "#subscription-settings" }[section];
     if (target) $(target)?.scrollIntoView({ block: "start" });
   },
 };

@@ -5,6 +5,7 @@ import io
 import json
 import re
 import secrets
+import sqlite3
 import time
 from pathlib import Path
 from typing import Literal
@@ -15,7 +16,9 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, Response, Up
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, markdown_export, metrics, work_reports, platforms, reading, speech, work_ai
+from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, markdown_export, metrics, work_reports, platforms, reading, speech, work_ai, video_downloads
+
+from . import video_settings
 
 router = APIRouter(prefix="/api/v1")
 SESSION = "lgk_session"
@@ -72,7 +75,8 @@ class Submit(BaseModel):
 
 @router.post("/contents", status_code=202)
 def submit(body: Submit):
-    return {"job_id": library.submit_url(body.url, note=body.note)}
+    receipt = library.submit_url(body.url, note=body.note)
+    return library.submission(receipt)
 
 
 @router.get("/contents")
@@ -111,11 +115,18 @@ def recognize_image_text(content_id: str):
 
 @router.get("/contents/{content_id}/media")
 def media(content_id: str):
-    result = library.get(content_id)
-    file = db.DATA / "media" / content_id / "video.mp4"
-    if not result["media"] or not file.is_file():
+    class VideoResponse(FileResponse):
+        async def __call__(self, scope, receive, send):
+            with video_downloads.lease(content_id):
+                if not video_downloads.cached(library.get(content_id)):
+                    raise HTTPException(404, "本地视频暂不可用。")
+                video_downloads.watched(content_id)
+                await super().__call__(scope, receive, send)
+
+    file = video_downloads.cached(library.get(content_id))
+    if not file:
         raise HTTPException(404, "本地视频暂不可用。")
-    return FileResponse(file, media_type="video/mp4")
+    return VideoResponse(file, media_type="video/mp4")
 
 
 @router.get("/contents/{content_id}/cover")
@@ -180,6 +191,7 @@ def delete_article(content_id: str):
         if not row or (row["kind"] != "video" and not row["article"]) or (row["creator_id"] and row["subscription_verified"]):
             raise HTTPException(404, "找不到这条作品。")
         _delete_material(connection, content_id)
+    video_downloads.reclaim_removed(content_id)
     return {"ok": True}
 
 
@@ -191,6 +203,7 @@ def delete_subscription_post(content_id: str):
             raise HTTPException(404, "找不到这条订阅帖子。")
         connection.execute("INSERT OR IGNORE INTO deleted_subscription_posts(platform,external_id,deleted_at) VALUES (?,?,?)", (row["platform"],row["external_id"],time.time()))
         _delete_material(connection, content_id)
+    video_downloads.reclaim_removed(content_id)
     return {"ok": True}
 
 
@@ -226,7 +239,41 @@ def process(content_id: str):
 def video(content_id: str):
     library.get(content_id)
     with db.connect(write=True) as connection:
-        return {"job_id": library.enqueue_content(connection, "video", content_id)}
+        video_downloads.enqueue(connection, content_id)
+    return video_downloads.status(content_id)
+
+
+@router.get("/video-downloads")
+def downloads():
+    return video_downloads.status()
+
+
+@router.get("/contents/{content_id}/video")
+def video_status(content_id: str):
+    return video_downloads.status(content_id)
+
+
+@router.delete("/contents/{content_id}/video")
+def cancel_video(content_id: str):
+    video_downloads.cancel(content_id)
+    return video_downloads.status(content_id)
+
+
+@router.post("/contents/{content_id}/video/watched")
+def watched(content_id: str, finished: bool = False, active: bool = False):
+    library.get(content_id)
+    video_downloads.watched(content_id, finished, active)
+    return {"ok": True}
+
+
+@router.get("/videos/cache")
+def video_cache():
+    return video_downloads.usage()
+
+
+@router.post("/videos/cache/clear")
+def clear_video_cache():
+    return video_downloads.usage(clear=True)
 
 
 class SelectedText(BaseModel):
@@ -491,6 +538,7 @@ class CreatorUpdate(BaseModel):
 def unsubscribe_creator(creator_id: str):
     with db.connect(write=True) as connection:
         connection.execute("DELETE FROM creators WHERE id=?", (creator_id,))
+        jobs.finish_inactive_details(connection)
     return {"ok": True}
 
 
@@ -503,6 +551,8 @@ def update_creator(creator_id: str, body: CreatorUpdate):
         ).fetchone()
         if not row:
             raise HTTPException(404, "找不到该博主。")
+        if body.paused:
+            jobs.finish_inactive_details(connection)
     return {"ok": True}
 
 
@@ -644,10 +694,16 @@ def job_list():
 
 @router.get("/jobs/active")
 def active_jobs():
-    return db.rows("""SELECT j.kind,j.state,j.step,c.title FROM jobs j
+    return db.rows("""SELECT j.id,j.kind,j.state,j.step,c.title,c.url,j.error_code,j.error,j.wait_account,
+                        json_extract(j.payload,'$.group') IN ('capture','driver') capture FROM jobs j
                       LEFT JOIN contents c ON c.id=json_extract(j.payload,'$.id')
-                      WHERE j.state IN ('queued','running')
-                      ORDER BY (j.state='running') DESC,j.due,j.created""")
+                      WHERE j.state IN ('queued','running') OR
+                       (c.id IS NOT NULL AND j.kind IN ('submit','process','cover') AND j.state IN ('waiting','failed')
+                        AND j.dedupe NOT LIKE 'avatar:%' AND (j.kind!='submit' OR c.link_pending=1)
+                        AND NOT EXISTS (SELECT 1 FROM jobs newer WHERE newer.dedupe=j.dedupe AND newer.created>j.created)) OR
+                       (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER') OR j.wait_account IS NOT NULL)
+                        AND (j.kind!='submit' OR EXISTS(SELECT 1 FROM submissions WHERE job_id=j.id)))
+                      ORDER BY (j.state='running') DESC,(j.state='queued') DESC,j.created DESC""")
 
 
 @router.post("/desktop/prepare-restart")
@@ -657,22 +713,56 @@ async def prepare_desktop_restart():
 
 @router.get("/jobs/{job_id}")
 def job_detail(job_id: str):
-    row = db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    row = library.receipt_job(job_id) or db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
     if not row:
         raise HTTPException(404, "找不到任务。")
-    return jobs.with_preview(row)
+    return library.receipt_status(job_id, row)
 
 
 @router.post("/jobs/{job_id}/retry")
 def job_retry(job_id: str):
-    row = db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    row = library.receipt_job(job_id) or db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
     if not row or row["state"] not in {"waiting", "failed"}:
         raise HTTPException(409, "此任务当前不能重试。")
-    if row["state"] == "waiting":
+    if row["kind"] == "video":
+        cid = json.loads(row["payload"])["id"]
+        if not db.one("SELECT 1 FROM contents WHERE id=?", (cid,)):
+            raise HTTPException(409, "原作品已删除。")
+        return video(cid)
+    if row["kind"] in {"process", "cover", "submit"}:
+        payload = json.loads(row["payload"])
+        cid = payload.get("id")
+        if cid and not payload.get("avatar"):
+            card = db.one("SELECT * FROM contents WHERE id=?", (cid,))
+            if not card:
+                raise HTTPException(409, "原作品已删除。")
+            if ((row["kind"] == "process" and library.full_text(cid))
+                    or (row["kind"] == "cover" and covers.local_cover(cid))
+                    or (row["kind"] == "submit" and not card["link_pending"] and not card["card_only"]
+                        and db.one("SELECT 1 FROM jobs WHERE dedupe=? AND state='done'", (row["dedupe"],)))):
+                raise HTTPException(409, "此项已完成，无需重试。")
+    if row["kind"] == "submit":
         with db.connect(write=True) as connection:
-            connection.execute("UPDATE jobs SET state='queued',due=? WHERE id=? AND state='waiting'", (time.time(), job_id))
+            try:
+                changed = connection.execute("""UPDATE jobs SET state='queued',due=?,error=NULL,error_code=NULL,attempts=0
+                     WHERE id=? AND state IN ('waiting','failed') AND EXISTS(SELECT 1 FROM submissions WHERE job_id=jobs.id)""",
+                     (time.time(),row["id"])).rowcount
+            except sqlite3.IntegrityError:
+                changed = 0
+            if not changed:
+                raise HTTPException(409, "原投递已失效或正在处理。")
         return {"job_id": job_id}
-    return {"job_id": jobs.submit(row["kind"], json.loads(row["payload"]), row["dedupe"])}
+    with db.connect(write=True) as connection:
+        if connection.execute("""SELECT 1 FROM content_jobs j WHERE j.id=?
+                AND NOT EXISTS (SELECT 1 FROM contents WHERE id=j.content_id)""", (job_id,)).fetchone():
+            raise HTTPException(409, "原作品已删除。")
+        if row["state"] == "waiting":
+            changed = connection.execute("UPDATE jobs SET state='queued',due=? WHERE id=? AND state='waiting'",
+                                         (time.time(), job_id)).rowcount
+            if not changed:
+                raise HTTPException(409, "任务状态已变化。")
+            return {"job_id": job_id}
+        return {"job_id": jobs.enqueue(connection, row["kind"], json.loads(row["payload"]), row["dedupe"])}
 
 
 @router.get("/components")
@@ -682,6 +772,8 @@ def component_status():
 
 @router.post("/components/{group}/install", status_code=202)
 def install_component(group: Literal["asr", "driver", "capture"]):
+    if group == "driver":
+        group = "capture"
     return {"job_id": jobs.submit("component", {"group": group}, "component:" + group)}
 
 
@@ -867,21 +959,29 @@ async def test_llm(body: LLMConfig):
     return {"ok": True}
 
 
+@router.get("/settings/video")
+def video_preferences():
+    return video_settings.preferences()
+
+
+@router.put("/settings/video")
+def save_video_preferences(body: video_settings.VideoSettings):
+    return video_settings.preferences(body)
+
+
+# Old clients use the same policy without overwriting unrelated preferences.
 class Cache(BaseModel):
-    days: Literal[0, 7, 30]
+    days: Literal[0, 1, 3, 7, 15, 30]
 
 
 @router.get("/settings/cache")
 def cache():
-    return {"days": db.setting("cache_days", 7)}
+    return {"days": video_settings.preferences().video_cache_days}
 
 
 @router.put("/settings/cache")
 def save_cache(body: Cache):
-    with db.connect(write=True) as connection:
-        db.set_value(connection, "cache_days", body.days)
-        connection.execute("UPDATE contents SET media_expires=? WHERE media IS NOT NULL",
-                           (time.time() + body.days * 86400 if body.days else None,))
+    video_settings.preferences(video_settings.VideoSettings(video_cache_days=body.days))
     return body
 
 
