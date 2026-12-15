@@ -18,9 +18,16 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private var applying: DesktopUpdateArchive?
     private var installing = false
     private var blockedInstallation: String?
-    private var quitReply: (() -> Void)?
+    private var cancelSparkleStep: (() -> Void)?
+    private var cancellingInstallation = false
+    private var quitRequested = false
+    private var quitTimeout: Task<Void, Never>?
+    private var installationPreparation: Task<Void, Never>?
+    private var cancellationCycleEnded = false
+    var installationCommitted: Bool { installing }
     var publish: (([String: Any]) -> Void)?
     var prepareToInstall: (() async -> String?)?
+    var installationConfirmed: (() -> Void)?
 
     func start() {
         do {
@@ -65,11 +72,32 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         updater.checkForUpdates()
     }
 
-    func shouldTerminate(reply: @escaping () -> Void) -> NSApplication.TerminateReply {
-        // The Sparkle installer only exists during an explicit installation attempt.
+    func shouldTerminate() -> NSApplication.TerminateReply {
         guard applying != nil, !installing else { return .terminateNow }
-        quitReply = reply
-        return .terminateLater
+        // AppKit's terminate-later loop can starve WebKit and Sparkle callbacks.
+        // Answer this request immediately, then request a fresh quit after cancellation.
+        guard !quitRequested else { return .terminateCancel }
+        quitRequested = true
+        cancellingInstallation = true
+        installationPreparation?.cancel()
+        update("正在取消更新准备，完成后退出…", busy: true)
+        quitTimeout = Task {
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            quitRequested = false
+            update("更新取消尚未完成。灵感库仍保持打开，请稍后再退出。", busy: true)
+        }
+        if cancellationCycleEnded {
+            completeCancellation()
+        } else {
+            cancelCurrentSparkleStep()
+        }
+        return .terminateCancel
+    }
+
+    private func cancelCurrentSparkleStep() {
+        let cancel = cancelSparkleStep
+        cancelSparkleStep = nil
+        cancel?()
     }
 
     private func startDownload() {
@@ -105,12 +133,12 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
                     ready = false
                     throw DesktopUpdateArchiveError.invalidArchive
                 }
-                if quitReply != nil {
+                if cancellingInstallation {
                     finishInstallationAttempt()
                     return
                 }
                 let replay = try await DesktopUpdateReplay(file: cache.file, filename: archive.url.lastPathComponent)
-                if quitReply != nil {
+                if cancellingInstallation {
                     replay.stop()
                     finishInstallationAttempt()
                     return
@@ -129,9 +157,18 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         replay = nil
         applying = nil
         installing = false
-        let reply = quitReply
-        quitReply = nil
-        reply?()
+        cancelSparkleStep = nil
+        installationPreparation?.cancel()
+        installationPreparation = nil
+        cancellingInstallation = false
+        cancellationCycleEnded = false
+        quitTimeout?.cancel()
+        quitTimeout = nil
+        let shouldQuit = quitRequested
+        quitRequested = false
+        if shouldQuit {
+            Task { NSApp.terminate(nil) }
+        }
     }
 
     private func update(_ message: String, busy: Bool = false) {
@@ -140,12 +177,43 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         state()
     }
 
+    private func completeCancellation() {
+        // Sparkle 2.10.1 can report the cycle finished before its installer
+        // processes .skip. Wait for this bundle's installer job to exit.
+        let label = (Bundle.main.bundleIdentifier ?? "") + "-sparkle-updater"
+        let targets = ["gui/\(getuid())/\(label)", "system/\(label)"]
+        Task {
+            for _ in 0..<40 {
+                let stopped = await Task.detached {
+                    targets.allSatisfy { target in
+                        let process = Process()
+                        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                        process.arguments = ["print", target]
+                        process.standardOutput = FileHandle.nullDevice
+                        process.standardError = FileHandle.nullDevice
+                        do { try process.run() } catch { return false }
+                        process.waitUntilExit()
+                        return process.terminationStatus == 113
+                    }
+                }.value
+                if stopped {
+                    finishInstallationAttempt()
+                    update(ready ? "更新仍已就绪" : "")
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
     func show(_ request: SPUUpdatePermissionRequest,
               reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         reply(SUUpdatePermissionResponse(automaticUpdateChecks: false, sendSystemProfile: false))
     }
 
-    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {}
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        if applying != nil { cancelSparkleStep = cancellation }
+    }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
@@ -156,11 +224,12 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         }
         let archive = DesktopUpdateArchive(appcastItem)
         if let applying {
-            if archive == applying, replay != nil, quitReply == nil {
+            cancelSparkleStep = nil
+            if archive == applying, replay != nil, !cancellingInstallation {
                 reply(.install)
             } else {
                 reply(.dismiss)
-                if quitReply == nil {
+                if !cancellingInstallation {
                     candidate = nil
                     ready = false
                     update("可用版本已变化，请重新检查更新。")
@@ -199,7 +268,14 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
-        if applying != nil { finishInstallationAttempt() }
+        if applying != nil {
+            if cancellingInstallation {
+                cancellationCycleEnded = true
+                completeCancellation()
+                return
+            }
+            finishInstallationAttempt()
+        }
         if let blockedInstallation {
             self.blockedInstallation = nil
             update(blockedInstallation)
@@ -210,6 +286,10 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) {}
 
     func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        if cancellingInstallation {
+            acknowledgement()
+            return
+        }
         candidate = nil
         ready = false
         Task {
@@ -220,6 +300,10 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     }
 
     func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        if cancellingInstallation {
+            acknowledgement()
+            return
+        }
         let issue = error as NSError
         NSLog("SparKeeps updater: %@ (%ld)", issue.domain, issue.code)
         switch issue.code {
@@ -235,11 +319,15 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         acknowledgement()
     }
 
-    func showDownloadInitiated(cancellation: @escaping () -> Void) {}
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        cancelSparkleStep = cancellation
+        if cancellingInstallation { cancelCurrentSparkleStep() }
+    }
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {}
     func showDownloadDidReceiveData(ofLength length: UInt64) {}
 
     func showDownloadDidStartExtractingUpdate() {
+        cancelSparkleStep = nil
         replay?.stop()
         update("正在校验并解压更新…", busy: true)
     }
@@ -247,16 +335,25 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func showExtractionReceivedProgress(_ progress: Double) {}
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        cancelSparkleStep = { reply(.skip) }
+        if cancellingInstallation {
+            cancelCurrentSparkleStep()
+            return
+        }
         update("正在检查编辑内容和后台任务…", busy: true)
-        Task {
-            let reason = quitReply == nil ? await prepareToInstall?() : nil
-            if quitReply != nil || reason != nil || applying == nil || prepareToInstall == nil {
+        installationPreparation = Task {
+            let reason = await prepareToInstall?()
+            guard !Task.isCancelled, let applying, !cancellingInstallation,
+                  applying == candidate, cancelSparkleStep != nil else { return }
+            if reason != nil || prepareToInstall == nil {
                 blockedInstallation = reason ?? "更新仍已就绪"
-                reply(.skip)
+                cancelCurrentSparkleStep()
                 return
             }
+            cancelSparkleStep = nil
             installing = true
             update("正在安装新版…", busy: true)
+            installationConfirmed?()
             reply(.install)
         }
     }
