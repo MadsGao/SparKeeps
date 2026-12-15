@@ -2,6 +2,7 @@
 let pending = { quote: null, t: null, fid: null };
 let selectedText = null, activeMarkId = null, markTimer;
 let highlightTarget = null, highlightPoint, lastDeletePoint, cardOpenTimer, cardCloseTimer, cardFadeTimer, cardKind = null;
+let pendingNoteWrites = 0;
 
 $("#selBar .mine").insertAdjacentHTML("afterbegin", ic("pen"));
 $("#selBar .ai").insertAdjacentHTML("afterbegin", ic("sparkle"));
@@ -154,7 +155,7 @@ function selAction(k) {
     return;
   }
   run(async () => {
-    await request("/ideas", "POST", { content_id: selection.fid, kind: "highlight", quote: selection.quote, anchor: selectedAnchor(selection) });
+    await writeNote("/ideas", "POST", { content_id: selection.fid, kind: "highlight", quote: selection.quote, anchor: selectedAnchor(selection) });
     await refreshPage();
     toast("已保存到我的灵感");
   });
@@ -165,6 +166,24 @@ const anchoredNoteTemplate = selectionForm.cloneNode(true);
 let selectionDraft = null;
 let highlightEdit = null;
 let viewpointMotion = [];
+
+async function writeNote(path, method, body) {
+  pendingNoteWrites++;
+  try {
+    return await request(path, method, body);
+  } finally {
+    pendingNoteWrites--;
+  }
+}
+
+function hasUnsavedAnchoredNotes() {
+  if (selectionDraft && !selectionForm.inert &&
+      (selectionDraft.saving || selectionInput.value.trim() || selectionDraft.tags.size)) return true;
+  if (!highlightEdit) return false;
+  const { saving, composer, tags, originalText, originalTags } = highlightEdit;
+  return saving || composer.input.value.trim() !== originalText || tags.size !== originalTags.size ||
+    [...tags].some(tag => !originalTags.has(tag));
+}
 
 const selectionComposer = bindAnchoredNote(selectionForm, () => selectionDraft,
   positionSelectionNote, dismissSelectionNote, saveSelectionNote, { catalogOnSelect: true });
@@ -369,7 +388,7 @@ function bindAnchoredNote(form, getDraft, place, cancel, save, { catalogOnSelect
       if (button.disabled) return;
       button.disabled = true;
       try {
-        const saved = await request("/idea-tags", "POST", { name: tag });
+        const saved = await writeNote("/idea-tags", "POST", { name: tag });
         D.ideaTags.add(saved.name);
       } catch (error) {
         button.disabled = false;
@@ -430,7 +449,7 @@ function saveSelectionNote() {
   selectionInput.readOnly = noteDismiss.disabled = tagToggle.disabled = noteSubmit.disabled = true;
   run(async () => {
     try {
-      await request("/ideas", "POST", { content_id: selection.fid, text, quote: selection.quote,
+      await writeNote("/ideas", "POST", { content_id: selection.fid, text, quote: selection.quote,
         anchor: selectedAnchor(selection), tags: [...draft.tags] });
       if (draft === selectionDraft) closeSelectionNote();
       await refreshPage();
@@ -936,7 +955,8 @@ function editHighlightViewpoint(id) {
   editor.append(form, error);
   card.append(editor);
 
-  const draft = { id, fid: idea.from, tags: new Set(idea.tags), editor, error, saving: false };
+  const draft = { id, fid: idea.from, tags: new Set(idea.tags), editor, error, saving: false,
+    originalText: idea.text.trim(), originalTags: new Set(idea.tags) };
   const composer = bindAnchoredNote(form, () => highlightEdit === draft ? draft : null,
     () => positionHighlightEditor(), cancelHighlightViewpoint, saveHighlightViewpoint);
   highlightEdit = draft;
@@ -1047,7 +1067,7 @@ async function saveHighlightViewpoint() {
   draft.composer.showTags(false, false);
   input.readOnly = dismiss.disabled = toggle.disabled = submit.disabled = true;
   try {
-    await request(`/ideas/${draft.id}`, "PATCH", { text, tags });
+    await writeNote(`/ideas/${draft.id}`, "PATCH", { text, tags });
   } catch {
     if (highlightEdit === draft) {
       draft.saving = false;
@@ -1334,7 +1354,15 @@ addEventListener("scroll", event => {
   if (highlightEdit) positionHighlightEditor(event);
   else if (highlightTarget) closeHighlightCard(true);
 }, { passive: true, capture: true });
-addEventListener("hashchange", () => {
+addEventListener("hashchange", event => {
+  // Drawers and the library already keep their drafts across routes. The
+  // anchored editors would lose their source selection when the route renders.
+  if (hasUnsavedAnchoredNotes()) {
+    event.stopImmediatePropagation();
+    history.replaceState(history.state, "", event.oldURL);
+    toast("请先保存或取消正在编辑的笔记，再切换页面。");
+    return;
+  }
   closeSelectionNote();
   $("#selBar").hidden = true;
   hideMarkBar();
@@ -1398,7 +1426,7 @@ function editIdea(id) {
     button.disabled = true;
     run(async () => {
       try {
-        await request(`/ideas/${id}`, "PATCH", { text: form.elements.text.value });
+        await writeNote(`/ideas/${id}`, "PATCH", { text: form.elements.text.value });
         closeOverlay();
         await refreshPage();
         toast("已保存灵感");

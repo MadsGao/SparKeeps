@@ -50,3 +50,118 @@ test("invalid calendar values sort last without a publication time", () => {
   assert.deepEqual(Array.from(sorted, item => item.id), ["valid", "invalid"]);
   assert.equal(sorted[1].timestamp, null);
 });
+
+function desktopFixture() {
+  const elements = new Map();
+  for (const selector of ["#desktop-update", "#update-version", "#update-status", "#update-check", "#update-auto", "#update-action"]) {
+    elements.set(selector, {});
+  }
+  const commands = [];
+  const context = vm.createContext({
+    $: selector => elements.get(selector),
+    window: {
+      addEventListener() {},
+      webkit: { messageHandlers: { desktopUpdates: { postMessage: action => commands.push(action) } } },
+    },
+    ideaLibrary: { draft: "", saving: false },
+    drawerState: { id: "current" },
+    irisScroll: new Map(),
+    noteSaving: new Set(),
+    postDrafts: new Map(),
+    pendingNoteWrites: 0,
+    hasUnsavedAnchoredNotes: () => false,
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../js/releases.js"), "utf8"), context);
+  return { elements, commands, context };
+}
+
+test("native update state drives actions and preserves real progress", () => {
+  const { elements, commands, context } = desktopFixture();
+  const check = elements.get("#update-check");
+  const auto = elements.get("#update-auto");
+  const action = elements.get("#update-action");
+  const display = update => context.renderDesktopUpdate({ version: "0.1.11", ...update });
+  display({ busy: false });
+  assert.equal(auto.checked, false);
+  assert.equal(action.hidden, true);
+  context.sendDesktopUpdate("check");
+  context.sendDesktopUpdate("check");
+  assert.equal(check.disabled, true);
+  assert.deepEqual(commands, ["check"]);
+
+  display({ busy: false, status: "发现新版", action: "download" });
+  assert.equal(action.textContent, "下载更新");
+  assert.equal(action.hidden, false);
+  assert.deepEqual(commands, ["check"]);
+  action.onclick();
+  action.onclick();
+  assert.deepEqual(commands, ["check", "download"]);
+
+  const progress = "正在下载 v0.1.12 · 46%";
+  display({ busy: true, status: progress, action: "" });
+  assert.equal(elements.get("#update-status").textContent, progress);
+  assert.equal(check.disabled, true);
+  assert.equal(action.hidden, true);
+  context.sendDesktopUpdate("auto-on");
+  assert.deepEqual(commands, ["check", "download", "auto-on"]);
+  display({ busy: false, auto: true, status: "v0.1.12 已就绪", action: "install" });
+  assert.equal(auto.checked, true);
+  assert.equal(action.textContent, "重启并更新");
+  assert.equal(action.disabled, false);
+  action.onclick();
+  action.onclick();
+  assert.deepEqual(commands, ["check", "download", "auto-on", "install"]);
+});
+
+test("empty or folded quick notes pass, typed and off-page notes are protected", async () => {
+  const { elements, context } = desktopFixture();
+  let calls = 0;
+  context.request = async () => { calls++; return { ready: true }; };
+  for (const writing of [false, true]) {
+    Object.assign(context.ideaLibrary, { draft: "  ", writing });
+    assert.equal(await context.prepareDesktopUpdate(), null);
+  }
+  assert.equal(calls, 2);
+  context.ideaLibrary.draft = "未保存";
+  assert.match(await context.prepareDesktopUpdate(), /未保存/);
+  context.ideaLibrary.draft = "";
+  context.irisScroll.set("previous", { draft: "上一个页面的笔记" });
+  assert.match(await context.prepareDesktopUpdate(), /未保存/);
+  context.irisScroll.delete("previous");
+  context.irisScroll.set("current", { draft: "已清空的旧值" });
+  elements.set("#panelText", { value: "" });
+  assert.equal(await context.prepareDesktopUpdate(), null);
+  assert.equal(calls, 3);
+});
+
+test("unchanged edits pass, edits and in-flight writes block locally", async () => {
+  const { elements, context } = desktopFixture();
+  context.request = async () => ({ ready: true });
+  const input = { value: "已保存", defaultValue: "已保存" };
+  elements.set("#overlay:not([inert]) .idea-edit textarea", input);
+  assert.equal(await context.prepareDesktopUpdate(), null);
+  input.value = "";
+  assert.match(await context.prepareDesktopUpdate(), /未保存/);
+  input.value = input.defaultValue;
+  context.pendingNoteWrites = 1;
+  assert.match(await context.prepareDesktopUpdate(), /未保存/);
+  context.pendingNoteWrites = 0;
+  context.hasUnsavedAnchoredNotes = () => true;
+  assert.match(await context.prepareDesktopUpdate(), /未保存/);
+});
+
+test("checks background tasks and rechecks drafts after the request", async () => {
+  const { context } = desktopFixture();
+  context.request = async (...args) => {
+    assert.deepEqual(args, ["/desktop/prepare-restart", "POST"]);
+    return { ready: false };
+  };
+  assert.match(await context.prepareDesktopUpdate(), /后台任务正在执行/);
+  context.request = async () => { throw new Error("offline"); };
+  assert.match(await context.prepareDesktopUpdate(), /无法确认后台任务状态/);
+  context.request = async () => {
+    context.ideaLibrary.draft = "等待时输入";
+    return { ready: true };
+  };
+  assert.match(await context.prepareDesktopUpdate(), /未保存/);
+});

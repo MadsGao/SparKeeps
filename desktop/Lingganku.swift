@@ -28,6 +28,7 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     private let loginMenu = NSMenuItem(title: "登录 Mac 后在后台运行", action: #selector(toggleLogin), keyEquivalent: "")
     private var foregroundService: Process?
     private var foregroundPortFile: URL?
+    private var waitingForForegroundExit = false
     private let updates = DesktopUpdates()
     private var loading = false
     private var loaded = false
@@ -78,6 +79,10 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         updates.prepareToInstall = { [weak self] in
             guard let self else { return "请重新打开灵感库后重试。" }
             return await self.prepareToInstall()
+        }
+        updates.installationConfirmed = { [weak self] in
+            guard let self, !self.testBuild, self.service.status == .enabled else { return }
+            _ = self.launchctl(["kill", "SIGTERM", self.serviceTarget])
         }
         showStatus("正在打开灵感库…")
         window.makeKeyAndOrderFront(nil)
@@ -130,21 +135,31 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             return "请打开已登录的灵感库窗口后重试。"
         }
 
-        if !testBuild {
-            if service.status == .enabled { _ = launchctl(["kill", "SIGTERM", serviceTarget]) }
-            _ = launchctl(["kill", "SIGTERM", "gui/\(getuid())/com.madsgao.framewise.desktop"])
-        }
-        if let process = foregroundService, process.isRunning { process.terminate() }
-        for _ in 0..<30 {
-            if await serviceState(port: panelPort ?? defaultPort) != .current { return nil }
-            try? await Task.sleep(for: .milliseconds(250))
-        }
-        return "后台服务仍在运行，请稍后重试。"
+        return nil
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        updates.cancelPendingInstallation()
-        return .terminateNow
+        let decision = updates.shouldTerminate()
+        guard decision == .terminateNow, !updates.installationCommitted,
+              let process = foregroundService, process.isRunning else { return decision }
+        if !waitingForForegroundExit {
+            waitingForForegroundExit = true
+            showStatus("正在关闭灵感库后台服务…")
+            process.terminate()
+            Task {
+                for _ in 0..<80 {
+                    if !process.isRunning { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                waitingForForegroundExit = false
+                if process.isRunning {
+                    showStatus("后台服务仍在关闭，请稍后再退出。")
+                } else {
+                    sender.terminate(nil)
+                }
+            }
+        }
+        return .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {

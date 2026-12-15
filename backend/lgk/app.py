@@ -36,7 +36,18 @@ def schedule():
 async def lifespan(app):
     db.DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (db.DATA / "service.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A quitting desktop backend can release its listening socket before
+        # it has finished shutting down its workers and released the data lock.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (8 if os.environ.get("LGK_DESKTOP_BUILD") else 0)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if loop.time() >= deadline:
+                    raise
+                await asyncio.sleep(0.1)
         db.initialize()
         library.recover_links()
         platforms.clean_interrupted()
