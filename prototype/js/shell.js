@@ -54,13 +54,15 @@ function renderRail(active) {
 }
 
 function latestSupportUpdate() {
-  return $("#early-support [data-update]").dataset.update;
+  return Array.from($(".log-reader").children)
+    .find(article => releaseTimestamp(article.querySelector("time").dateTime) !== null)?.dataset.update ?? "";
 }
 
 function refreshSupportBadge() {
   const button = $(".support-entry");
   if (!button) return;
-  const unread = S.get("support-read", "") !== latestSupportUpdate();
+  const latest = latestSupportUpdate();
+  const unread = Boolean(latest && S.get("support-read", "") !== latest);
   button.querySelector(".support-unread").hidden = !unread;
   button.title = unread ? "支持与更新，有未读更新" : "支持与更新";
   button.setAttribute("aria-label", button.title);
@@ -125,15 +127,18 @@ function prepareLogDates(selected = latestSupportUpdate()) {
   const dates = $(".log-dates");
   if (!dates.childElementCount) {
     let month;
-    for (const article of document.querySelectorAll(".log-reader article")) {
+    const latestUpdate = latestSupportUpdate();
+    for (const article of $(".log-reader").children) {
       const time = article.querySelector("time");
-      const [year, m, d] = time.dateTime.split("-").map(Number);
-      const monthLabel = `${year} 年 ${m} 月`;
-      const day = `${m} 月 ${d} 日`;
+      const validDate = releaseTimestamp(time.dateTime) !== null;
+      const [year, m, d] = time.dateTime.slice(0, 10).split("-").map(Number);
+      const monthLabel = validDate ? `${year} 年 ${m} 月` : "日期未注明";
+      const day = validDate ? `${m} 月 ${d} 日` : monthLabel;
+      const dateLabel = validDate ? `${year} 年 ${day}` : day;
       const {version, update} = article.dataset;
       const title = version || article.querySelector("h3")?.textContent || day;
-      const latest = update === latestSupportUpdate();
-      time.textContent = (version ? version + "  ·  " : "") + year + " 年 " + day;
+      const latest = update === latestUpdate;
+      time.textContent = (version ? version + "  ·  " : "") + dateLabel;
       if (month?.getAttribute("aria-label") !== monthLabel) {
         month = document.createElement("div");
         month.className = "log-month";
@@ -149,10 +154,10 @@ function prepareLogDates(selected = latestSupportUpdate()) {
       button.innerHTML = `<strong>${esc(title)}</strong>${latest ? "<small>最新</small>" : ""}<span>${day}</span>`;
       button.onclick = () => showLogDate(update);
       month.append(button);
-      $(".log-picker").add(new Option(`${title} · ${year} 年 ${day}${latest ? "（最新）" : ""}`, update));
+      $(".log-picker").add(new Option(`${title} · ${dateLabel}${latest ? "（最新）" : ""}`, update));
     }
   }
-  showLogDate(selected);
+  showLogDate(selected || $(".log-picker").options[0]?.value || "");
 }
 
 function openSupportDialog() {
