@@ -64,17 +64,27 @@ function postCommentThread(id, notes) {
 }
 const postCharacters = new Intl.Segmenter("zh", {granularity: "grapheme"});
 
-function postCopy(f, library = false, article = timelineArticle(f)) {
-  if (article?.speech) f = { id: f.id, post_body: article.speech };
-  const body = (f.post_body || f.post_description || "").trim();
+function postText(f) {
+  const body = (f.post_body || f.body || "").trim() || (f.post_description || f.description || "").trim();
   const title = (f.title || "").trim();
+  return { body, title: title !== "X 帖子" && !body.startsWith(title) ? title : "" };
+}
+
+function postCopy(f, disclosure = false, article = timelineArticle(f)) {
+  const post = isReaderPost(f) && !article;
+  if (article?.speech) f = { id: f.id, post_body: article.speech };
+  const { body, title } = post ? postText(f) : {
+    body: (f.post_body || f.post_description || "").trim(),
+    title: (f.title || "").trim(),
+  };
   const hasHeading = title && body && !body.startsWith(title);
   const full = hasHeading ? title + "\n" + body : body || title;
+  if (post && !full) return {html: "", long: false, folded: false};
   const chars = Array.from(postCharacters.segment(full), part => part.segment);
   const long = chars.length > 280 || full.split("\n").length > 6;
   const folded = long && !expandedPosts.has(f.id);
-  const visible = long && (folded || library) ? chars.slice(0,280).join("").split("\n").slice(0,6).join("\n").trimEnd() : full;
-  if (library && long) {
+  const visible = long && (folded || disclosure) ? chars.slice(0,280).join("").split("\n").slice(0,6).join("\n").trimEnd() : full;
+  if (disclosure && long) {
     // Keep the preview's text nodes in place, including when the cut falls inside the title.
     const split = (text, cut) => esc(text.slice(0, cut)) +
       (cut < text.length ? `<span class="post-rest">${esc(text.slice(cut))}</span>` : "");
@@ -191,25 +201,28 @@ function postPublishedTime(value) {
   return Number.isFinite(time) ? feedTime(time / 1000) : "";
 }
 
-function xPostPublishedTime(post) {
+function xPostPublishedAt(post) {
   if (post.platform !== "x") return "";
   const id = post.url?.match(/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[^/?#]+\/status\/(\d{15,19})(?=[/?#]|$)/i)?.[1];
   if (!id) return "";
   // X Snowflake IDs store milliseconds since the service epoch in the upper bits.
   const timestamp = Number(BigInt(id) >> 22n) + 1288834974657;
-  return timestamp <= Date.now() ? feedTime(timestamp / 1000) : "";
+  return timestamp <= Date.now() ? timestamp / 1000 : "";
 }
 
 function postSpeech(f, from, article, detail) {
   if (article && !article.speech && !article.unavailable) return "";
   const id = f.id;
-  const copy = postCopy(f, from === "today" || from === "history", article);
+  const post = isReaderPost(f) && !article;
+  const copy = postCopy(f, post || from === "today" || from === "history", article);
+  if (post && !copy.html) return "";
+  const copyId = copy.animated ? `post-copy-${from}-${id}` : "";
   return `${copy.animated ? '<div class="post-reading">' : ""}
-    <a class="post-link${copy.animated ? " post-disclosure" : ""}${copy.folded ? " folded" : ""}" href="${esc(detail)}" onclick="postQueue('${from}')">${copy.html}</a>
-    ${copy.long ? `<button class="post-expand" ${copy.animated ? 'onmousedown="event.preventDefault()"' : ""} aria-expanded="${!copy.folded}" onclick="togglePostText('${id}',this)">${copy.animated || copy.folded ? "显示更多" : "收起"}</button>` : ""}
+    <a class="post-link${copy.animated ? " post-disclosure" : ""}${copy.folded ? " folded" : ""}" ${copyId ? `id="${copyId}"` : ""} href="${esc(detail)}" onclick="postQueue('${from}')">${copy.html}</a>
+    ${copy.long ? `<button type="button" class="post-expand" ${copyId ? `aria-controls="${copyId}" onmousedown="event.preventDefault()"` : ""} aria-expanded="${!copy.folded}" onclick="togglePostText('${id}',this)">${copy.animated || copy.folded ? "显示更多" : "收起"}</button>` : ""}
     ${copy.animated ? `<div class="post-fold-track">
-      <button type="button" class="post-fold" title="收起正文" aria-label="收起正文" inert
-        onmousedown="event.preventDefault()" onclick="togglePostText('${id}',this)">${ic("chevron")}<span>收起</span></button>
+      <button type="button" class="post-fold" title="收起正文" aria-label="收起正文" aria-controls="${copyId}" inert
+        onmousedown="event.preventDefault()" onclick="togglePostText('${id}',this)">${ic("chevron")}<span aria-hidden="true">收起</span></button>
     </div></div>` : ""}
     `;
 }
@@ -218,19 +231,20 @@ function postCard(f, from) {
   const author = cr(f.c), id = f.id, notes = postComments(id);
   const count = from === "creators" ? f.comment_count : notes.length;
   const article = timelineArticle(f);
+  const post = isReaderPost(f) && !article;
   const detail = article?.speech ? researchHref(id, from) + "&part=post"
     : article?.id ? articleHref(article.id, from, id) : researchHref(id, from);
   const image = f.cover || f.preview_image;
-  const published = postPublishedTime(f.published) || xPostPublishedTime(f);
+  const published = postPublishedTime(f.published) || feedTime(xPostPublishedAt(f));
   const discovery = from === "creators" ? feedTime(f.discovered) : "";
   const pending = pendingWithoutAuthor(f, author);
-  const timeText = published || (discovery ? "发现于 " + discovery : pending ? f.ago : "");
+  const timeText = published || (discovery ? "发现于 " + discovery : post && f.ago ? "收录于 " + f.ago : pending ? f.ago : "");
   const platformIcon = pfIcon(author.pf);
-  const byline = `<b>${esc(pending ? author.pf : author.name || author.pf)}</b>${platformIcon}`;
+  const byline = `<b>${esc(pending ? author.pf : author.name?.trim() || (post ? "未知作者" : author.pf))}</b>${platformIcon}`;
   const meta = [author.name && !platformIcon ? author.pf : "", timeText].filter(Boolean).join(" · ");
   const removable = ["today", "history", "creators"].includes(from) && contentDeletePath(f);
-  return `<article class="stream-post" data-feed-id="${id}">
-    ${pending ? "" : avatar(author)}
+  return `<article class="stream-post${post ? " text-post" : ""}" data-feed-id="${id}">
+    ${pending ? "" : avatar(author, post)}
     <div class="post-content"><header>${f.creator_id ? `<a href="#/creators/${encodeURIComponent(f.creator_id)}">${byline}</a>` : `<span>${byline}</span>`}${meta ? `<small>${esc(meta)}</small>` : ""}</header>
     ${removable ? `<button class="confirm-control post-remove" type="button" aria-label="删除原素材" title="删除原素材"
       aria-haspopup="dialog" onclick="confirmPostRemoval(this)">${ic("trash")}</button>` : ""}
@@ -399,13 +413,30 @@ function positionPostFold(track) {
   side.inert = !show;
 }
 function updatePostFolds() {
-  const expanded = '.library-posts .post-expand[aria-expanded="true"] + .post-fold-track';
+  const expanded = '#view .post-expand[aria-expanded="true"] + .post-fold-track';
   for (const track of document.querySelectorAll(expanded)) {
     if (!track.closest("[inert]") && !postMotions.has(track.closest(".stream-post"))) positionPostFold(track);
   }
 }
 window.addEventListener("scroll", updatePostFolds, {passive:true});
 window.addEventListener("resize", updatePostFolds);
+
+document.addEventListener("keydown", event => {
+  if (event.key !== "Tab" || event.shiftKey || !event.target.matches(".text-post .post-disclosure")) return;
+  const row = event.target.closest(".text-post");
+  const expand = row.querySelector(".post-expand");
+  const side = row.querySelector(".post-fold");
+  if (expand.getAttribute("aria-expanded") !== "true" || !side.inert || postMotions.has(row)) return;
+  // Tab advances past the expanded copy just as it would past a long link.
+  const track = side.parentElement;
+  const bottom = innerHeight - parseFloat(getComputedStyle(side).bottom);
+  scrollBy({top: Math.max(0, track.getBoundingClientRect().bottom - bottom + 8), behavior: "instant"});
+  positionPostFold(track);
+  if (!side.inert) {
+    event.preventDefault();
+    side.focus({preventScroll: true});
+  }
+});
 
 function animatePostText(row, side, expanded) {
   const link = row.querySelector(".post-link");
@@ -461,7 +492,10 @@ function animatePostText(row, side, expanded) {
     if (!expanded && !row.closest("[inert]")) {
       const rect = row.getBoundingClientRect();
       const previewBottom = link.getBoundingClientRect().top - rect.top + target + end.offsetHeight + 24;
-      const destination = Math.min(top < 0 ? 16 : top, innerHeight - previewBottom);
+      const readingEdge = parseFloat(getComputedStyle(end).scrollMarginTop) || 16;
+      const destination = row.matches(".text-post")
+        ? Math.max(readingEdge, Math.min(top, innerHeight - previewBottom))
+        : Math.min(top < 0 ? 16 : top, innerHeight - previewBottom);
       const delta = rect.top - (top + (destination - top) * progress);
       if (Math.abs(delta) >= .5) scrollBy({top: delta, behavior: "instant"});
     }
@@ -497,6 +531,9 @@ function savePostComment(id, form) {
   const input = form.elements.text;
   const text = input.value.trim(), button = form.querySelector("button");
   if (!text || button.disabled) return;
+  const post = form.closest(".text-post");
+  const restoreFocus = post && form.contains(document.activeElement);
+  const origin = location.hash;
   input.readOnly = true;
   button.disabled = true;
   run(async () => {
@@ -505,6 +542,12 @@ function savePostComment(id, form) {
       postDrafts.delete(id);
       input.value = "";
       await refreshPage();
+      if (post) {
+        if (restoreFocus && origin === location.hash && document.activeElement === document.body) {
+          $(`#view .text-post[data-feed-id="${CSS.escape(id)}"] .iris-composer textarea`)?.focus({preventScroll:true});
+        }
+        toast("已发送评论");
+      }
     } finally {
       input.readOnly = false;
       if (form.classList.contains("iris-composer")) updateCommentInput(input);

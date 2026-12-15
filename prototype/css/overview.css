@@ -14,11 +14,13 @@
 .brief { padding: 12px 0 6px; }
 .brief h1 { font-size: 44px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; }
 .brief p { margin-top: 12px; font-size: 17px; color: var(--text-2); max-width: 46em; }
-.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.ov { container-type: inline-size; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .metric { display: grid; gap: 4px; padding: 18px 20px; transition: background-color .16s; }
 .metric:hover { background-color: var(--surface-2); }
 .m-lbl { font-size: 13px; color: var(--text-2); }
 .metric b, .perf-top b { font-size: 36px; line-height: 1.15; font-weight: 700; }
+.metric > b { white-space: nowrap; }
 .metric b small, .perf-top b small { font-size: 18px; margin-left: 4px; }
 .m-sub { font-size: 13px; color: var(--text-3); }
 .metric:last-child b { color: var(--accent); }
@@ -72,13 +74,14 @@
 .perf-pfs > span { min-width: 0; }
 @media (max-width: 1050px) {
   .ov-cols { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
-  .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .pick { grid-template-columns: minmax(110px, .65fr) minmax(0, 1fr); }
   .pick-foot { flex-wrap: wrap; }
   .perf-days { gap: 8px; flex-wrap: wrap; }
 }
-@media (max-width: 780px) {
+@container (max-width: 42rem) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 780px) {
   .ov-cols { grid-template-columns: minmax(0, 1fr); }
   .suggest { flex-wrap: wrap; }
 }

@@ -12,17 +12,17 @@
     })();
   </script>
   <link rel="stylesheet" href="css/tokens.css?v=ef89d628f9">
-  <link rel="stylesheet" href="css/base.css?v=early-support-1">
+  <link rel="stylesheet" href="css/base.css?v=rail-align-1">
   <link rel="stylesheet" href="css/components.css?v=field-focus-3">
   <link rel="stylesheet" href="css/overview.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/feed.css?v=masonry-meta-1">
-  <link rel="stylesheet" href="css/posts.css?v=post-align-f4a4ef6">
+  <link rel="stylesheet" href="css/posts.css?v=post-align-f4a4ef6-3">
   <link rel="stylesheet" href="css/research.css?v=auto-transcript-1">
   <link rel="stylesheet" href="css/library.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/opinions.css">
   <link rel="stylesheet" href="css/ideas.css?v=detail-actions-1">
   <link rel="stylesheet" href="css/data.css?v=focus-fill-1">
-  <link rel="stylesheet" href="css/agent.css?v=focus-fill-1">
+  <link rel="stylesheet" href="css/agent.css?v=sidebar-theme-1">
   <link rel="stylesheet" href="css/overlays.css?v=097a16ae09">
   <link rel="stylesheet" href="css/immersive-player.css?v=4">
   <link rel="stylesheet" href="css/iris.css?v=reader-kinds-4">
@@ -56,8 +56,8 @@
       <button type="button" class="btn" id="update-action" hidden></button>
     </div>
     <section id="log-panel" class="support-updates" role="tabpanel" aria-labelledby="log-tab" tabindex="0">
-      <nav class="log-dates" aria-label="更新日期"></nav>
-      <select class="log-picker" aria-label="更新日期" onchange="showLogDate(this.value)"></select>
+      <nav class="log-dates" aria-label="更新版本与日期"></nav>
+      <select class="log-picker" aria-label="更新版本与日期" onchange="showLogDate(this.value)"></select>
       <div class="log-reader" tabindex="0" aria-label="更新正文" role="region">
       <article data-update="2026-12-02-support-tabs">
         <time datetime="2026-12-02">2026.12.02</time>
@@ -125,42 +125,50 @@
   </div>
   <button id="iris-launch" onclick="showIris()" hidden></button>
   <aside id="iris-global" class="drawer glass" aria-label="助理对话" hidden></aside>
+  <section popover="auto" id="task-center" role="dialog" aria-labelledby="task-heading">
+    <header><h2 id="task-heading">任务中心</h2>
+      <button class="ibtn" type="button" aria-label="关闭任务中心" popovertarget="task-center" popovertargetaction="hide" autofocus>×</button>
+    </header>
+    <div id="task-notice" role="status"></div>
+    <div id="active-job-list"></div>
+  </section>
   <div id="overlay"></div>
   <div id="highlight-undo" role="status"></div>
   <div class="toast glass" id="toast" role="status"></div>
   <span id="confirm-status" role="status" class="sr-only"></span>
 
-  <script src="js/icons.js?v=reader-notes-1"></script>
+  <script src="js/icons.js?v=rail-motion-1"></script>
   <script src="js/confirm-action.js?v=c1"></script>
-  <script src="js/data.js?v=reader-motion-2-round3"></script>
+  <script src="js/data.js?v=local-components-7"></script>
   <script src="js/online-player.js?v=4"></script>
   <script src="js/videoDownloads.js"></script>
   <script src="js/ui.js?v=public-play-1"></script>
-  <script src="js/shell.js?v=public-play-1"></script>
+  <script src="js/shell.js?v=release-order-1"></script>
+  <script src="js/task-center.js?v=rail-align-1"></script>
   <script src="js/overview.js?v=9514451ff1"></script>
-  <script src="js/feed.js?v=chiton-four-fixes-fold-6-round3"></script>
+  <script src="js/feed.js?v=sidebar-theme-1"></script>
   <script src="js/immersive-player.js?v=public-play-1"></script>
-  <script src="js/research.js?v=player-4"></script>
+  <script src="js/research.js?v=sidebar-theme-1"></script>
   <script type="module" src="js/iris-appearance.js?v=feab3d99a0"></script>
   <script src="js/iris-profile.js?v=e4ad1363f9"></script>
   <script src="js/iris-chat.js?v=field-focus-3"></script>
   <script src="js/iris.js?v=field-focus-3"></script>
   <script src="js/work-ai.js?v=settings-model-routes"></script>
-  <script src="js/reading.js?v=reader-kinds-4-round3"></script>
+  <script src="js/reading.js?v=reader-kinds-4-round3-post-2"></script>
   <script src="js/subscription-notices.js?v=article-cards-5"></script>
   <script src="js/article-cards.js?v=reader-motion-2"></script>
-  <script src="js/posts.js?v=article-cards-5"></script>
+  <script src="js/posts.js?v=article-cards-5-post-4"></script>
   <script src="js/library.js?v=subscription-1"></script>
-  <script src="js/releases.js?v=1"></script>
+  <script src="js/releases.js?v=release-order-1"></script>
   <script src="js/notes.js?v=post-highlight-undo-1"></script>
   <script src="js/ideas.js?v=chiton-four-fixes-round4-detail89"></script>
   <script src="js/data-center.js"></script>
   <script src="js/agent.js?v=public-play-1"></script>
   <script src="js/video-settings.js"></script>
-  <script src="js/settings.js?v=version-c-feedback-1"></script>
+  <script src="js/settings.js?v=sidebar-theme-1"></script>
   <script src="js/overlays.js?v=auto-transcript-1"></script>
   <script src="js/reader-motion.js?v=2"></script>
-  <script src="js/app.js?v=reader-motion-2-round4"></script>
+  <script src="js/app.js?v=local-components-3-post-3"></script>
   <script src="js/scroll-overlay.js?v=b3-verify-fix"></script>
 </body>
 </html>

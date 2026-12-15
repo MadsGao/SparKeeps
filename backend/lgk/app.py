@@ -43,6 +43,7 @@ async def lifespan(app):
         jobs.reset_interrupted()
         await asyncio.to_thread(video_downloads.reclaim_removed)
         await asyncio.to_thread(components.resume_ready)
+        await asyncio.to_thread(speech.resume_ready)
         async with agents.server.session_manager.run():
             tasks = [
                 asyncio.create_task(routines.tick()),

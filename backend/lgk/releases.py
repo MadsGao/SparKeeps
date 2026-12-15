@@ -21,6 +21,7 @@ async def release_notes():
             "id": f"github-{release['id']}",
             "version": release["tag_name"],
             "date": release["published_at"][:10],
+            "published_at": release["published_at"],
             "html": markdown.render((release.get("body") or "")[:40000]),
         }
         for release in releases

@@ -163,12 +163,12 @@ function setConnectedAgents(state) {
   D.agents = state.agents.filter((agent) => !agent.revoked);
 }
 async function loadSettings() {
-  const [accounts, asr, llm, video, agents, reading, xApi] = await Promise.all([
+  const [accounts, asr, llm, video, agents, reading, xApi, components] = await Promise.all([
     request("/accounts"), request("/settings/asr"), request("/settings/llm"), request("/settings/video"),
-    request("/agents"), request("/settings/reading"), request("/settings/x-api"),
+    request("/agents"), request("/settings/reading"), request("/settings/x-api"), request("/settings/components"),
   ]);
   setConnectedAgents(agents);
-  D.settings = { accounts, asr, llm, video, reading, xApi };
+  D.settings = { accounts, asr, llm, video, reading, xApi, components };
 }
 let researchRequest = null;
 let researchLoadError = null;
@@ -355,48 +355,88 @@ function followJob(id, finish, update, { promptForComponents = true } = {}) {
   });
 }
 
-async function chooseComponent(group, preferred) {
-  const parts = await request("/components");
-  const names = group === "capture" ? ["driver", "browser"] : [group];
-  const remaining = names.reduce((sum, key) => sum + (parts[key] && !parts[key].installed ?
-    Math.max(0, parts[key].bytes - parts[key].downloaded) : 0), 0);
-  const models = group === "asr" ? (await request("/settings/asr")).models : [];
+const componentGroups = {capture: ["driver", "browser"], asr: ["asr"]};
+const componentPrompts = new Map();
+const pendingComponent = task => ["queued", "running"].includes(task?.state);
+const componentDownloadSize = items => items.reduce((sum, item) =>
+  sum + (item.installed ? 0 : Math.max(0, item.bytes - item.downloaded)), 0);
+const componentSize = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + " GB" : (bytes / 1048576).toFixed(1) + " MiB";
+const captureGroup = group => group === "driver" ? "capture" : group;
+const startComponent = (group, model, options = {}) => model ?
+  request("/settings/asr/install", "POST", {model, ...options}) :
+  request("/components/" + captureGroup(group) + "/install", "POST");
+
+function planComponent(group, preferred, withModel = group === "asr") {
+  group = captureGroup(group);
+  const key = [group, preferred, withModel].join(":");
+  if (!componentPrompts.has(key)) {
+    componentPrompts.set(key, prepareComponent(group, preferred, withModel)
+      .finally(() => componentPrompts.delete(key)));
+  }
+  return componentPrompts.get(key);
+}
+
+async function prepareComponent(group, preferred, withModel) {
+  const [inventory, speech] = await Promise.all([
+    request("/settings/components"), group === "asr" ? request("/settings/asr") : null,
+  ]);
+  const parts = componentGroups[group].map(key => inventory.runtimes[key]).filter(Boolean);
+  const models = withModel ? speech.models : [];
+  const selected = preferred || speech?.ready || models.find(model => model.installed)?.name || "small";
+  const model = models.find(item => item.name === selected);
+  if (parts.some(item => item.state === "incompatible") ||
+      (speech && (!speech.supported || !speech.ffmpeg || (!parts.length && !speech.engine)))) {
+    throw new Error(group === "asr" ? "这台设备缺少本地转写所需的芯片或运行环境。" : "浏览器组件与当前应用或系统不兼容。");
+  }
+  if (pendingComponent(inventory.tasks[model?.name || group]) ||
+      (parts.every(item => item.installed) && (!model || model.installed))) {
+    return {model: model?.name, allowDownload: false};
+  }
   const dialog = document.createElement("dialog");
   dialog.className = group === "asr" ? "component-prompt" : "component-prompt capture-prompt";
   dialog.setAttribute("aria-labelledby", "component-prompt-title");
-  dialog.innerHTML = `<form method="dialog"><h3 id="component-prompt-title">${models.length ? "启用本地转写" : "下载浏览器组件"}</h3>
-    <p>${models.length ? "模型保存在这台 Mac，下载后可离线转写。" : "所有平台共用一次下载，各自保留登录状态。"}</p>
-    ${models.length ? '<label>转写模型 <select></select></label>' : ""}
+  dialog.innerHTML = `<form method="dialog"><h3 id="component-prompt-title">${preferred ? "下载并使用 Whisper " + esc(preferred) : group === "asr" ? "启用本地转写" : "下载浏览器组件"}</h3>
+    <p>${group === "asr" ? "语音识别引擎和模型保存在这台 Mac，可离线转写音视频。" : "浏览器和驱动供各平台共用，登录状态各自保留。"}</p>
+    ${models.length && !preferred ? '<label>转写模型 <select></select></label>' : ""}
     <p class="muted" role="status"></p><button class="btn" value="later">暂不</button>
     <button class="btn primary" value="install">下载并继续</button></form>`;
   const select = dialog.querySelector("select");
-  for (const model of models) select.add(new Option(model.name, model.name));
-  if (select) select.value = preferred || "small";
-  if (preferred && select) select.disabled = true;
+  if (select) {
+    for (const item of models) select.add(new Option(`Whisper ${item.name} · ${item.installed ? "已就绪" : componentSize(item.bytes)}`, item.name));
+    select.value = selected;
+  }
+  const selectedModel = () => models.find(item => item.name === (select?.value || preferred));
   function size() {
-    const model = models.find(item => item.name === select?.value);
-    const bytes = remaining + (model && !model.installed ? model.bytes - model.downloaded : 0);
-    dialog.querySelector("[role=status]").textContent = "此次需下载 " + (bytes / 1048576).toFixed(1) + " MiB";
+    const choice = selectedModel();
+    const items = choice ? [...parts, choice] : parts;
+    const ready = items.every(item => item.installed);
+    const bytes = componentDownloadSize(items);
+    dialog.querySelector("[role=status]").textContent = ready ? "可使用已有组件" : bytes ? "预计还需下载 " + componentSize(bytes) : "补全或校验已有文件";
+    dialog.querySelector('[value="install"]').textContent = bytes ? (withModel ? "下载并使用" : "下载并继续") : "继续";
   }
   size();
   if (select) select.onchange = size;
   document.body.append(dialog);
   dialog.showModal();
   return new Promise(resolve => dialog.addEventListener("close", () => {
-    const choice = dialog.returnValue === "install" && (select?.value || true);
+    const chosen = selectedModel();
+    const approval = dialog.returnValue === "install" && {
+      model: chosen?.name,
+      allowDownload: parts.some(item => !item.installed) || Boolean(chosen && !chosen.installed),
+    };
     dialog.remove();
-    resolve(choice);
+    resolve(approval);
   }, {once:true}));
 }
 
 async function resumeComponentJob(job, update) {
   const needsModel = job.error_code === "ASR_NOT_CONFIGURED";
   const group = needsModel ? "asr" : job.error_code.slice(10).toLowerCase();
-  const choice = job.kind === "install" && group === "asr" ? true : await chooseComponent(group);
-  if (!choice) return false;
+  const plan = await planComponent(group, undefined, needsModel);
+  if (!plan) return false;
   const parts = await request("/components");
   if (!needsModel && Object.keys(parts).length) {
-    const download = await request("/components/" + group + "/install", "POST");
+    const download = await startComponent(group);
     for (;;) {
       const task = await request("/jobs/" + download.job_id);
       if (task.state === "done") break;
@@ -406,7 +446,7 @@ async function resumeComponentJob(job, update) {
     }
   }
   if (needsModel) {
-    const model = await request("/settings/asr/install", "POST", {model:choice});
+    const model = await startComponent("asr", plan.model, {allow_download:plan.allowDownload});
     for (;;) {
       const task = await request("/jobs/" + model.job_id);
       if (task.state === "done") break;

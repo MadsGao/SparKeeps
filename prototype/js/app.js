@@ -96,6 +96,7 @@ function render(load = true, retainedDock = null) {
   if (drawer) $("#drawer")?.replaceWith(drawer);
   if (changed && !returning) scrollTo(0, 0);
   AFTER[n]?.(arg);
+  if (expandedPosts.size && $("#view .text-post .post-fold")) requestAnimationFrame(updatePostFolds);
   if (changed || n === "ideas") mountIdeaEdges();
   requestAnimationFrame(() => markClippedIdeas());
   if (focusDestination) {
@@ -117,11 +118,24 @@ const AFTER = {
   data: () => { countUp(); drawLines(); },
   settings: () => {
     refreshVideoCache();
-    const section = new URLSearchParams(location.hash.split("?")[1]).get("section");
-    const target = { video: "#video-settings", accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", models: "#model-settings", subscriptions: "#subscription-settings" }[section];
-    if (target) $(target)?.scrollIntoView({ block: "start" });
+    paintComponentSettings();
+    scrollToSettingsSection();
   },
 };
+
+function scrollToSettingsSection() {
+  const section = new URLSearchParams(location.hash.split("?")[1]).get("section");
+  const target = { video: "#video-settings", accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", components: "#local-transcription", models: "#model-settings" }[section];
+  if (!target) return;
+  const sectionElement = $(target);
+  if (!sectionElement) return;
+  requestAnimationFrame(() => {
+    if (!sectionElement.isConnected) return;
+    const margin = parseFloat(getComputedStyle(sectionElement).scrollMarginTop) || 0;
+    sectionElement.style.scrollMarginTop = `${Math.max(margin, $("#topbar").offsetHeight + 16)}px`;
+    sectionElement.scrollIntoView({ block: "start", behavior: "instant" });
+  });
+}
 
 // 曲线依次描绘
 function drawLines() {

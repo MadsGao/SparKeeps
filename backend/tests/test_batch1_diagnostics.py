@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 
 from lgk import api, db, llm, speech
 
@@ -11,7 +12,8 @@ def test_model_detection_survives_app_replacement(tmp_path, monkeypatch):
     (model / "config.json").write_text("{}")
     (model / "weights.npz").write_bytes(b"test")
     monkeypatch.setattr(db, "DATA", data)
-    monkeypatch.setitem(speech.MODELS, "small", ("sample", "revision", "weights.npz", 4, "unused"))
+    monkeypatch.setitem(speech.MODELS, "small", ("sample", "revision", "weights.npz", 4, hashlib.sha256(b"test").hexdigest()))
+    monkeypatch.setitem(speech.CONFIG_HASHES, "small", hashlib.sha256(b"{}").hexdigest())
     monkeypatch.setattr(speech, "available", lambda: True)
     monkeypatch.setattr(db, "setting", lambda key: "small" if key == "asr_model" else None)
     app = tmp_path / "Applications" / "灵感库.app"

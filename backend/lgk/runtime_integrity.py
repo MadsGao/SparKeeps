@@ -22,6 +22,11 @@ def _digest(path, fingerprint):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def file_hash(path):
+    stat = path.stat()
+    return _digest(path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns))
+
+
 def tree_hash(folder, *, installed_browser=False):
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("invalid runtime root")
@@ -78,7 +83,7 @@ def check_cft_signature(app):
     verify_signature(app, "com.google.chrome.for.testing", "EQHXZ8M8AV")
 
 
-def verify_runtime(name, folder, version, browser_version=None):
+def verify_runtime(name, folder, version, browser_version=None, *, installed_browser=False):
     """Authenticate the specific pair before any self-test or launch."""
     if version != CFT_PAIR or platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("unsupported browser pair or host")
@@ -89,7 +94,7 @@ def verify_runtime(name, folder, version, browser_version=None):
         verify_signature(driver / "node", "node", "HX7739G8FX")
         return driver / "node"
     if (name != "browser" or browser_version != CFT_VERSION
-            or tree_hash(folder, installed_browser=(folder / ".complete").is_file()) != CFT_TREE):
+            or tree_hash(folder, installed_browser=installed_browser or (folder / ".complete").is_file()) != CFT_TREE):
         raise ValueError("unexpected browser version or tree")
     app = folder / f"chromium-{CFT_REVISION}/chrome-mac-arm64/Google Chrome for Testing.app"
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())

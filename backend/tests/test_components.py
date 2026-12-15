@@ -2,11 +2,12 @@ import asyncio
 import hashlib
 import io
 import tarfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
-from lgk import components, db, jobs, metrics, platforms
+from lgk import api, components, db, jobs, metrics, platforms, speech
 
 
 @pytest.fixture
@@ -163,3 +164,214 @@ def test_browser_pair_rejects_manifest_derived_from_modified_tree(tmp_path, monk
     with pytest.raises(jobs.JobError) as exc:
         components.check_pair()
     assert exc.value.code == "COMPONENT_VERSION"
+
+
+def test_runtime_reuses_older_digest_and_loses_readiness_if_changed(release, tmp_path, monkeypatch):
+    target = components.path("driver")
+    old = tmp_path / "legacy" / "data" / "components" / "driver" / ("d" * 64)
+    old.mkdir(parents=True)
+    (old / ".complete").touch()
+    with tarfile.open(fileobj=io.BytesIO(release)) as archive:
+        archive.extractall(old, filter="data")
+    monkeypatch.setattr(components, "support", str(tmp_path / "legacy"))
+    monkeypatch.setattr(components.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("unexpected download"))
+    assert components.inspect("driver") == (old, "ready")
+    components.install_one("driver", lambda _: None)
+    assert not target.exists()
+    (old / "driver/node").write_bytes(b"changed")
+    assert components.inspect("driver") == (None, "outdated")
+    monkeypatch.setattr(components.platform, "mac_ver", lambda: ("12.6", (), "arm64"))
+    assert components.inspect("driver") == (None, "incompatible")
+    with pytest.raises(jobs.JobError) as caught:
+        components.install_one("driver", lambda _: None)
+    assert caught.value.code == "COMPONENT_SYSTEM"
+
+
+def test_runtime_repairs_damaged_current_tree(release, monkeypatch):
+    target = components.path("driver")
+    target.mkdir(parents=True)
+    (target / ".complete").touch()
+    (target / "invalid").touch()
+    assert components.inspect("driver") == (None, "damaged")
+    target.with_suffix(".part").write_bytes(release)
+    monkeypatch.setattr(components.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("unexpected download"))
+    monkeypatch.setattr(components, "trusted_binary", lambda *a: None)
+    components.install_one("driver", lambda _: None)
+    assert components.inspect("driver") == (target, "ready")
+    assert not (target / "invalid").exists()
+    assert not target.with_suffix(".part").exists()
+
+
+def test_concurrent_runtime_install_downloads_once(release, monkeypatch):
+    calls = []
+
+    def fetch(request, timeout):
+        calls.append(request.full_url)
+        stream = io.BytesIO(release)
+        stream.status = 200
+        return stream
+
+    monkeypatch.setattr(components.urllib.request, "urlopen", fetch)
+    monkeypatch.setattr(components, "trusted_binary", lambda *a: None)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: components.install_one("driver", lambda step: None), range(4)))
+    assert components.ready("driver")
+    assert len(calls) == 1
+
+
+@pytest.fixture
+def pinned_model(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(db, "DATA", data)
+    monkeypatch.setattr(components, "support", None)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    monkeypatch.setitem(speech.CONFIG_HASHES, "small", hashlib.sha256(b"{}").hexdigest())
+    monkeypatch.setitem(speech.MODELS, "small", ("sample", "revision", "weights.npz", 4, hashlib.sha256(b"good").hexdigest()))
+    return tmp_path / "hf/hub/models--mlx-community--sample"
+
+
+def test_cached_model_is_validated_and_used_in_place(pinned_model, monkeypatch):
+    import huggingface_hub
+
+    snapshot = pinned_model / "snapshots/revision"
+    blobs = pinned_model / "blobs"
+    snapshot.mkdir(parents=True)
+    blobs.mkdir()
+    (blobs / "weight").write_bytes(b"good")
+    (snapshot / "config.json").write_text("{}")
+    (snapshot / "weights.npz").symlink_to("../../blobs/weight")
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *a, **kw: pytest.fail("unexpected download"))
+    assert speech.inspect_model("small") == (snapshot, "ready")
+    speech.download("small")
+    assert not speech.model_dir("small").exists()
+    (blobs / "weight").write_bytes(b"bad!")
+    assert speech.inspect_model("small") == (None, "damaged")
+    (blobs / "weight").write_bytes(b"good")
+    (snapshot / "config.json").write_text("[]")
+    assert speech.inspect_model("small") == (None, "damaged")
+
+
+def test_damaged_model_repair_retries_and_replaces_only_after_verification(pinned_model, monkeypatch):
+    import huggingface_hub
+
+    target = speech.model_dir("small")
+    target.mkdir(parents=True)
+    (target / "config.json").write_text("{}")
+    (target / "weights.npz").write_bytes(b"bad!")
+    answers = iter((b"bad!", b"good"))
+
+    def fetch(**params):
+        folder = params["local_dir"]
+        assert folder != target
+        (folder / "config.json").write_text("{}")
+        (folder / "weights.npz").write_bytes(next(answers))
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fetch)
+    with pytest.raises(jobs.JobError) as caught:
+        speech.download("small")
+    assert caught.value.code == "MODEL_CHECKSUM"
+    assert (target / "weights.npz").read_bytes() == b"bad!"
+    speech.download("small")
+    assert speech.inspect_model("small") == (target, "ready")
+    assert (target / "weights.npz").read_bytes() == b"good"
+
+
+def test_model_repair_fetches_only_missing_config(pinned_model, monkeypatch):
+    import huggingface_hub
+
+    target = speech.model_dir("small")
+    target.mkdir(parents=True)
+    weights = target / "weights.npz"
+    weights.write_bytes(b"good")
+    original = weights.stat().st_ino
+
+    def fetch(**params):
+        assert params["allow_patterns"] == ["config.json"]
+        assert params["local_dir"] == target
+        (target / "config.json").write_text("{}")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fetch)
+    assert speech.model_status("small")["downloaded"] == 4
+    speech.download("small")
+    assert speech.inspect_model("small") == (target, "ready")
+    assert weights.stat().st_ino == original
+
+
+def test_concurrent_entries_share_only_matching_component_jobs(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DATA", tmp_path)
+    db.initialize()
+    previous = jobs.submit("install", {"model": "small"}, "install")
+    operations = [lambda: api.install(api.ASRInstall(model="small")),
+                  lambda: api.install(api.ASRInstall(model="large-v3-turbo")),
+                  lambda: api.install_component("capture"),
+                  lambda: api.install_component("driver")]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids = list(pool.map(lambda operation: operation()["job_id"], operations * 4))
+    assert ids[::4] == [previous] * 4
+    assert len(set(ids[1::4])) == 1 and ids[1] != previous
+    assert len(set(ids[2::4] + ids[3::4])) == 1
+    assert set(api.component_settings()["tasks"]) == {"small", "large-v3-turbo", "capture"}
+    with db.connect(write=True) as connection:
+        connection.execute("UPDATE jobs SET state='failed' WHERE id=?", (previous,))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        retried = list(pool.map(lambda _: api.job_retry(previous)["job_id"], range(4)))
+    assert len(set(retried)) == 1 and retried[0] != previous
+
+
+def test_model_activation_waits_for_sample_and_holds_automatic_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DATA", tmp_path)
+    db.initialize()
+    installed = {"large-v3-turbo"}
+    monkeypatch.setattr(components, "manifest", {})
+    monkeypatch.setattr(speech, "installed", installed.__contains__)
+    monkeypatch.setattr(speech, "supported", lambda: True)
+    monkeypatch.setattr(speech, "available", lambda: True)
+    monkeypatch.setattr(speech.shutil, "which", lambda _: "/ffmpeg")
+    monkeypatch.setattr(speech, "download", lambda name, report: installed.add(name))
+    passes = False
+
+    async def sample(_, name):
+        assert speech.verified_model() == "large-v3-turbo"
+        return [{"text": "中文语音" if passes else "没有匹配的内容"}]
+
+    monkeypatch.setattr(speech, "transcribe", sample)
+    with pytest.raises(jobs.JobError, match="样片未识别"):
+        asyncio.run(speech.install("unused", {"model": "small"}))
+    assert db.setting("asr_model") is None
+    assert speech.verified_model() == "large-v3-turbo"
+    passes = True
+    asyncio.run(speech.install("unused", {"model": "small", "allow_download": False}))
+    assert db.setting("asr_model") == speech.verified_model() == "small"
+    assert db.setting("asr_unverified_models") == []
+
+
+def test_installed_model_validation_does_not_select_or_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DATA", tmp_path)
+    db.initialize()
+    monkeypatch.setattr(components, "manifest", {})
+    monkeypatch.setattr(speech, "supported", lambda: True)
+    monkeypatch.setattr(speech, "available", lambda: True)
+    monkeypatch.setattr(speech.shutil, "which", lambda _: "/ffmpeg")
+    monkeypatch.setattr(speech, "installed", lambda name: name == "small")
+    monkeypatch.setattr(speech, "download", lambda *_: pytest.fail("download without approval"))
+
+    async def sample(_, name):
+        assert name == "small"
+        return [{"text": "中文语音"}]
+
+    monkeypatch.setattr(speech, "transcribe", sample)
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "asr_model", "large-v3-turbo")
+    verify = api.install(api.ASRInstall(model="small", activate=False))["job_id"]
+    switch = api.install(api.ASRInstall(model="small", allow_download=False))["job_id"]
+    assert verify != switch
+    assert api.component_settings()["tasks"]["verify:small"]["id"] == verify
+    asyncio.run(speech.install("unused", {"model": "small", "activate": False}))
+    assert db.setting("asr_model") == "large-v3-turbo"
+    with pytest.raises(jobs.JobError) as caught:
+        asyncio.run(speech.install("unused", {"model": "large-v3-turbo", "allow_download": False}))
+    assert caught.value.code == "ASR_RECHECK"
