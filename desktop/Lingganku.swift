@@ -143,8 +143,7 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        updates.cancelPendingInstallation()
-        return .terminateNow
+        updates.shouldTerminate { sender.reply(toApplicationShouldTerminate: true) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

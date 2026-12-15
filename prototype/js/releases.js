@@ -110,35 +110,68 @@ function desktopUpdateCommand(action) {
   window.webkit?.messageHandlers?.desktopUpdates?.postMessage(action);
 }
 
+let desktopUpdateState;
+let desktopUpdatePending = false;
+
+function sendDesktopUpdate(action) {
+  if (!desktopUpdateState || desktopUpdatePending) return;
+  if (action !== "auto-on" && action !== "auto-off" && desktopUpdateState?.busy) return;
+  desktopUpdatePending = true;
+  syncDesktopUpdateControls();
+  desktopUpdateCommand(action);
+}
+
+function syncDesktopUpdateControls() {
+  const { busy, action } = desktopUpdateState;
+  $("#update-check").disabled = desktopUpdatePending || busy;
+  $("#update-auto").disabled = desktopUpdatePending;
+  $("#update-action").disabled = desktopUpdatePending || busy || !action;
+}
+
 function renderDesktopUpdate(update) {
+  desktopUpdateState = update;
+  desktopUpdatePending = false;
   $("#desktop-update").hidden = false;
   $("#update-version").textContent = "当前版本 " + update.version;
   $("#update-status").textContent = update.status;
-  $("#update-auto").checked = update.auto;
-  $("#update-check").disabled = update.busy;
+  $("#update-auto").checked = update.auto === true;
   const action = $("#update-action");
-  action.hidden = !update.action;
-  action.textContent = update.action === "install" ? "重启并更新" : "下载更新";
-  action.onclick = () => desktopUpdateCommand(update.action);
+  action.hidden = !["download", "install"].includes(update.action);
+  action.textContent = update.action === "install" ? "重启并更新" : update.action === "download" ? "下载更新" : "";
+  action.onclick = () => { if (!action.hidden) sendDesktopUpdate(update.action); };
+  syncDesktopUpdateControls();
 }
 
 window.addEventListener("DOMContentLoaded", () => {
   const cache = S.get("release-notes", null);
   displayReleaseNotes(cache?.releases);
   refreshReleaseNotes();
-  $("#update-check").onclick = () => desktopUpdateCommand("check");
-  $("#update-auto").onchange = event => desktopUpdateCommand(event.target.checked ? "auto-on" : "auto-off");
+  $("#update-check").onclick = () => sendDesktopUpdate("check");
+  $("#update-auto").onchange = event => sendDesktopUpdate(event.target.checked ? "auto-on" : "auto-off");
   desktopUpdateCommand("state");
 });
 
+const desktopUpdateNoteWarning = "还有未保存的笔记。请先保存，再点「重启并更新」。";
+
+function hasUnsavedDesktopUpdateNotes() {
+  const panelText = $("#panelText");
+  const edit = $("#overlay:not([inert]) .idea-edit textarea");
+  return Boolean(
+    ideaLibrary.saving || ideaLibrary.draft.trim() || pendingNoteWrites ||
+    panelText?.value.trim() || noteSaving.size ||
+    [...irisScroll].some(([id, entry]) => (id !== drawerState.id || !panelText) && entry.draft?.trim()) ||
+    [...postDrafts.values()].some(text => text.trim()) ||
+    $("#overlay:not([inert]) .idea-thread textarea")?.value.trim() ||
+    (edit && edit.value !== edit.defaultValue) ||
+    hasUnsavedAnchoredNotes()
+  );
+}
+
 async function prepareDesktopUpdate() {
-  if ($("#panelText")?.value.trim() || noteSaving.size ||
-      [...irisScroll.values()].some(entry => entry.draft?.trim()) ||
-      $("textarea[name=text]")) {
-    return "还有未保存的笔记。请先保存，再点「重启并更新」。";
-  }
+  if (hasUnsavedDesktopUpdateNotes()) return desktopUpdateNoteWarning;
   try {
     const { ready } = await request("/desktop/prepare-restart", "POST");
+    if (hasUnsavedDesktopUpdateNotes()) return desktopUpdateNoteWarning;
     if (!ready) return "后台任务正在执行。完成后请再次点击「重启并更新」。";
     return null;
   } catch {
