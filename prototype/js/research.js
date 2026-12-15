@@ -66,7 +66,7 @@ function pageResearch(id) {
   const body = { xpost: researchPost, article: researchXArticle, video: researchVideo, text: researchPost, image: researchImage }[f.kind](f, cr(f.c));
   return `<div class="research${$("#drawer.on") && drawerState.id === id ? " drawer-open" : ""}" id="research">
     <div class="research-main">
-      ${compactDock ? `<div class="reader-nav">${back}${topRight()}${workRound ? '<span id="round-status" class="btn sm" role="status"></span>' : ""}</div>
+      ${compactDock ? `<div class="reader-nav">${back}${workRound ? '<span id="round-status" class="btn sm" role="status"></span>' : ""}</div>
       <button id="notes-launch" aria-controls="drawer" onclick="openDrawer()">
         ${ic("notebook")}<span>查看笔记</span><b class="num"></b></button>` : ""}
       <div class="reader" id="reader" data-read data-fid="${f.id}">${body}</div>
@@ -130,9 +130,9 @@ function readerDate(published, discovered) {
   return `<time datetime="${valid.toISOString()}">${publishedDate ? "" : "收录于 "}${label}</time>`;
 }
 
-function readerAuthor(f, creator) {
+function readerAuthor(f, creator, published = f.published) {
   const c = { ...creator, name: creator.name?.trim() || "未知作者" };
-  const date = readerDate(f.published, f.discovered);
+  const date = readerDate(published, f.discovered);
   const source = c.pf ? `<span class="reader-platform"><span aria-hidden="true">${pfIcon(c.pf)}</span>${esc(c.pf)}</span>` : "";
   const original = f.url ? `<a class="r-orig" href="${esc(f.url)}" target="_blank" rel="noreferrer">${ic("external")}原链接</a>` : "";
   return `<div class="reader-author">
@@ -672,15 +672,18 @@ function isReaderPost(f) {
   return f.kind === "xpost" || f.kind === "text";
 }
 
+function readerPostImages(f) {
+  return f.images.length ? f.images : f.cover ? [f.cover] : [];
+}
+
 function researchPost(f, c) {
-  const body = f.body?.trim() || f.description?.trim() || "";
-  const title = f.title?.trim();
-  // Some importers use the first line or a prefix of the body as the list title.
-  const heading = title && title !== "X 帖子" && !body.startsWith(title)
-    ? `<header class="r-head"><h1 class="serif" data-annotation="title">${esc(title)}</h1></header>` : "";
-  const images = f.images.map((url, i) => `<button aria-label="放大第 ${i + 1} 张配图" onclick="zoomImage(${i})"><img src="${esc(url)}" alt="帖子配图 ${i + 1}"></button>`).join("");
+  const { body, title } = postText(f);
+  const heading = title ? `<header class="r-head"><h1 class="serif" data-annotation="title">${esc(title)}</h1></header>` : "";
+  const inferred = xPostPublishedAt(f);
+  const published = postPublishedTime(f.published) ? f.published : inferred ? Math.trunc(inferred) : "";
+  const images = readerPostImages(f).map((url, i) => `<button aria-label="放大第 ${i + 1} 张配图" onclick="zoomImage(${i})"><img src="${esc(url)}" alt="帖子配图 ${i + 1}"></button>`).join("");
   return `<article class="article video-paper x-post"><div class="manuscript">
-    ${readerAuthor(f, c)}${heading}
+    ${readerAuthor(f, c, published)}${heading}
     ${body ? workArticle({ ...f, body }, "reader-prose") : ""}
     ${images ? `<div class="post-images">${images}</div>` : ""}
   </div></article>`;
@@ -715,7 +718,8 @@ function researchImage(f, c) {
     </div></div>`;
 }
 function zoomImage(index) {
-  const image = item(route.arg)?.images[index];
+  const work = item(route.arg);
+  const image = work && (isReaderPost(work) ? readerPostImages(work) : work.images)[index];
   if (image) openOverlay(`<img alt="作品原图" src="${esc(image)}" class="gallery-original">`, "gallery-reader");
 }
 let imageDocSelection = {};

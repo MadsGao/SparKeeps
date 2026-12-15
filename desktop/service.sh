@@ -27,6 +27,7 @@ if [ -f "$resources/components.json" ]; then
     export LGK_COMPONENT_MANIFEST="$resources/components.json" LGK_COMPONENT_ROOT="$support/components"
 fi
 export LGK_DESKTOP_BUILD
+export LGK_DESKTOP_SUPPORT="$support"
 export LGK_DATA LGK_NO_OPEN=1 PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$resources/project/backend"
 export PLAYWRIGHT_BROWSERS_PATH="$resources/browser-engines"

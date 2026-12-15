@@ -54,7 +54,7 @@ function renderTodayBar() {
   if (!host.querySelector("#feed-layout")) {
     const {reading, filters, layout} = feedControls();
     if (panel) {
-      panel.innerHTML = reading + filters + `<div class="library-actions">${layout}${topRight()}</div>`;
+      panel.innerHTML = reading + filters + `<div class="library-actions">${layout}</div>`;
     } else {
       renderTop(`<div class="crumb"><b>内容库</b></div>${reading}${filters}`);
       $("#topbar .top-right").insertAdjacentHTML("afterbegin", `<div class="feed-actions">${layout}
@@ -97,8 +97,6 @@ function renderTodayBar() {
     creators.classList.toggle("collapsed", feedState.history);
     creators.inert = feedState.history;
   }
-  const themeButton = $("#topbar .top-right > .ibtn");
-  if (themeButton) themeButton.innerHTML = ic(theme() === "dark" ? "sun" : "moon");
 }
 
 function feedResultMarkup() {

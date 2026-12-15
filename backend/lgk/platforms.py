@@ -324,7 +324,7 @@ def require_browser(platform, role, *, login=False):
                 verify_signature(x_chrome_path().parents[2], "com.google.Chrome", "EQHXZ8M8AV")
             else:
                 root = Path(os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines")))
-                components.trusted_binary("browser", root, version, driver)
+                components.trusted_binary("browser", root, version, driver, installed_browser=True)
         except (BrowserError, OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
             raise jobs.JobError("COMPONENT_SIGNATURE", "浏览器或驱动校验失败，请更新应用和组件。") from exc
 

@@ -192,7 +192,7 @@ function updateReadStatus(f) {
   if (ignored || read_at) {
     status.innerHTML = `<span class="reading-state">${ignored ? "已忽略" : "✓ 已读"}</span>`;
   } else if (isReaderPost(f)) {
-    status.innerHTML = '<span class="reading-state">未读</span>';
+    status.replaceChildren();
   } else {
     status.innerHTML = `<span class="reading-state"><span class="reading-ring" style="--progress:${percent}%"></span>已浏览 ${percent}%</span>`;
   }

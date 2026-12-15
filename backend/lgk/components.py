@@ -1,5 +1,6 @@
 """Optional runtimes pinned by the installed desktop application."""
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
@@ -18,6 +19,8 @@ from .runtime_integrity import CFT_PAIR, CFT_TREE, tree_hash, driver_revision, v
 manifest_path = os.environ.get("LGK_COMPONENT_MANIFEST")
 manifest = json.loads(Path(manifest_path).read_text()) if manifest_path else {}
 root = Path(os.environ.get("LGK_COMPONENT_ROOT", db.DATA / "components"))
+support = os.environ.get("LGK_DESKTOP_SUPPORT")
+bundled_browser = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
 installation_lock = asyncio.Lock()
 groups = {"capture": ("driver", "browser"), "driver": ("driver", "browser"), "asr": ("asr",)}
 
@@ -31,46 +34,73 @@ _verified = {}
 
 
 def compatible(name):
+    entry = manifest.get(name)
+    if not entry or not platform.mac_ver()[0]:
+        return False
+    try:
+        minimum = tuple(map(int, entry["minimum"].split(".")))
+        system = tuple(map(int, platform.mac_ver()[0].split(".")))
+    except (KeyError, ValueError):
+        return False
+    return system[:len(minimum)] >= minimum and entry.get("arch", platform.machine()) == platform.machine()
+
+
+def candidates(name):
+    managed_roots = [root, db.DATA / "components"]
+    if support:
+        managed_roots += [Path(support) / "components", Path(support) / "data" / "components"]
+    digest = manifest[name]["sha256"]
+    for base in dict.fromkeys(managed_roots):
+        parent = base / name
+        yield parent / digest, True
+        for folder in sorted(parent.glob("*/")):
+            if folder.name != digest and len(folder.name) == 64:
+                yield folder, True
+    if name == "browser":
+        browser_roots = [db.DATA / "browser-engines"]
+        if support:
+            browser_roots.append(Path(support) / "data" / "browser-engines")
+        if bundled_browser:
+            browser_roots.append(Path(bundled_browser))
+        for folder in dict.fromkeys(browser_roots):
+            yield folder, False
+
+
+def inspect(name):
+    if not compatible(name):
+        return None, "incompatible"
     entry = manifest[name]
-    minimum = tuple(map(int, entry["minimum"].split(".")))
-    system = tuple(map(int, platform.mac_ver()[0].split(".")[:2]))
-    return system >= minimum and entry.get("arch", platform.machine()) == platform.machine()
+    expected = entry.get("tree") or (_verified.get(path(name)) if name == "asr" else None)
+    if name == "browser" and expected != CFT_TREE:
+        return None, "incompatible"
+    state = "missing"
+    for candidate, managed in candidates(name):
+        try:
+            if not candidate.exists() and not candidate.is_symlink():
+                continue
+            if candidate == path(name):
+                state = "damaged"
+            elif state == "missing" and (managed or any(candidate.iterdir())):
+                state = "outdated"
+            if candidate.is_symlink() or (managed and not (candidate / ".complete").is_file()):
+                continue
+            if expected and tree_hash(candidate, installed_browser=name == "browser") == expected:
+                return candidate, "ready"
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None, state
 
 
 def ready(name):
-    if not manifest:
-        return True
-    if name not in manifest or not compatible(name):
-        return False
-    entry = manifest[name]
-    folder = path(name)
-    expected = entry.get("tree") or (_verified.get(folder) if name == "asr" else None)
-    if name == "browser" and expected != CFT_TREE:
-        return False
-    if not expected:
-        return False
-    # A build may change gzip headers without changing the pinned runtime.
-    for candidate in [folder, *(p for p in folder.parent.glob("*/") if p != folder and len(p.name) == 64)]:
-        if candidate.is_symlink() or not (candidate / ".complete").is_file():
-            continue
-        try:
-            if tree_hash(candidate, installed_browser=name == "browser") == expected:
-                if candidate != folder:
-                    _reuse[folder] = candidate
-                else:
-                    _reuse.pop(folder, None)
-                return True
-        except (OSError, RuntimeError, ValueError):
-            continue
-    return False
-
-
-_reuse = {}
+    return not manifest or inspect(name)[0] is not None
 
 
 def runtime(name):
-    folder = path(name)
-    return _reuse.get(folder, folder)
+    folder, _ = inspect(name)
+    if folder is None:
+        require("asr" if name == "asr" else "capture")
+        raise jobs.JobError("COMPONENT_VERSION", "组件版本不匹配，请更新应用。")
+    return folder
 
 
 def check_pair():
@@ -81,18 +111,34 @@ def check_pair():
 
 
 def require(group):
+    if not manifest:
+        return
     if group != "asr":
         check_pair()
-    if any(not ready(name) for name in groups[group]):
-        raise jobs.JobError("COMPONENT_" + group.upper(), "等待下载浏览器组件" if group != "asr" else "等待安装转写组件", wait=True)
+    for name in groups[group]:
+        if not compatible(name):
+            raise jobs.JobError("COMPONENT_SYSTEM", "此组件不支持当前的 macOS 版本或芯片。")
+        if not ready(name):
+            raise jobs.JobError("COMPONENT_" + group.upper(), "等待下载浏览器组件" if group != "asr" else "等待安装转写组件", wait=True)
 
 
 def status():
     result = {}
+    try:
+        check_pair()
+        capture_compatible = True
+    except jobs.JobError:
+        capture_compatible = False
     for name, entry in manifest.items():
-        installed = ready(name)
-        result[name] = {"bytes": entry["bytes"], "installed": installed, "version": entry["version"],
-                        "downloaded": entry["bytes"] if installed else partial_size(name)}
+        if name not in {"driver", "browser", "asr"}:
+            continue
+        folder, state = inspect(name) if name == "asr" or capture_compatible else (None, "incompatible")
+        result[name] = {
+            "bytes": entry["bytes"], "installed": state == "ready", "version": entry["version"],
+            "downloaded": entry["bytes"] if folder else min(entry["bytes"], partial_size(name)),
+            "state": state, "reused": bool(folder and folder != path(name)),
+            "minimum": entry["minimum"], "arch": entry.get("arch"),
+        }
     return result
 
 
@@ -100,14 +146,16 @@ def partial_size(name):
     part = path(name).with_suffix(".part")
     try:
         size = part.stat().st_size
-    except FileNotFoundError:
+    except OSError:
         return 0
     return size
 
 
-def trusted_binary(name, folder, version, driver):
+def trusted_binary(name, folder, version, driver, *, installed_browser=False):
     try:
         browser_version = driver_revision(driver)[1] if name == "browser" else None
+        if installed_browser:
+            return verify_runtime(name, folder, version, browser_version, installed_browser=True)
         return verify_runtime(name, folder, version, browser_version)
     except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
         raise jobs.JobError("COMPONENT_SIGNATURE", "浏览器组件未通过安全校验，已停止使用。请更新灵感库和浏览器组件。") from exc
@@ -116,16 +164,25 @@ def trusted_binary(name, folder, version, driver):
 def install_one(name, report):
     if ready(name):
         return
-    entry = manifest[name]
     if not compatible(name):
-        raise jobs.JobError("COMPONENT_SYSTEM", "此组件需要 macOS " + entry["minimum"])
+        raise jobs.JobError("COMPONENT_SYSTEM", "此组件不支持当前的 macOS 版本或芯片。")
     target = path(name)
     target.parent.mkdir(parents=True, exist_ok=True)
+    lock = target.parent / ".install.lock"
+    with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        if not ready(name):
+            install_archive(name, target, report)
+
+
+def install_archive(name, target, report):
+    entry = manifest[name]
     part = target.with_suffix(".part")
     if part.is_symlink() or (part.exists() and (not part.is_file() or part.stat().st_nlink != 1)):
         raise jobs.JobError("COMPONENT_CHECKSUM", "组件临时文件异常，已停止安装。")
     offset = partial_size(name)
     size = entry["bytes"]
+    label = {"asr": "语音识别引擎", "browser": "浏览器", "driver": "浏览器驱动"}[name]
     if offset > size:
         part.unlink()
         offset = 0
@@ -140,10 +197,10 @@ def install_one(name, report):
             with part.open("ab" if resume else "wb") as out:
                 while chunk := stream.read(1024 * 1024):
                     out.write(chunk)
-                    label = "转写组件" if name == "asr" else "浏览器组件"
-                    report(f"正在下载{label} · {out.tell() * 100 // size}%")
+                    report(f"正在下载{label} · {min(out.tell(), size) * 100 // size}%")
                     if out.tell() > size:
                         break
+    report(f"正在校验{label}")
     with part.open("rb") as stream:
         valid = part.stat().st_size == size and hashlib.file_digest(stream, "sha256").hexdigest() == entry["sha256"]
     if not valid:
@@ -185,8 +242,14 @@ def install_one(name, report):
 
 async def install(job_id, payload):
     group = payload["group"]
+    if group == "driver":
+        group = "capture"
+    if not manifest:
+        return
     if group != "asr":
         check_pair()
+    if any(not compatible(name) for name in groups[group]):
+        raise jobs.JobError("COMPONENT_SYSTEM", "此组件不支持当前的 macOS 版本或芯片。")
     try:
         async with installation_lock:
             for name in groups[group]:
@@ -194,6 +257,9 @@ async def install(job_id, payload):
     except (OSError, tarfile.TarError, subprocess.SubprocessError, StopIteration, ValueError, RuntimeError) as exc:
         raise jobs.JobError("COMPONENT_INSTALL", "组件安装未完成，请检查网络和磁盘空间后重试") from exc
     await asyncio.to_thread(resume_ready, group)
+    if group == "asr":
+        from .speech import resume_ready as resume_transcription
+        await asyncio.to_thread(resume_transcription)
 
 
 def resume_ready(group=None):

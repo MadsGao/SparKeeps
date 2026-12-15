@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import importlib.util
 import json
 import os
@@ -8,9 +7,11 @@ import re
 import shutil
 import signal
 import sys
+import tempfile
 from pathlib import Path
 
 from . import components, db, jobs
+from .runtime_integrity import file_hash
 
 MODELS = {
     "large-v3-turbo": (
@@ -25,82 +26,176 @@ MODELS = {
     ),
 }
 SAMPLE = Path(__file__).with_name("assets") / "asr-check.mp4"
+CONFIG_HASHES = {
+    "small": "e8f58e638208af66d5d5d67801259dc7a12d199e971967a9f9d33a8e3635668e",
+    "large-v3-turbo": "b34fc29e4e11e0a25e812775dd67f4dd16fc2c8eb43d28ae25ff7d660ecb6379",
+}
 
 
 def model_dir(name):
     return db.DATA / "models" / name
 
 
+def download_dir(name):
+    return model_dir(name).parent / ".downloads" / name
+
+
+def model_candidates(name):
+    yield model_dir(name)
+    if components.support:
+        support = Path(components.support)
+        yield support / "data" / "models" / name
+        yield support / "models" / name
+    repo, revision, *_ = MODELS[name]
+    default_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "huggingface"
+    caches = [
+        *(Path(os.environ[key]).expanduser() for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE") if os.environ.get(key)),
+        Path(os.environ.get("HF_HOME", default_home)).expanduser() / "hub",
+        db.DATA / "hf" / "hub", default_home / "hub",
+    ]
+    if components.support:
+        caches.append(Path(components.support) / "data" / "hf" / "hub")
+    for cache in dict.fromkeys(caches):
+        yield cache / f"models--mlx-community--{repo}" / "snapshots" / revision
+    yield download_dir(name)
+
+
+def valid_file(path, digest, size=None):
+    try:
+        return path.is_file() and (size is None or path.stat().st_size == size) and file_hash(path) == digest
+    except OSError:
+        return False
+
+
+def inspect_model(name):
+    _, _, weight, size, digest = MODELS[name]
+    state = "missing"
+    for folder in dict.fromkeys(model_candidates(name)):
+        weights, config = folder / weight, folder / "config.json"
+        if valid_file(config, CONFIG_HASHES[name]) and valid_file(weights, digest, size):
+            return folder, "ready"
+        if weights.exists() or config.exists():
+            state = "damaged"
+    return None, state
+
+
+def cached_model_file(name, filename, digest, size=None):
+    return next((folder / filename for folder in dict.fromkeys(model_candidates(name))
+                 if valid_file(folder / filename, digest, size)), None)
+
+
 def installed(name):
-    folder = model_dir(name)
-    weight = folder / MODELS[name][2]
-    config = folder / "config.json"
-    return weight.is_file() and weight.stat().st_size == MODELS[name][3] and config.is_file()
+    return inspect_model(name)[0] is not None
+
+
+def engine_ready():
+    return components.ready("asr") if components.manifest else importlib.util.find_spec("mlx_whisper") is not None
+
+
+def supported():
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
 def available():
     return (
-        platform.system() == "Darwin" and platform.machine() == "arm64"
-        and (components.ready("asr") if components.manifest else importlib.util.find_spec("mlx_whisper") is not None)
+        supported()
+        and engine_ready()
         and shutil.which("ffmpeg") is not None
     )
 
 
 def verified_model():
-    name = db.setting("asr_model")
-    return name if available() and name in MODELS and installed(name) else None
+    if not available():
+        return None
+    preferred = db.setting("asr_model")
+    unverified = db.setting("asr_unverified_models") or []
+    return next((name for name in dict.fromkeys((preferred, "small", "large-v3-turbo"))
+                 if name in MODELS and name not in unverified and installed(name)), None)
+
+
+def resume_ready():
+    if verified_model():
+        with db.connect(write=True) as connection:
+            jobs.wake(connection, "ASR_NOT_CONFIGURED")
+
+
+def partial_bytes(folder, weight):
+    sizes = [0]
+    for part in (folder / ".cache" / "huggingface" / "download").glob(f"{weight}.*.incomplete"):
+        try:
+            sizes.append(part.stat().st_size)
+        except OSError:
+            continue
+    return max(sizes)
+
+
+def model_status(name):
+    _, _, weight, size, digest = MODELS[name]
+    folder, state = inspect_model(name)
+    if folder or cached_model_file(name, weight, digest, size):
+        downloaded = size
+    else:
+        downloaded = max(partial_bytes(download_dir(name), weight), partial_bytes(model_dir(name), weight))
+    return {
+        "name": name, "bytes": size, "downloaded": min(downloaded, size),
+        "installed": bool(folder), "reused": bool(folder and folder != model_dir(name)),
+        "state": state if supported() else "incompatible",
+    }
 
 
 def status():
-    options = []
-    for name in ("small", "large-v3-turbo"):
-        _, _, weight, size, _ = MODELS[name]
-        folder = model_dir(name)
-        downloaded = size if installed(name) else sum(
-            path.stat().st_size
-            for path in (folder / ".cache" / "huggingface" / "download").glob(f"{weight}.*.incomplete")
-            if path.is_file()
-        )
-        options.append({
-            "name": name, "bytes": size, "downloaded": min(downloaded, size),
-            "installed": installed(name),
-        })
+    unverified = db.setting("asr_unverified_models") or []
     return {
         "chip": platform.machine(), "free_bytes": shutil.disk_usage(db.DATA).free,
         "ffmpeg": shutil.which("ffmpeg") is not None,
-        "engine": (components.ready("asr") if components.manifest else importlib.util.find_spec("mlx_whisper") is not None),
+        "engine": engine_ready(), "supported": supported(),
         "ready": verified_model(),
-        "models": options,
+        "models": [{**model_status(name), "needs_verification": name in unverified}
+                   for name in ("small", "large-v3-turbo")],
     }
 
 
-def download(name):
+def download(name, report=lambda step: None):
+    if installed(name):
+        return
     from huggingface_hub import snapshot_download
-
     repo, revision, weight, size, expected = MODELS[name]
-    folder = model_dir(name)
-    params = {
-        "repo_id": f"mlx-community/{repo}", "revision": revision,
-        "allow_patterns": ["config.json", weight], "token": False,
-    }
-    if not installed(name):
-        if shutil.disk_usage(db.DATA).free < size + 128 * 1024**2:
-            raise jobs.JobError("DISK_SPACE", "磁盘空间不足，请清理空间或选择较小的模型。")
-        folder.mkdir(parents=True, exist_ok=True)
-        try:
-            cached = Path(snapshot_download(**params, local_files_only=True))
-        except Exception:
-            snapshot_download(**params, local_dir=folder)
-        else:
-            for filename in ("config.json", weight):
-                target = folder / filename
-                if not target.exists():
-                    shutil.copyfile(cached / filename, target)
-
-    with (folder / weight).open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-            (folder / weight).unlink()
-            raise jobs.JobError("MODEL_CHECKSUM", "模型校验失败，请重新下载。")
+    # Keep partial data in the established local directory so legacy downloads can resume.
+    # Stage a repair separately when a previous installation already has a complete file.
+    target = model_dir(name)
+    bad_weights = (target / weight).exists() and not valid_file(target / weight, expected, size)
+    folder = download_dir(name) if bad_weights else target
+    progress = size if valid_file(folder / weight, expected, size) else partial_bytes(folder, weight)
+    remaining = max(0, size - progress)
+    if shutil.disk_usage(db.DATA).free < remaining + 128 * 1024**2:
+        raise jobs.JobError("DISK_SPACE", "磁盘空间不足，请清理空间或选择较小的模型。")
+    folder.mkdir(parents=True, exist_ok=True)
+    files = ((folder / "config.json", CONFIG_HASHES[name], None), (folder / weight, expected, size))
+    required = []
+    for file, digest, length in files:
+        if not valid_file(file, digest, length):
+            file.unlink(missing_ok=True)
+            cached = cached_model_file(name, file.name, digest, length)
+            if cached:
+                shutil.copyfile(cached, file)
+            else:
+                required.append(file.name)
+    if required:
+        report(f"正在下载 Whisper {name}")
+        snapshot_download(repo_id=f"mlx-community/{repo}", revision=revision,
+                          allow_patterns=required, token=False, local_dir=folder)
+    report(f"正在校验 Whisper {name}")
+    if not all(valid_file(*file) for file in files):
+        raise jobs.JobError("MODEL_CHECKSUM", "模型校验失败，请重新下载。")
+    if folder != target:
+        with tempfile.TemporaryDirectory(dir=target.parent) as backup:
+            previous = Path(backup) / "invalid"
+            target.rename(previous)
+            try:
+                folder.rename(target)
+            except OSError:
+                previous.rename(target)
+                raise
 
 
 def title_terms(title):
@@ -138,10 +233,17 @@ def join_english_fragments(cues):
 
 
 async def transcribe(source, name, *, terms=""):
+    folder, _ = await asyncio.to_thread(inspect_model, name)
+    if folder is None:
+        raise jobs.JobError("ASR_NOT_CONFIGURED", "未找到可用的 Whisper 模型。请前往设置检查组件。", wait=True)
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    if components.manifest:
+        runtime = await asyncio.to_thread(components.runtime, "asr")
+        env["PYTHONPATH"] = str(runtime) + os.pathsep + os.environ.get("PYTHONPATH", "")
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "lgk.speech", str(source), str(model_dir(name)),
+        sys.executable, "-m", "lgk.speech", str(source), str(folder),
         stdin=asyncio.subprocess.PIPE,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE":"1", "PYTHONPATH": str(components.runtime("asr")) + os.pathsep + os.environ.get("PYTHONPATH", "")} if components.manifest else None,
+        env=env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
     )
     try:
@@ -170,31 +272,51 @@ async def transcribe(source, name, *, terms=""):
 
 async def install(job_id, payload):
     name = payload["model"]
-    if components.manifest and not components.ready("asr"):
+    activate = payload.get("activate", True)
+    allow_download = activate and payload.get("allow_download", True)
+    if not supported() or not shutil.which("ffmpeg"):
+        raise jobs.JobError("ASR_REQUIREMENTS", "本地转写需要 Apple 芯片和 FFmpeg。")
+    if components.manifest and not await asyncio.to_thread(components.ready, "asr"):
+        if not allow_download:
+            raise jobs.JobError("ASR_RECHECK", "语音识别引擎尚未就绪，请重新检测后确认。")
         await components.install(job_id, {"group": "asr"})
-    if not available():
-        raise jobs.JobError("ASR_REQUIREMENTS", "本地转写需要 Apple 芯片、MLX 引擎和 FFmpeg。")
-    jobs.progress(job_id, "下载与校验")
-    try:
-        await asyncio.to_thread(download, name)
-    except jobs.JobError:
-        raise
-    except Exception as exc:
-        raise jobs.JobError("MODEL_DOWNLOAD", "模型下载失败。已下载的部分可在重试时继续。", retry=True) from exc
+    if not await asyncio.to_thread(available):
+        raise jobs.JobError("ASR_REQUIREMENTS", "本地转写需要 Apple 芯片、语音识别引擎和 FFmpeg。")
+    jobs.progress(job_id, "检查本地模型")
+    if not await asyncio.to_thread(installed, name):
+        if not allow_download:
+            raise jobs.JobError("ASR_RECHECK", "模型文件已变化，请重新检测后确认下载。")
+        # Do not let auto-detection adopt newly downloaded weights before the sample passes.
+        unverified = db.setting("asr_unverified_models") or []
+        with db.connect(write=True) as connection:
+            db.set_value(connection, "asr_unverified_models", list(dict.fromkeys([*unverified, name])))
+        try:
+            await asyncio.to_thread(download, name, lambda step: jobs.progress(job_id, step))
+        except jobs.JobError:
+            raise
+        except Exception as exc:
+            raise jobs.JobError("MODEL_DOWNLOAD", "模型下载失败。已下载的部分可在重试时继续。", retry=True) from exc
     jobs.progress(job_id, "中文样片自检")
-    segments = await transcribe(SAMPLE, name)
+    try:
+        segments = await transcribe(SAMPLE, name)
+    except jobs.JobError as exc:
+        if exc.wait:
+            raise jobs.JobError("ASR_RECHECK", "识别所需文件已变化，请重新检测后重试。") from exc
+        raise
     text = "".join(segment["text"] for segment in segments)
     if "中文" not in text or not ("语音" in text or "語音" in text):
         raise jobs.JobError("ASR_SELF_TEST", "样片未识别出预期关键词，请重试或更换模型。")
-    with db.connect(write=True) as connection:
-        db.set_value(connection, "asr_model", name)
-        jobs.wake(connection, "ASR_NOT_CONFIGURED")
+    if activate:
+        unverified = db.setting("asr_unverified_models") or []
+        with db.connect(write=True) as connection:
+            db.set_value(connection, "asr_model", name)
+            db.set_value(connection, "asr_unverified_models", [model for model in unverified if model != name])
+            jobs.wake(connection, "ASR_NOT_CONFIGURED")
     return {"model": name, "segments": segments}
 
 
 async def local(job_id, payload):
     from .platforms import read_vtt
-    import tempfile
 
     source = db.DATA / "uploads" / payload["file"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -206,7 +328,7 @@ async def local(job_id, payload):
             segments = read_vtt(subtitle)
             if segments:
                 return {"segments": segments}
-    name = verified_model()
+    name = await asyncio.to_thread(verified_model)
     if name is None:
         raise jobs.JobError("ASR_NOT_CONFIGURED", "请在设置中启用本地转写。", wait=True)
     jobs.progress(job_id, "本地转写")

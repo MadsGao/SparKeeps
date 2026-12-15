@@ -232,7 +232,7 @@ def save_reading_setting(body: ReadingSetting):
 def process(content_id: str):
     library.get(content_id)
     with db.connect(write=True) as connection:
-        return {"job_id": library.enqueue_content(connection, "process", content_id)}
+        return {"job_id": library.enqueue_content(connection, "process", content_id, manual=True)}
 
 
 @router.post("/contents/{content_id}/video", status_code=202)
@@ -526,7 +526,7 @@ async def add_creator(body: Submit):
                ON CONFLICT(platform,external_id) DO UPDATE SET url=excluded.url RETURNING id""",
             (db.uid(), platform, identity, url, identity, time.time() + 86400),
         ).fetchone()
-        return {"id": row["id"], "job_id": library.enqueue_content(connection, "monitor", row["id"])}
+        return {"id": row["id"], "job_id": library.enqueue_content(connection, "monitor", row["id"], manual=True)}
 
 
 class CreatorUpdate(BaseModel):
@@ -692,18 +692,68 @@ def job_list():
     return [jobs.public(row) for row in db.rows("SELECT * FROM jobs ORDER BY created DESC LIMIT 50")]
 
 
+# Only expose display fields. Payloads and results can contain private text and credentials.
+_TASK_FIELDS = """
+    SELECT j.id,j.kind,j.state,j.step,j.created,j.attempts,j.error_code,j.error,j.wait_account,
+           coalesce(c.title,author.name) title,c.url,c.id content_id,c.favorite,
+           coalesce(c.platform,author.platform,json_extract(j.payload,'$.platform')) platform,
+           json_extract(j.payload,'$.group') IN ('capture','driver') capture,
+           json_extract(j.payload,'$.manual') manual,
+           json_extract(j.payload,'$.bytes') downloaded,json_extract(j.payload,'$.total') total,
+           CASE WHEN j.kind='install' THEN json_extract(j.payload,'$.model') END model
+      FROM jobs j
+      LEFT JOIN contents c ON c.id=json_extract(j.payload,'$.id')
+      LEFT JOIN creators author ON j.kind='monitor' AND author.id=json_extract(j.payload,'$.id')
+"""
+_LATEST_TASK = """
+    NOT EXISTS (SELECT 1 FROM jobs n WHERE n.dedupe=j.dedupe
+                AND (n.created,n.rowid)>(j.created,j.rowid))
+"""
+_CANCEL_QUEUE = {"video", "process", "cover", "analyze", "monitor", "metrics", "component", "install",
+                 "gallery", "image_text", "brief", "submit", "work_document"}
+
+
 @router.get("/jobs/active")
 def active_jobs():
-    return db.rows("""SELECT j.id,j.kind,j.state,j.step,c.title,c.url,j.error_code,j.error,j.wait_account,
-                        json_extract(j.payload,'$.group') IN ('capture','driver') capture FROM jobs j
-                      LEFT JOIN contents c ON c.id=json_extract(j.payload,'$.id')
-                      WHERE j.state IN ('queued','running') OR
-                       (c.id IS NOT NULL AND j.kind IN ('submit','process','cover') AND j.state IN ('waiting','failed')
-                        AND j.dedupe NOT LIKE 'avatar:%' AND (j.kind!='submit' OR c.link_pending=1)
-                        AND NOT EXISTS (SELECT 1 FROM jobs newer WHERE newer.dedupe=j.dedupe AND newer.created>j.created)) OR
-                       (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER') OR j.wait_account IS NOT NULL)
-                        AND (j.kind!='submit' OR EXISTS(SELECT 1 FROM submissions WHERE job_id=j.id)))
-                      ORDER BY (j.state='running') DESC,(j.state='queued') DESC,j.created DESC""")
+    rows = db.rows(_TASK_FIELDS + f"""
+        WHERE j.state IN ('queued','running') OR (
+          j.state IN ('waiting','failed') AND coalesce(j.error_code,'') NOT IN ('CANCELLED','REMOVED')
+          AND (
+            (c.id IS NOT NULL AND j.kind IN ('submit','process','cover','video')
+             AND j.dedupe NOT LIKE 'avatar:%' AND (j.kind!='submit' OR c.link_pending=1))
+            OR (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER','ASR_NOT_CONFIGURED')
+                OR j.wait_account IS NOT NULL) AND (j.kind!='submit' OR EXISTS(
+                SELECT 1 FROM submissions WHERE job_id=j.id)))
+            OR (j.created>=? AND j.kind IN ('component','install','analyze','work_document','local','image_text','brief'))
+          ) AND {_LATEST_TASK})
+        ORDER BY (j.state='running') DESC,(j.state='queued') DESC,j.created DESC,j.rowid DESC""",
+        (time.time() - 86400,))
+    for row in rows:
+        row["can_cancel"] = row["state"] == "queued" and row["kind"] in _CANCEL_QUEUE
+    return rows
+
+
+@router.get("/jobs/recent")
+def recent_jobs():
+    return db.rows(_TASK_FIELDS + f"""
+        WHERE j.state='done' AND j.kind NOT IN ('cover','gallery','monitor_detail')
+          AND json_extract(j.result,'$.skipped') IS NULL
+          AND (j.kind NOT IN ('submit','process','video','analyze','work_document') OR c.id IS NOT NULL)
+          AND {_LATEST_TASK}
+        ORDER BY j.created DESC,j.rowid DESC LIMIT 20""")
+
+
+@router.post("/jobs/{job_id}/cancel-queued")
+def cancel_queued_job(job_id: str):
+    with db.connect(write=True) as connection:
+        job = connection.execute("SELECT kind FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job or job["kind"] not in _CANCEL_QUEUE:
+            raise HTTPException(409, "该任务无法在这里取消。")
+        changed = connection.execute("""UPDATE jobs SET state='failed',error_code='CANCELLED',
+            error='已取消',step=NULL,wait_account=NULL WHERE id=? AND state='queued'""", (job_id,))
+        if not changed.rowcount:
+            raise HTTPException(409, "任务已离开队列，请查看最新状态。")
+    return {"ok": True}
 
 
 @router.post("/desktop/prepare-restart")
@@ -724,6 +774,10 @@ def job_retry(job_id: str):
     row = library.receipt_job(job_id) or db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
     if not row or row["state"] not in {"waiting", "failed"}:
         raise HTTPException(409, "此任务当前不能重试。")
+    if row["kind"] == "install":
+        return enqueue_model_install(**json.loads(row["payload"]))
+    if row["kind"] == "component":
+        return install_component(json.loads(row["payload"])["group"])
     if row["kind"] == "video":
         cid = json.loads(row["payload"])["id"]
         if not db.one("SELECT 1 FROM contents WHERE id=?", (cid,)):
@@ -762,7 +816,10 @@ def job_retry(job_id: str):
             if not changed:
                 raise HTTPException(409, "任务状态已变化。")
             return {"job_id": job_id}
-        return {"job_id": jobs.enqueue(connection, row["kind"], json.loads(row["payload"]), row["dedupe"])}
+        payload = json.loads(row["payload"])
+        if row["kind"] in {"process", "monitor"}:
+            payload["manual"] = True
+        return {"job_id": jobs.enqueue(connection, row["kind"], payload, row["dedupe"])}
 
 
 @router.get("/components")
@@ -770,11 +827,40 @@ def component_status():
     return components.status()
 
 
+@router.get("/settings/components")
+def component_settings():
+    tasks = {}
+    for task in db.rows("""SELECT kind,payload,id,state,step,error FROM jobs
+                          WHERE kind IN ('component','install')
+                          ORDER BY state IN ('queued','running','waiting') DESC, created DESC, rowid DESC"""):
+        payload = json.loads(task.pop("payload"))
+        model = task.pop("kind") == "install"
+        key = payload.get("model" if model else "group")
+        if key == "driver":
+            key = "capture"
+        if key:
+            tasks.setdefault("verify:" + key if model and not payload.get("activate", True) else key, task)
+    return {"runtimes": components.status(), "tasks": tasks}
+
+
+@router.post("/settings/components/detect")
+def detect_components():
+    components.resume_ready()
+    speech.resume_ready()
+    return {**component_settings(), "asr": asr()}
+
+
 @router.post("/components/{group}/install", status_code=202)
 def install_component(group: Literal["asr", "driver", "capture"]):
     if group == "driver":
         group = "capture"
-    return {"job_id": jobs.submit("component", {"group": group}, "component:" + group)}
+    with db.connect(write=True) as connection:
+        if group == "capture":
+            old_job = connection.execute("""SELECT id FROM jobs WHERE dedupe='component:driver'
+                AND state IN ('queued','running','waiting')""").fetchone()
+            if old_job:
+                return {"job_id": old_job["id"]}
+        return {"job_id": jobs.enqueue(connection, "component", {"group": group}, "component:" + group)}
 
 
 @router.get("/settings/asr")
@@ -795,11 +881,25 @@ def asr_preferences(body: ASRPreferences):
 
 class ASRInstall(BaseModel):
     model: Literal["large-v3-turbo", "small"]
+    activate: bool = Field(default=True, strict=True)
+    allow_download: bool = Field(default=True, strict=True)
 
 
 @router.post("/settings/asr/install", status_code=202)
 def install(body: ASRInstall):
-    return {"job_id": jobs.submit("install", body.model_dump(), "install")}
+    return enqueue_model_install(**body.model_dump())
+
+
+def enqueue_model_install(model, activate=True, allow_download=True):
+    with db.connect(write=True) as connection:
+        old_job = connection.execute("""SELECT id FROM jobs WHERE dedupe='install'
+            AND state IN ('queued','running','waiting') AND json_extract(payload,'$.model')=?""",
+            (model,)).fetchone() if activate else None
+        payload = {"model": model, "activate": activate, "allow_download": activate and allow_download}
+        dedupe = ("install:" if activate else "verify:") + model
+        job_id = old_job["id"] if old_job else jobs.enqueue(
+            connection, "install", payload, dedupe)
+    return {"job_id": job_id}
 
 
 @router.post("/settings/asr/transcribe", status_code=202)

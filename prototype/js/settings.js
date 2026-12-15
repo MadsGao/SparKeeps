@@ -1,4 +1,4 @@
-// 设置：外观、账号连接、模型、视频缓存、接入 Agent
+// 设置：外观、账号连接、模型、组件、视频缓存、接入 Agent
 function swatches(key) {
   const cur = S.get("colors", {})[key];
   return `<div class="sws">${PRESETS[key].map((c, i) => `<button class="sw${(cur ? cur === c : i === 0) ? " on" : ""}" style="background:${c}" title="${c}" onclick="setColor('${key}', ${i ? `'${c}'` : "null"})"></button>`).join("")}
@@ -9,12 +9,103 @@ const row = (label, desc, ctl) => `<div class="srow"><div><b>${label}</b>${desc 
 const toggle = (on, js) => `<button class="switch${on ? " on" : ""}" onclick="${js}" role="switch" aria-checked="${on}"><i></i></button>`;
 
 function pageSettings() {
-  renderTop('<div class="crumb"><b>设置</b></div>');
+  $("#topbar").replaceChildren();
   const pref = S.get("theme-pref", null);
   const { accounts, asr, llm = {}, video } = D.settings;
   if (!accounts) return '<div class="page set muted">正在读取设置…</div>';
   const deepseek = !llm.base || /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(llm.base);
   return `<div class="page set">
+    <div class="settings-group"><h2 class="serif">外观与阅读</h2><div class="settings-surface">
+    <section class="sgroup"><h3>外观</h3>
+      ${row("跟随系统外观", "", `<button id="follow-system-theme" class="switch${pref ? "" : " on"}" role="switch" aria-label="跟随系统外观" aria-checked="${!pref}" onclick="setTheme(this.getAttribute('aria-checked') === 'true' ? theme() : null)"><i></i></button>`)}
+      ${row("沉浸氛围", "在沉浸模式和研究页顶部，用模糊后的封面色调做背景", toggle(S.get("ambient", true), "S.set('ambient', !S.get('ambient', true)); render()"))}
+      ${row("我的观点", "批注、高亮、观点卡片和收藏，也是灵感库的品牌色", swatches("accent"))}
+      ${row("AI 推论", "摘要、AI 归纳的观点和 Agent 建议", swatches("ai"))}
+      <div class="preview-box"><p>先说结论：<span class="mine-hl">AI 能替代的是“平均水平的内容”</span>。</p><div class="ai-sec"><header><span class="ai-badge">核心观点</span></header><p>AI 替代的是平均水平的内容，独特经历难以被替代。</p></div><div class="note linked"><header><span>关联笔记</span></header><p>这句可以直接做下一期的开头。</p></div></div>
+    </section>
+
+    <section class="sgroup" id="reading-settings"><h3>阅读</h3>
+      ${row("自动标为已读", "文稿、图集或视频达到所选进度时，自动从待阅中移除。", `
+        <div class="seg glass">${[50, 70, 90].map((percent) => `
+          <button class="${D.settings.reading.percent === percent ? "on" : ""}"
+            aria-pressed="${D.settings.reading.percent === percent}" onclick="saveReadingSetting(${percent})">${percent}%</button>`).join("")}</div>`)}
+    </section>
+
+    </div></div>
+    <div class="settings-group"><h2 class="serif">账号连接</h2><div class="settings-surface">
+    <section class="sgroup" id="account-connections"><h3>平台账号</h3>
+      <p class="sdesc">「账号登录」用于监测作品，建议使用小号登录。「创作者中心」用于读取自己的创作数据。两个入口独立保存登录状态。</p>
+      <div class="acc panel" role="region" aria-label="账号连接表格" tabindex="0"><div class="acc-row acc-head"><span>平台</span><span>账号登录</span><span></span><span>创作者中心</span><span></span></div>
+        ${PFS.map((id) => id === "x" ? xAccountRow() : `<div class="acc-row"><span class="acc-pf">${pfIcon(PLATFORM[id])}${PLATFORM[id]}</span>
+          ${["scout", "owner"].map((role) => accountCell(accounts, id, role)).join("")}</div>`).join("")}</div>
+      ${!accounts.youtube_oauth ? '<p class="muted">YouTube 创作者中心需要先配置 Google 桌面 OAuth 应用。</p>' : ""}
+      <div id="account-progress" aria-live="polite"></div>
+    </section>
+    </div></div>
+    <section class="settings-group component-settings" id="local-transcription" aria-labelledby="component-title">
+      <header class="component-settings-head">
+        <h2 class="serif" id="component-title">本机组件</h2>
+        <button class="btn sm" id="component-detect" onclick="run(() => refreshComponentSettings(true))">重新检测</button>
+      </header>
+      <div class="settings-surface"><div class="sgroup">
+        <p id="component-summary" class="sdesc" role="status"></p>
+        <div id="component-inventory">
+        <section class="component-feature" aria-labelledby="capture-title">
+          <div class="component-feature-heading"><h4 id="capture-title">网页采集</h4><span id="capture-status"></span></div>
+          <p>读取作品网页中的正文和配图。</p>
+          <dl class="component-list" id="capture-details"></dl>
+          <div class="component-controls">
+            <button class="btn sm" id="capture-component-action" hidden onclick="run(() => manageComponent('capture'))"></button>
+            <div id="capture-progress" class="component-progress" role="status"></div>
+          </div>
+          <p class="component-note">X 网页登录和部分登录后的读取会使用本机 Chrome，登录资料单独保存。</p>
+        </section>
+        <section class="component-feature" aria-labelledby="transcription-title">
+          <div class="component-feature-heading"><h4 id="transcription-title">音视频转文字</h4><span id="transcription-status"></span></div>
+          <p>没有可用字幕时，在这台 Mac 上把语音转成文字。</p>
+          <dl class="component-list" id="speech-engine-details"></dl>
+          <fieldset class="speech-models">
+            <legend>转写模型 <span>必备 · 二选一</span></legend>
+            <p id="speech-current"></p>
+            <div class="speech-model-options">${Object.entries(speechModelLabels).map(([name, [label, description]]) => `
+              <label class="speech-model-option">
+                <input type="radio" name="speech-model" value="${name}" onchange="selectSpeechModel(this)"
+                  aria-labelledby="speech-label-${name} speech-name-${name}" aria-describedby="speech-description-${name} speech-state-${name}">
+                <span><b id="speech-label-${name}">${label}</b><small id="speech-name-${name}">Whisper ${name}</small>
+                  <span id="speech-description-${name}">${description}</span>
+                  <span id="speech-state-${name}"></span></span>
+              </label>`).join("")}</div>
+            <div class="component-controls speech-model-actions">
+              <button class="btn primary" id="speech-model-action" onclick="run(() => manageComponent('model'))" disabled>切换使用</button>
+              <div id="speech-model-progress" class="component-progress" role="status"></div>
+            </div>
+          </fieldset>
+          <div class="component-file">
+            <div class="component-controls">
+              <button class="btn sm" id="speech-verify-action" onclick="run(() => manageComponent('verify'))" disabled>验证当前模型</button>
+              <button class="btn sm" id="speech-file-action" onclick="document.getElementById('speech-file').click()">转写本地文件</button>
+              <input hidden id="speech-file" type="file" accept="audio/*,video/*" onchange="transcribeFile(this)">
+              <div id="speech-verify-progress" class="component-progress" role="status"></div>
+            </div>
+            <div id="asr-progress" role="status"></div>
+          </div>
+        </section>
+        <details class="component-details">
+          <summary>查看诊断信息</summary>
+          <dl id="component-diagnostics"></dl>
+        </details>
+      </div></div></div>
+    </section>
+
+    <div class="settings-group"><h2 class="serif">视频与存储</h2><div class="settings-surface">
+    ${videoSettingsSection(video, asr.auto_transcribe_monitored)}
+    <section class="sgroup"><h3>内容导出</h3>
+      ${row("导出", "选择要打包的内容", `<select class="btn" id="export-range" aria-label="导出范围">
+        <option value="all">全部内容</option><option value="today">内容库</option><option value="assets">我的素材</option></select>
+        <button class="btn" onclick="exportContent('markdown')">导出 Markdown</button><button class="btn" onclick="exportContent('json')">导出 JSON</button>`)}
+    </section>
+
+    </div></div>
     <div class="settings-group"><h2 class="serif">AI 与助理</h2><div class="settings-surface">
     <section class="sgroup" id="model-settings"><h3>默认 AI 模型</h3>
       <p class="sdesc">写简介、整理文稿、翻译、生成摘要和提炼观点默认使用此模型。Iris 对话也会跟随设置，可在对话框中单独切换。</p>
@@ -40,33 +131,7 @@ function pageSettings() {
       ${row('<span data-iris-name>' + esc(irisProfile.name) + '</span>', "名字、形象与动作实验室", '<button class="btn" onclick="run(editIrisLook)">编辑形象</button>')}</section>
 
     </div></div>
-    <div class="settings-group"><h2 class="serif">外观与阅读</h2><div class="settings-surface">
-    <section class="sgroup"><h3>外观</h3>
-      ${row("主题", "默认跟随系统", `<div class="seg glass">${[[null, "跟随系统"], ["light", "浅色"], ["dark", "深色"]].map(([k, l]) => `<button data-theme-choice="${k || ""}" aria-pressed="${pref === k}" class="${pref === k ? "on" : ""}" onclick='setTheme(${JSON.stringify(k)})'>${l}</button>`).join("")}</div>`)}
-      ${row("沉浸氛围", "在沉浸模式和研究页顶部，用模糊后的封面色调做背景", toggle(S.get("ambient", true), "S.set('ambient', !S.get('ambient', true)); render()"))}
-      ${row("我的观点", "批注、高亮、观点卡片和收藏，也是灵感库的品牌色", swatches("accent"))}
-      ${row("AI 推论", "摘要、AI 归纳的观点和 Agent 建议", swatches("ai"))}
-      <div class="preview-box"><p>先说结论：<span class="mine-hl">AI 能替代的是“平均水平的内容”</span>。</p><div class="ai-sec"><header><span class="ai-badge">核心观点</span></header><p>AI 替代的是平均水平的内容，独特经历难以被替代。</p></div><div class="note linked"><header><span>关联笔记</span></header><p>这句可以直接做下一期的开头。</p></div></div>
-    </section>
-
-    <section class="sgroup" id="reading-settings"><h3>阅读</h3>
-      ${row("自动标为已读", "文稿、图集或视频达到所选进度时，自动从待阅中移除。", `
-        <div class="seg glass">${[50, 70, 90].map((percent) => `
-          <button class="${D.settings.reading.percent === percent ? "on" : ""}"
-            aria-pressed="${D.settings.reading.percent === percent}" onclick="saveReadingSetting(${percent})">${percent}%</button>`).join("")}</div>`)}
-    </section>
-
-    </div></div>
-    <div class="settings-group"><h2 class="serif">账号与接入</h2><div class="settings-surface">
-    <section class="sgroup" id="account-connections"><h3>账号连接</h3>
-      <p class="sdesc">「账号登录」用于监测作品，建议使用小号登录。「创作者中心」用于读取自己的创作数据。两个入口独立保存登录状态。</p>
-      <div class="acc panel" role="region" aria-label="账号连接表格" tabindex="0"><div class="acc-row acc-head"><span>平台</span><span>账号登录</span><span></span><span>创作者中心</span><span></span></div>
-        ${PFS.map((id) => id === "x" ? xAccountRow() : `<div class="acc-row"><span class="acc-pf">${pfIcon(PLATFORM[id])}${PLATFORM[id]}</span>
-          ${["scout", "owner"].map((role) => accountCell(accounts, id, role)).join("")}</div>`).join("")}</div>
-      ${!accounts.youtube_oauth ? '<p class="muted">YouTube 创作者中心需要先配置 Google 桌面 OAuth 应用。</p>' : ""}
-      <div id="account-progress" aria-live="polite"></div>
-    </section>
-
+    <div class="settings-group"><h2 class="serif">高级接入</h2><div class="settings-surface">
     <section class="sgroup" id="douyin-cli"><header class="agent-section-head"><h3>抖音 CLI 授权</h3>
       <button class="btn sm" onclick="run(openDouyinAuth)">管理授权</button></header>
       <p class="sdesc">让 Iris 把你今天在抖音点赞或收藏的视频收进灵感库。自动收录可在 Iris 的「例行任务」中开启。</p></section>
@@ -75,27 +140,6 @@ function pageSettings() {
       <div class="panel">${connectedAgentRows()}</div>
     </section>
     </div></div>
-    <div class="settings-group" id="subscription-settings"><h2 class="serif">订阅设置</h2><div class="settings-surface">
-      <section class="sgroup"><h3>订阅来源</h3><p class="sdesc">在博主时间线查看已订阅的创作者与新帖子。</p><a class="btn sm" href="#/creators">去时间线</a></section>
-    </div></div>
-    <div class="settings-group"><h2 class="serif">视频与存储</h2><div class="settings-surface">
-    ${videoSettingsSection(video, asr.auto_transcribe_monitored)}
-    <section class="sgroup" id="local-transcription"><h3>本地转写</h3>
-      ${row(asr.ready ? "这台 Mac 可以转写" : "启用本地转写", `芯片 ${asr.chip} · FFmpeg ${asr.ffmpeg ? "可用" : "待安装"} · MLX ${asr.engine ? "可用" : "待安装"}`,
-        `<select class="btn" id="asr-model" aria-label="本地模型">${asr.models.map((model) => `<option value="${model.name}" ${asr.ready === model.name ? "selected" : ""}>Whisper ${model.name} · ${model.installed ? "已下载" : (model.bytes / 1e9).toFixed(2) + " GB"}</option>`).join("")}</select>
-        <button class="btn primary" onclick="installAsr()" ${asr.ffmpeg ? "" : "disabled"}>${asr.ready ? "验证转写能力" : "启用本地转写"}</button>`)}
-      ${row("转写本地音视频", "选择本机文件", '<input aria-label="转写本地音视频" type="file" accept="audio/*,video/*" onchange="transcribeFile(this)">')}
-      <div id="asr-progress"></div>
-    </section>
-
-    <section class="sgroup"><h3>内容导出</h3>
-      ${row("导出", "选择要打包的内容", `<select class="btn" id="export-range" aria-label="导出范围">
-        <option value="all">全部内容</option><option value="today">内容库</option><option value="assets">我的素材</option></select>
-        <button class="btn" onclick="exportContent('markdown')">导出 Markdown</button><button class="btn" onclick="exportContent('json')">导出 JSON</button>`)}
-    </section>
-
-    </div></div>
-
   </div>`;
 }
 function xAccountRow() {
@@ -162,32 +206,237 @@ async function saveMonitorTranscription(button) {
   button.disabled = false;
 }
 
-function installAsr() {
-  run(async () => {
-    const model = $("#asr-model").value;
-    if (!await chooseComponent("asr", model)) return;
-    const result = await request("/settings/asr/install", "POST", { model });
-    showAsrJob(result.job_id, model);
-  });
+const componentLabels = {browser: "采集浏览器", driver: "浏览器驱动", asr: "语音识别引擎", ffmpeg: "音视频处理工具"};
+const speechModelLabels = {
+  small: ["轻量模型", "体积较小，适合日常转写。"],
+  "large-v3-turbo": ["高精度模型", "适合复杂语音，占用空间更大。"],
+};
+const componentStates = {
+  ready: "已就绪", unavailable: "缺失", missing: "未下载", damaged: "需要修复",
+  outdated: "已有旧版，需更新", incompatible: "设备或版本不兼容",
+};
+let detectingComponents = false;
+let componentRefresh = 0;
+let speechModelDraft;
+const startingComponents = new Set();
+
+function setComponentText(id, text) {
+  const element = $(id);
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function paintComponentProgress(id, task, items = [], result = "") {
+  const progress = $(id);
+  const pending = pendingComponent(task);
+  const downloads = items.filter(item => !item.installed);
+  const bytes = downloads.reduce((total, item) => total + item.bytes, 0);
+  const downloaded = downloads.reduce((total, item) => total + item.downloaded, 0);
+  const message = pending ? task.state === "queued" ? task.error || "排队中" :
+    task.step || "正在检查文件…" : task?.state === "failed" ? task.error || "处理失败，请重试。" : result;
+  const html = (pending && bytes ? `<progress max="${bytes}" ${downloaded ? `value="${downloaded}"` : ""} aria-label="下载进度"></progress>` : "") +
+    (message ? `<span>${esc(message)}</span>` : "");
+  if (progress.componentMarkup !== html) {
+    progress.innerHTML = html;
+    progress.componentMarkup = html;
+  }
+}
+
+function componentDetail(key, item) {
+  const state = item?.state || "ready";
+  return `<div><dt>${componentLabels[key]} <small>必备</small></dt>
+    <dd data-ready="${state === "ready"}">${esc(componentStates[state] || "待检测")}</dd></div>`;
+}
+
+function featureStatus(id, issue) {
+  $(id).dataset.ready = String(!issue);
+  setComponentText(id, issue || "已就绪");
+}
+
+function paintDiagnostics(runtimes, asr) {
+  const rows = [
+    ["采集浏览器", "Chrome for Testing", runtimes.browser],
+    ["浏览器驱动", "Playwright", runtimes.driver],
+    ["语音识别引擎", "MLX", runtimes.asr],
+    ["音视频处理工具", "FFmpeg", {state: asr.ffmpeg ? "ready" : "unavailable"}],
+    ...asr.models.map(model => [speechModelLabels[model.name][0], "Whisper " + model.name, model]),
+  ];
+  $("#component-diagnostics").innerHTML = rows.map(([label, name, item]) => {
+    const info = [name, item?.version, item ? componentStates[item.state] : "由当前环境提供",
+      item?.reused && "已复用本机文件", item?.needs_verification && "待验证"].filter(Boolean);
+    return `<div><dt>${label}</dt><dd>${esc(info.join(" · "))}</dd></div>`;
+  }).join("");
+}
+
+function paintCaptureSettings(runtimes, task) {
+  const installed = componentGroups.capture.map(key => runtimes[key]).filter(Boolean);
+  const missing = componentGroups.capture.filter(key => runtimes[key] && !runtimes[key].installed);
+  const incompatible = installed.some(item => item.state === "incompatible");
+  const button = $("#capture-component-action");
+  const bytes = componentDownloadSize(installed);
+  button.hidden = !missing.length || incompatible;
+  button.disabled = startingComponents.has("capture") || pendingComponent(task);
+  const operation = installed.some(item => item.state === "damaged") ? "修复" :
+    installed.some(item => item.state === "outdated") ? "更新" : "安装";
+  const failed = task?.state === "failed";
+  const verb = failed ? "重试" + operation : operation + "采集组件";
+  button.textContent = button.disabled ? "正在处理…" : verb + (bytes ? " · " + componentSize(bytes) : "");
+  const issue = incompatible ? "不兼容" : button.disabled ? "处理中" : failed ? operation + "失败" : "需" + operation;
+  featureStatus("#capture-status", missing.length ? issue : "");
+  $("#capture-details").innerHTML = ["browser", "driver"].map(key => componentDetail(key, runtimes[key])).join("");
+  paintComponentProgress("#capture-progress", missing.length ? task : null, installed);
+  if (!missing.length) return "";
+  const names = missing.length === 2 ? "采集浏览器和驱动" : componentLabels[missing[0]];
+  return incompatible || button.disabled || failed ? names + issue : "网页采集需" + operation + names;
+}
+
+function paintSpeechSettings(runtimes, tasks, asr) {
+  const runtime = runtimes.asr;
+  const canPrepare = asr.supported && asr.ffmpeg && (asr.engine || (runtime && runtime.state !== "incompatible"));
+  const modelTask = asr.models.map(model => tasks[model.name]).find(pendingComponent);
+  const selected = asr.models.find(model => model.name === speechModelDraft) ||
+    asr.models.find(model => model.name === asr.ready) ||
+    asr.models.find(model => model.state === "ready") || asr.models[0];
+  for (const model of asr.models) {
+    const radio = $(`input[name="speech-model"][value="${model.name}"]`);
+    radio.checked = model.name === selected.name;
+    const bytes = componentDownloadSize([model]);
+    const active = model.name === asr.ready;
+    const optional = asr.ready && !active;
+    const state = model.installed ? (model.needs_verification ? "已安装，待验证" : "已安装") : componentStates[model.state];
+    setComponentText("#speech-state-" + model.name, [active ? "正在使用" : optional && "可选", state,
+      model.state !== "incompatible" && !model.installed && (bytes ? componentSize(bytes) : "待校验已有文件"),
+    ].filter(Boolean).join(" · "));
+  }
+  setComponentText("#speech-current", asr.ready ? "已满足转写要求，无需再下载其他模型。" :
+    asr.models.some(model => model.installed) ? "已安装的模型可直接选择，无需重复下载。" : "选择一款即可，无需同时安装。");
+  $("#speech-engine-details").innerHTML = componentDetail("asr", runtime || {state: asr.engine ? "ready" : "unavailable"}) +
+    componentDetail("ffmpeg", {state: asr.ffmpeg ? "ready" : "unavailable"});
+  $(".component-file").hidden = !asr.ready;
+  const dependencies = [runtime, selected].filter(Boolean);
+  const complete = dependencies.every(item => item.installed);
+  const bytes = componentDownloadSize(dependencies);
+  const action = $("#speech-model-action");
+  const busy = startingComponents.has("model") || Boolean(modelTask);
+  action.hidden = selected.name === asr.ready && !busy;
+  action.disabled = !canPrepare || busy || selected.name === asr.ready || selected.state === "incompatible";
+  const install = !asr.engine ? selected.installed ? "安装引擎并使用" : "安装引擎和模型" : "下载并使用";
+  action.textContent = busy ? "正在处理…" : selected.name === asr.ready ? "正在使用" :
+    complete ? "切换使用" : bytes ? install + " · " + componentSize(bytes) : "补全并使用";
+  const currentTask = modelTask || tasks[selected.name];
+  paintComponentProgress("#speech-model-progress", currentTask, dependencies);
+  const verify = $("#speech-verify-action");
+  const verification = tasks["verify:" + asr.ready];
+  verify.disabled = !asr.ready || busy || startingComponents.has("verify") || pendingComponent(verification);
+  paintComponentProgress("#speech-verify-progress", verification, [], verification?.state === "done" && verification.id === verify.dataset.job ? "样片验证通过" : "");
+  const missing = [];
+  if (!asr.supported) missing.push("Apple 芯片支持");
+  if (!asr.ffmpeg) missing.push("音视频处理工具");
+  if (!asr.engine) missing.push("语音识别引擎");
+  if (!asr.models.some(model => model.installed && !model.needs_verification)) missing.push("一款转写模型");
+  featureStatus("#transcription-status", asr.ready ? "" : busy ? "处理中" : canPrepare ? "需配置" : "暂不可用");
+  if (asr.ready) return "";
+  if (busy) return "正在配置音视频转文字";
+  if (!missing.length) return "请为音视频转文字选择一款模型并确认使用";
+  return "音视频转文字需要" + missing.join(missing.length === 2 ? "和" : "、");
+}
+
+function paintComponentSettings() {
+  const {components, asr} = D.settings;
+  if (!$("#component-inventory") || !components || !asr) return;
+  const capture = paintCaptureSettings(components.runtimes, components.tasks.capture);
+  const speech = paintSpeechSettings(components.runtimes, components.tasks, asr);
+  paintDiagnostics(components.runtimes, asr);
+  if (!detectingComponents) {
+    const issues = [capture, speech].filter(Boolean);
+    $("#component-summary").dataset.ready = String(!issues.length);
+    setComponentText("#component-summary", issues.length ? issues.join("。") + "。" :
+      "必备组件已就绪，网页采集和音视频转文字均可用，无需下载。");
+  }
+}
+
+function selectSpeechModel(input) {
+  speechModelDraft = input.value;
+  paintComponentSettings();
+}
+
+async function refreshComponentSettings(detect = false) {
+  const button = $("#component-detect");
+  if (!button || detectingComponents) return;
+  const version = ++componentRefresh;
+  detectingComponents = detect;
+  if (detect) {
+    button.setAttribute("aria-disabled", "true");
+    delete $("#component-summary").dataset.ready;
+    $("#component-summary").textContent = "正在检测本机组件…";
+  }
+  let failure;
+  try {
+    const [inventory, speech] = detect ?
+      [await request("/settings/components/detect", "POST")] :
+      await Promise.all([request("/settings/components"), request("/settings/asr")]);
+    if (version !== componentRefresh || route.name !== "settings") return;
+    const {asr, ...components} = inventory;
+    D.settings.components = components;
+    D.settings.asr = asr || speech;
+  } catch (error) {
+    failure = error;
+    if (!detect) throw error;
+  } finally {
+    if (detect) {
+      detectingComponents = false;
+      button.removeAttribute("aria-disabled");
+    }
+    if (version === componentRefresh && route.name === "settings") {
+      paintComponentSettings();
+      if (failure && detect) {
+        delete $("#component-summary").dataset.ready;
+        $("#component-summary").textContent = "检测失败，请重新检测";
+      }
+    }
+  }
+}
+
+async function manageComponent(action) {
+  if (startingComponents.has(action)) return;
+  const trigger = document.activeElement;
+  const verify = action === "verify";
+  const model = verify ? D.settings.asr.ready : action === "model" ? $("input[name=speech-model]:checked").value : undefined;
+  const group = action === "capture" ? "capture" : "asr";
+  startingComponents.add(action);
+  paintComponentSettings();
+  try {
+    const plan = verify ? {model, allowDownload: false} :
+      await planComponent(group, group === "asr" ? model : undefined, group === "asr");
+    if (!plan) return;
+    const task = await startComponent(group, plan.model, {activate: !verify, allow_download: plan.allowDownload});
+    if (verify && $("#speech-verify-action")) $("#speech-verify-action").dataset.job = task.job_id;
+    await refreshComponentSettings();
+    followJob(task.job_id, refreshComponentSettings.bind(null, false), undefined, {promptForComponents: false});
+  } finally {
+    startingComponents.delete(action);
+    paintComponentSettings();
+    if (trigger instanceof HTMLButtonElement && trigger.isConnected && !trigger.disabled &&
+        document.activeElement === document.body) trigger.focus({preventScroll: true});
+  }
 }
 function transcribeFile(input) {
   run(async () => {
     if (!input.files.length) return;
     const form = new FormData();
     form.append("file", input.files[0]);
+    input.value = "";
     const result = await request("/settings/asr/transcribe", "POST", form);
     showAsrJob(result.job_id);
   });
 }
-function showAsrJob(id, model) {
-  const update = async (job) => {
+function showAsrJob(id) {
+  const update = (job) => {
     const view = $("#asr-progress");
     if (!view) return;
-    const status = model ? (await request("/settings/asr")).models.find((entry) => entry.name === model) : null;
-    view.innerHTML = agentJob(job) + (status && !status.installed ? `<progress value="${status.downloaded}" max="${status.bytes}"></progress>` : "") +
+    view.innerHTML = agentJob(job) +
       (job.result?.segments || []).map((segment) => `<p class="muted">${mmss(segment.start)} ${esc(segment.text)}</p>`).join("");
   };
-  followJob(id, async (job) => { if (model && job.state === "done") await refreshPage(); await update(job); }, update);
+  followJob(id, update, update);
 }
 function chooseApiPreset(select) {
   const base = $("#llm-base");

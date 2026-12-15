@@ -205,7 +205,7 @@ def test_download_failure_restart_scoped_resume(monkeypatch):
         unrelated = jobs.enqueue(c,"process",{})
         c.execute("UPDATE jobs SET state='waiting',error_code='COMPONENT_CAPTURE' WHERE id=?",(receipt,))
         c.execute("UPDATE jobs SET state='waiting',error_code='ASR_NOT_CONFIGURED' WHERE id=?",(unrelated,))
-    manifest = {name:dict(version=components.CFT_PAIR, arch="arm64", tree=components.CFT_TREE)
+    manifest = {name:dict(version=components.CFT_PAIR, arch="arm64", minimum="13.5", tree=components.CFT_TREE)
                 for name in ("driver","browser")}
     monkeypatch.setattr(components,"manifest",manifest)
     installed = set()

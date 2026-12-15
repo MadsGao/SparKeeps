@@ -1,8 +1,34 @@
 let refreshingReleases = false;
 
+function releaseBody(release) {
+  const body = document.createElement("div");
+  // The local service renders Markdown with raw HTML and unsafe URLs disabled.
+  body.innerHTML = release.html;
+  const version = release.version.replace(/^v/i, "");
+  const first = body.firstElementChild;
+  if (first?.matches("h1,h2,h3") && !first.querySelector("a") &&
+      first.textContent.trim().replace(/^灵感库\s*/, "").replace(/^v/i, "") === version) {
+    first.remove();
+  }
+  // Some older releases use a fully bold paragraph for each section heading.
+  for (const line of body.querySelectorAll(":scope > p")) {
+    const bold = line.querySelector(":scope > strong:only-child");
+    if (!bold || bold.textContent !== line.textContent || bold.textContent.length > 36) continue;
+    const title = document.createElement("h2");
+    title.append(...bold.childNodes);
+    line.replaceWith(title);
+  }
+  if (!body.textContent.trim()) body.textContent = "此版本没有附带更新说明。";
+  return body;
+}
+
 function displayReleaseNotes(releases) {
   const reader = $(".log-reader");
   const selected = $(".log-picker").value;
+  const scroll = reader.scrollTop;
+  const timeline = $(".log-dates");
+  const offset = timeline.scrollTop;
+  const focused = timeline.contains(document.activeElement);
   for (const old of reader.querySelectorAll(".github-release")) old.remove();
   const entries = document.createDocumentFragment();
   for (const release of releases) {
@@ -12,14 +38,8 @@ function displayReleaseNotes(releases) {
     article.hidden = true;
     const date = document.createElement("time");
     date.dateTime = release.date;
-    date.textContent = release.date.replaceAll("-", ".") + " · " + release.version;
-    const body = document.createElement("div");
-    const heading = document.createElement("h3");
-    heading.textContent = release.version;
-    body.append(heading);
-    // Rendered by the local service with HTML and unsafe link protocols disabled.
-    body.insertAdjacentHTML("beforeend", release.html);
-    article.append(date, body);
+    article.dataset.version = release.version;
+    article.append(date, releaseBody(release));
     entries.append(article);
   }
   reader.prepend(entries);
@@ -27,6 +47,11 @@ function displayReleaseNotes(releases) {
   $(".log-picker").replaceChildren();
   prepareLogDates(Array.from(reader.children).some(article => article.dataset.update === selected)
     ? selected : latestSupportUpdate());
+  if (selected && $(".log-picker").value === selected) {
+    reader.scrollTop = scroll;
+    timeline.scrollTop = offset;
+    if (focused) timeline.querySelector('[aria-current="true"]')?.focus({preventScroll:true});
+  }
   refreshSupportBadge();
 }
 

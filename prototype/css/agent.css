@@ -139,3 +139,65 @@
 #video-cache-clear { min-width: 120px; gap: 0; }
 #video-cache-clear.confirm-armed { color: var(--down); background: var(--down-soft); }
 #video-cache-clear.confirm-armed::before { content: "确认"; }
+.main:has(.page.set) > .topbar { display: none; }
+.component-settings { scroll-margin-top: 18px; }
+.component-settings-head { margin-bottom: 10px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; }
+.component-feature { margin-top: 20px; padding-top: 19px; border-top: 1px solid var(--hairline-strong); }
+.component-feature-heading { justify-content: space-between; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.component-feature-heading h4 { font-size: 1.125rem; font-weight: 680; line-height: 1.35; }
+.component-feature-heading span, .component-feature p, .component-progress, .component-details dd,
+.speech-models legend span, .speech-model-option small, .speech-model-option > span > span { color: var(--text-2); font-size: .8125rem; }
+.component-feature p { margin: 4px 0 0; line-height: 1.55; }
+.component-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
+.component-controls:has(button[hidden]):not(:has(.component-progress:not(:empty))) { display: none; }
+.component-settings button[hidden], .component-progress:empty { display: none; }
+.component-progress { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 8px; }
+.component-progress progress { width: min(100%, 13rem); accent-color: var(--accent); }
+.component-settings-head h2 { font-size: 21px; margin-left: 4px; }
+.component-settings .sdesc { color: var(--text-1); margin: 6px 0 0; line-height: 1.55; }
+.component-feature-heading span { font-weight: 550; }
+.component-settings :is(#component-summary, .component-feature-heading span)[data-ready]::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; vertical-align: .08em; background: var(--warn); }
+.component-settings :is(#component-summary, .component-feature-heading span)[data-ready="true"]::before { background: var(--up); }
+.component-list { margin: 9px 0; font-size: .875rem; }
+.component-list > div { display: flex; align-items: baseline; gap: 6px; justify-content: space-between; padding: 8px 0; }
+.component-list > div + div { border-top: 1px solid var(--hairline); }
+.component-list dt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.component-list small, .component-list dd { font-size: .8125rem; color: var(--text-2); margin: 0; }
+.component-list dd { text-align: right; }
+.component-list dd[data-ready="true"]::before { content: "✓"; margin-right: 7px; color: var(--up); font-weight: 650; }
+.component-list dd[data-ready="false"] { color: var(--text-1); font-weight: 550; }
+.component-feature .component-note { margin-top: 9px; }
+.component-details { margin-top: 17px; padding-top: 12px; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; }
+.component-details summary { width: fit-content; max-width: 100%; min-height: 28px; padding: 4px 0; cursor: pointer; font-size: .8125rem; color: var(--text-2); }
+.component-details summary:hover { color: var(--text-1); }
+.component-details dl { margin: 6px 0 0; font-size: .8125rem; }
+.component-details dl div { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 0; }
+.component-details dt { min-width: 9rem; }
+.component-details dd { margin: 0; }
+.speech-models { margin: 14px 0 0; padding: 0; border: 0; min-inline-size: 0; }
+.speech-models legend { padding: 0; font-size: .9375rem; font-weight: 650; }
+.speech-models legend span { font-weight: 400; margin-inline-start: 6px; }
+.speech-models #speech-current { margin-bottom: 8px; }
+.speech-model-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.speech-model-option { display: flex; align-items: flex-start; gap: 8px; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--hairline-strong); border-radius: 10px; cursor: pointer; }
+.speech-model-option:hover { background: var(--surface-2); }
+.speech-model-option:has(input:checked) { border-color: var(--text-2); background: var(--surface-2); }
+.speech-model-option > input { flex: none; inline-size: 16px; block-size: 16px; margin: 3px 0 0; appearance: auto; accent-color: var(--primary-bg); }
+.speech-model-option > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0; }
+.speech-model-option b { font-size: .875rem; }
+.speech-model-option small { overflow-wrap: anywhere; }
+.speech-model-option > span > span { flex-basis: 100%; line-height: 1.5; }
+.component-file { padding-top: 5px; }
+.component-file input[hidden] { display: none; }
+.component-file #asr-progress .muted { color: var(--text-2); }
+.component-settings .btn:disabled, .component-settings .btn[aria-disabled="true"] { opacity: .64; cursor: default; }
+.component-settings :is(button, summary, input[type="file"]):focus-visible, .speech-model-option:has(input:focus-visible) { outline: 2px solid var(--text-1); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .component-settings .btn { transition: none; }
+}
+@media (max-width: 620px) {
+  .speech-model-options { grid-template-columns: minmax(0, 1fr); }
+  .speech-model-option small { flex-basis: 100%; }
+  .component-file .log { grid-template-columns: 22px minmax(0, 1fr); padding-inline: 0; overflow-wrap: anywhere; }
+  .component-file .log time, .component-file .log button { grid-column: 2; justify-self: start; }
+}

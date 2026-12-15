@@ -250,3 +250,22 @@ def test_cover_deleted_during_download_does_not_request_again(monkeypatch):
     monkeypatch.setattr(platforms, "douyin_page", lambda *_: pytest.fail("retried"))
     asyncio.run(covers.fetch(job, {"id": cid}))
     assert api.job_detail(job)["error_code"] == "REMOVED"
+
+
+def test_task_center_queue_cancel_and_history():
+    first = jobs.submit("monitor", {"id": "author"}, "monitor:author")
+    with db.connect(write=True) as conn:
+        conn.execute("UPDATE jobs SET state='done' WHERE id=?", (first,))
+    assert api.recent_jobs()[0]["title"] == "作者"
+    second = jobs.submit("monitor", {"id": "author", "manual": True}, "monitor:author")
+    assert api.recent_jobs() == []
+    row, = api.active_jobs()
+    assert row["can_cancel"] and row["manual"] and "payload" not in row
+    api.cancel_queued_job(second)
+    assert not api.active_jobs() and not jobs.claim(["monitor"])
+    third = jobs.submit("monitor", {"id": "author"}, "monitor:author")
+    assert jobs.claim(["monitor"])["id"] == third
+    with pytest.raises(HTTPException) as conflict:
+        api.cancel_queued_job(third)
+    assert conflict.value.status_code == 409
+    assert api.active_jobs()[0]["state"] == "running"

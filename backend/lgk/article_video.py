@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 from tempfile import NamedTemporaryFile
@@ -32,7 +33,7 @@ async def transcribe(job_id, payload):
     url = clip(payload["id"], payload["index"])
     if clip_key(payload["id"], url) != payload["key"] or urlsplit(url).hostname != "video.twimg.com" or urlsplit(url).scheme != "https":
         raise jobs.JobError("VIDEO_CHANGED", "视频来源已变更，请重新打开文章。")
-    model = speech.verified_model()
+    model = await asyncio.to_thread(speech.verified_model)
     if not model:
         raise jobs.JobError("ASR_NOT_CONFIGURED", "请先在设置中启用本地转写。", wait=True)
     jobs.progress(job_id, "读取内嵌视频")

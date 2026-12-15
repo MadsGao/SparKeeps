@@ -77,10 +77,13 @@ def insert_content(connection, data, creator_id=None, historical=False):
     return stored["id"], False
 
 
-def enqueue_content(connection, kind, content_id):
+def enqueue_content(connection, kind, content_id, *, manual=False):
     if kind != "monitor":
         jobs.require_content(connection, content_id)
-    return jobs.enqueue(connection, kind, {"id": content_id}, f"{kind}:{content_id}")
+    payload = {"id": content_id}
+    if kind in {"process", "monitor"}:
+        payload["manual"] = manual
+    return jobs.enqueue(connection, kind, payload, f"{kind}:{content_id}")
 
 
 def canonical_submission_url(url):
@@ -889,7 +892,7 @@ async def process(job_id, payload):
             store_transcript(content_id, "platform", content.get("_subtitle_language"), captions)
         else:
             get(content_id)
-            name = speech.verified_model()
+            name = await asyncio.to_thread(speech.verified_model)
             if name is None:
                 message = ("此视频缺少可用字幕，请启用本地转写。" if speech.available()
                            else "缺少转写引擎或 FFmpeg，请在设置中启用本地转写。")

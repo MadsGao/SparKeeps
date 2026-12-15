@@ -285,6 +285,10 @@
 }
 .creator-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .creator-actions .btn { white-space: nowrap; }
+@media (max-width: 390px) {
+  .creator-portrait-row .avatar { flex: none; }
+  .creator-actions { min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+}
 .creator-origin svg { width: 15px; height: 15px; }
 .creator-membership { position: relative; }
 .creator-membership .btn { transition: transform 140ms ease-out, background-color 140ms; }
@@ -483,13 +487,32 @@ html[data-theme=light] .new-posts { background: #161616; color: white; }
   white-space: nowrap;
 }
 .post-fold:hover::before, .post-fold:focus-visible::before { background: var(--surface-2); }
+.text-post .post-expand { padding-inline: 8px; border-radius: 8px; }
+:root:not([data-pointer-focus]) .text-post .post-link:focus-visible p {
+  text-decoration: underline 2px;
+  text-underline-offset: .18em;
+}
+:root:not([data-pointer-focus]) .text-post .post-fold:focus-visible::before {
+  border-color: transparent;
+  box-shadow: none;
+}
+:root:not([data-pointer-focus]) .text-post .post-fold:focus-visible span {
+  text-decoration: underline 2px;
+  text-underline-offset: .18em;
+}
 @media (max-width: 900px) {
   body:has(#iris-launch:not([hidden])) .post-fold { bottom: calc(var(--iris-float-bottom, 18px) + 68px); }
 }
 @media (max-width: 640px) {
-  .library-posts .stream-post footer {
+  .library-posts .stream-post footer, .stream-post.text-post > .avatar + .post-content footer {
     margin-left: -45px;
     grid-template-columns: 1fr 1fr auto;
+  }
+  .stream-post.text-post footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    justify-content: space-between;
   }
 }
 @media (prefers-reduced-motion: reduce) {
