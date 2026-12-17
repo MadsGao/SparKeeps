@@ -106,6 +106,72 @@ def content_id(platform, url):
     return match[1] if match else None
 
 
+def douyin_work_url(url):
+    """Validate a submitted work or short link and return its canonical URL."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise jobs.JobError("INVALID_CONTENT", "请提供完整的抖音作品链接。") from exc
+    path = parsed.path
+    if (parsed.scheme != "https" or parsed.netloc not in {
+            "www.douyin.com", "douyin.com", "v.douyin.com", "www.iesdouyin.com", "iesdouyin.com"
+    } or len(url) > 4096 or "\\" in url or any(c.isspace() or ord(c) < 32 for c in url)):
+        raise jobs.JobError("INVALID_CONTENT", "请提供完整的抖音作品链接。")
+    has_modal = "modal_id" in parse_qs(parsed.query, keep_blank_values=True)
+    if parsed.netloc == "v.douyin.com":
+        if re.fullmatch(r"/[A-Za-z0-9_-]+/?", path) and not has_modal:
+            return url
+    elif parsed.netloc in {"www.iesdouyin.com", "iesdouyin.com"}:
+        match = re.fullmatch(r"/share/(video|note)/([0-9]+)/?", path)
+        if match and not has_modal:
+            return f"https://www.douyin.com/{match[1]}/{match[2]}"
+    else:
+        match = re.fullmatch(r"/(video|note)/([0-9]+)/?", path)
+        if match and not has_modal:
+            return f"https://www.douyin.com/{match[1]}/{match[2]}"
+        modal = re.fullmatch(
+            r"https://www[.]douyin[.]com/(?:jingxuan|user/(?:self|MS4[A-Za-z0-9_-]+))"
+            r"[?]modal_id=([1-9][0-9]{18})", url,
+        )
+        if modal and int(modal[1]) <= 2**63 - 1:
+            return "https://www.douyin.com/video/" + modal[1]
+    raise jobs.JobError("INVALID_CONTENT", "请提供完整的抖音作品链接，且只含一个有效的作品编号。")
+
+
+async def expand_douyin_work(url):
+    canonical = douyin_work_url(url)
+    if urlsplit(canonical).netloc != "v.douyin.com":
+        return canonical
+    expected = None
+    try:
+        async with httpx.AsyncClient(timeout=12) as client:
+            for _ in range(6):
+                async with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0"}) as response:
+                    check_access(response.status_code)
+                    location = response.headers.get("location")
+                    if not response.is_redirect or not location:
+                        if expected and response.is_success:
+                            return expected
+                        break
+                    try:
+                        url = urljoin(url, location)
+                        canonical = douyin_work_url(url)
+                    except (ValueError, jobs.JobError) as exc:
+                        raise jobs.JobError("LINK_UNAVAILABLE", "抖音分享链接跳转未指向可信的作品页。") from exc
+                    host = urlsplit(url).netloc
+                    if host == "v.douyin.com":
+                        continue
+                    if expected and expected != canonical:
+                        raise jobs.JobError("LINK_UNAVAILABLE", "抖音分享链接跳转的作品编号不一致。")
+                    if host in {"www.iesdouyin.com", "iesdouyin.com"}:
+                        expected = canonical
+                    else:
+                        return canonical
+    except httpx.HTTPError as exc:
+        raise jobs.JobError("LINK_UNAVAILABLE", "分享链接暂时无法打开。", retry=True) from exc
+    raise jobs.JobError("LINK_UNAVAILABLE", "抖音分享链接未跳转到作品页。")
+
+
 def cdn_image(value, domain):
     if not isinstance(value, str):
         return None
@@ -134,6 +200,8 @@ def safe_media(value):
 
 async def expand(url, *, creator_link=False):
     original = identify(url)
+    if original == "douyin" and not creator_link:
+        return await expand_douyin_work(url)
     def resolved(link):
         return content_id(original, link) or (
             creator_link and original == "xhs"
@@ -207,9 +275,12 @@ async def ytdlp(*args):
             raise jobs.JobError("PLATFORM_TEMPORARY", "平台响应超时，稍后重试。", retry=True) from exc
         raise
     detail = stderr.lower()
-    # Only this complete diagnostic identifies the unsupported metadata API.
-    # Never reinterpret a refusal of a page, track, subtitle or media request.
-    if (process.returncode and args[:-1] == ("--skip-download", "--dump-single-json", "--")
+    # This exact extractor diagnostic identifies the detail API failure, not
+    # an access refusal for the page or media. The same lookup runs before
+    # subtitle extraction, so classify it consistently in both commands.
+    metadata_lookup = args[:-1] == ("--skip-download", "--dump-single-json", "--")
+    subtitle_lookup = "--skip-download" in args and "--write-subs" in args and args[-2:-1] == ("--",)
+    if (process.returncode and (metadata_lookup or subtitle_lookup)
             and (match := re.fullmatch(r"https://www[.]douyin[.]com/video/([0-9]+)", args[-1]))):
         prefix = b"[douyin] " + match[1].encode() + b": "
         if detail.splitlines() == [
@@ -218,6 +289,17 @@ async def ytdlp(*args):
         ]:
             jobs.remember_failure("YTDLP_DENIED")
             raise jobs.JobError("PLATFORM_FETCH", "直解接口没有返回作品信息。")
+    if "--write-subs" in args:
+        # yt-dlp identifies an individual subtitle download in this diagnostic.
+        # Still honor access restrictions from any other request in the same run.
+        lines = detail.splitlines()
+        caption_errors = [line for line in lines if b"unable to download video subtitles" in line]
+        if caption_errors:
+            check_download_access(b"\n".join(line for line in lines if line not in caption_errors))
+            if all(b"http error 403" in line for line in caption_errors):
+                raise jobs.JobError("SUBTITLE_FAILED", "平台拒绝了字幕文件读取（403）。")
+            check_download_access(b"\n".join(caption_errors))
+            raise jobs.JobError("SUBTITLE_FAILED", "平台字幕下载失败，请稍后重试。", retry=True)
     check_download_access(detail)
     if process.returncode:
         if any(word in detail for word in (b"timed out", b"http error 5", b"connection reset", b"temporary failure")):
@@ -687,6 +769,8 @@ async def douyin_detail(page, url, key):
         item = (await response.json()).get("aweme_detail") or {}
         if str(item.get("aweme_id")) == key:
             return item
+        if item.get("aweme_id") is not None:
+            raise jobs.JobError("CONTENT_UNAVAILABLE", "抖音页面返回了不同的作品编号。")
     except (BrowserTimeout, ValueError):
         pass
     return {}
@@ -707,6 +791,10 @@ async def douyin_page(url, key):
             await visit(page, url)
         else:
             item = await douyin_detail(page, url, key)
+        landed = urlsplit(page.url)
+        if (landed.scheme != "https" or landed.netloc not in {"www.douyin.com", "douyin.com"}
+                or landed.path.rstrip("/") != ("/note/" if is_note else "/video/") + key):
+            raise jobs.JobError("CONTENT_UNAVAILABLE", "抖音页面跳转到了不同的作品。")
         cover = douyin_cover(item, key)
         author = item.get("author") or {}
         heading = page.locator("h1").first
@@ -836,6 +924,8 @@ async def get_content(url):
         title = result["title"]
     if platform == "bilibili" and str(result.get("id", "")).startswith("BV"):
         key = result["id"]
+    if platform == "douyin" and result.get("id") is not None and str(result["id"]) != key:
+        raise jobs.JobError("CONTENT_UNAVAILABLE", "抖音解析器返回了不同的作品编号。")
     avatar = safe_media(result.get("uploader_avatar") or result.get("channel_avatar"))
     if not avatar and platform in {"bilibili", "youtube"}:
         avatar = await public_video_avatar(platform, key)
@@ -1231,27 +1321,45 @@ def playback_granted(platform, key):
         WHERE c.platform='douyin' AND c.external_id=?""", (key,)))
 
 
-async def douyin_tracks(content, *, download=False):
-    key = content["external_id"]
-    url = "https://www.douyin.com/video/" + key
+async def douyin_tracks(content, *, download=False, audio_only=False):
+    key = content.get("external_id") or content_id("douyin", content.get("url", ""))
     source = urlsplit(content["url"])
     if (content["platform"] != "douyin" or not isinstance(key, str) or not re.fullmatch("[0-9]+", key)
             or source.scheme != "https" or source.netloc not in {"www.douyin.com", "douyin.com", "www.iesdouyin.com"}
             or source.path.rstrip("/") not in {"/video/" + key, "/share/video/" + key}):
         raise jobs.JobError("INVALID_CONTENT", "请使用抖音公开视频的完整作品链接。")
 
+    url = "https://www.douyin.com/video/" + key
+
     async def read(page):
         item = await douyin_detail(page, url, key)
         await check_dialog(page)
-        if (str(item.get("aweme_id")) != key or urlsplit(page.url).hostname != "www.douyin.com"
-                or urlsplit(page.url).path != "/video/" + key):
+        landed = urlsplit(page.url)
+        if (landed.scheme != "https" or landed.hostname != "www.douyin.com"
+                or landed.path.rstrip("/") != "/video/" + key):
             raise jobs.JobError("CONTENT_UNAVAILABLE", "作品页没有返回匹配的视频详情。")
         await page.locator("h1").first.wait_for(timeout=12000)
         await check_dialog(page)
+        detail_matches = str(item.get("aweme_id")) == key
+        if not detail_matches:
+            rendered_media = await page.locator("video").evaluate_all("""videos => videos
+                .filter(video => video.clientWidth && video.clientHeight)
+                .map(video => video.currentSrc || video.src)
+                .find(src => typeof src === 'string' && src.startsWith('https://')) || null""")
+            if not isinstance(rendered_media, str) or not re.fullmatch(
+                    r"https://[a-zA-Z0-9.-]+[.]douyinvod[.]com/\S+", rendered_media):
+                raise jobs.JobError("CONTENT_UNAVAILABLE", "作品页没有返回匹配的视频详情或公开媒体。")
+            content["_douyin_rendered_media"] = rendered_media
+            if audio_only:
+                return None
+            if download:
+                raise jobs.JobError("MEDIA_UNAVAILABLE", "作品详情不可用，无法确认可下载的视频权限。")
         if download:
             return douyin_media_urls(item)
         # Remember only this matched public work's audio for the current job.
-        content["_douyin_audio"] = douyin_audio(item)
+        content["_douyin_audio"] = douyin_audio(item) if detail_matches else None
+        if audio_only:
+            return content["_douyin_audio"]
         tracks = await page.evaluate("""() => {
             const v = Array.from(document.querySelectorAll('video')).filter(v => v.clientWidth && v.clientHeight)
                 .sort((a,b) => b.clientWidth*b.clientHeight - a.clientWidth*a.clientHeight)[0];
@@ -1400,7 +1508,8 @@ async def prepare_video(job_id, content, *, audio_only=False):
             raise jobs.JobError("CACHE_CONFLICT", "视频缓存位置异常。")
         if transfer and media.exists() and not video_downloads.cached(content):
             raise jobs.JobError("CACHE_CONFLICT", "本地文件已存在，未覆盖。")
-        if media.is_file() and media.stat().st_size and await asyncio.to_thread(usable_track, media, audio_only):
+        cached = video_downloads.cached(content) if audio_only else media
+        if cached and cached.is_file() and cached.stat().st_size and await asyncio.to_thread(usable_track, cached, audio_only):
             return media
         if audio_only:
             legacy = media.with_name("audio.m4a")
@@ -1435,39 +1544,37 @@ async def prepare_media(job_id, content, folder, audio_only):
     jobs.progress(job_id, "获取音轨" if audio_only else "获取视频")
     douyin = content["platform"] == "douyin"
     browser = douyin and content.get("capture_mode") == "browser"
-    if audio_only and douyin and content.get("_douyin_audio"):
-        jobs.progress(job_id, "获取独立音轨")
-        path = await download_video(content["_douyin_audio"], content["url"], folder, audio=True)
-        if not await asyncio.to_thread(usable_track, path, True):
-            raise jobs.JobError("AUDIO_DECODE", "独立音轨无法解码。")
-        return path
-    if audio_only and not browser:
-        try:
-            return await independent_audio(content, folder)
-        except jobs.JobError as exc:
-            if exc.code == "PLATFORM_FETCH" and content["platform"] in {"douyin", "xhs", "x"}:
-                return await browser_media(content, folder, smallest=True)
-            if exc.code != "NO_FORMAT":
-                raise
-        jobs.progress(job_id, "从临时视频提取声音")
+    if audio_only:
+        if not browser and not (douyin and content.get("_douyin_audio")):
+            try:
+                return await independent_audio(content, folder)
+            except jobs.JobError as exc:
+                if exc.code not in {"NO_FORMAT", "PLATFORM_FETCH"}:
+                    raise
+                if not douyin or "_douyin_audio" in content:
+                    raise
+        if douyin:
+            url = content.get("_douyin_audio")
+            if "_douyin_audio" not in content:
+                url = await douyin_tracks(content, audio_only=True)
+            if url:
+                jobs.progress(job_id, "获取独立音轨")
+                path = await download_video(url, content["url"], folder, audio=True)
+                if not await asyncio.to_thread(usable_track, path, True):
+                    raise jobs.JobError("AUDIO_DECODE", "独立音轨无法解码。")
+                return path
+        raise jobs.JobError("MEDIA_UNAVAILABLE", "作品没有可获取的独立音轨。")
     if douyin:
-        try:
-            return await browser_media(content, folder, smallest=audio_only)
-        except jobs.JobError as exc:
-            if audio_only and exc.code == "MEDIA_UNAVAILABLE":
-                raise jobs.JobError(exc.code, "作品没有可用字幕或可获取的音视频，无法生成文稿。") from exc
-            raise
-    args = ["-f", "b", "-S", "+size,+br"] if audio_only else [
-        "-f", "bv*+ba/b", "--merge-output-format", "mp4", "--remux-video", "mp4",
-    ]
+        return await browser_media(content, folder)
+    args = ["-f", "bv*+ba/b", "--merge-output-format", "mp4", "--remux-video", "mp4"]
     try:
         await ytdlp(*args, "-o", str(folder / "video.%(ext)s"), "--", content["url"])
     except jobs.JobError as exc:
         if exc.code in {"NO_FORMAT", "PLATFORM_FETCH"} and content["platform"] in {"douyin", "xhs", "x"}:
-            return await browser_media(content, folder, smallest=audio_only)
+            return await browser_media(content, folder)
         raise
     for path in folder.glob("video.*"):
-        if path.suffix not in {".part", ".ytdl"} and path.stat().st_size and (audio_only or path.name == "video.mp4"):
+        if path.suffix not in {".part", ".ytdl"} and path.stat().st_size and path.name == "video.mp4":
             return path
     raise jobs.JobError("MEDIA_UNAVAILABLE", "平台未返回可用的音视频。")
 

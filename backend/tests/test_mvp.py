@@ -218,6 +218,7 @@ def test_monitor_transcription_preference_and_share_reuse(database, monkeypatch)
     monkeypatch.setattr(platforms, "get_content", detail)
     monkeypatch.setattr(platforms, "subtitles", no_subtitles)
     monkeypatch.setattr(platforms, "prepare_video", never_download)
+    monkeypatch.setattr(speech, "verified_model", lambda: None)
     with db.connect(write=True) as conn:
         conn.execute("INSERT INTO creators(id,platform,external_id,url,name,next_check) VALUES(?,?,?,?,?,?)",
                      ("author", "bilibili", "123", "https://space.bilibili.com/123/video", "作者", time.time()))

@@ -1,13 +1,129 @@
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from lgk import agents, api, db, jobs, library, platforms, speech, transcription_media
+from lgk import agents, api, db, jobs, library, platforms, speech, transcription_media, video_downloads
 
 URL = "https://www.douyin.com/video/123"
 CUES = [{"start": 0, "end": 1, "text": "OpenAI"}]
+
+
+@pytest.mark.parametrize("scenario", ["captions", "audio", "video", "manual_video", "both_fail", "refused"])
+def test_caption_failure_fallback_and_cache(monkeypatch, scenario):
+    with db.connect(write=True) as conn:
+        cid, _ = library.insert_content(conn, platforms.Content("douyin", "123", URL, "标题", "作者", "video"))
+        db.set_value(conn, "cache_days", 2)
+    calls = []
+
+    async def captions(card):
+        if scenario == "captions":
+            return CUES
+        code = "PLATFORM_DENIED" if scenario == "refused" else "SUBTITLE_FAILED"
+        raise jobs.JobError(code, "拒绝读取（403）")
+
+    async def prepare(job, card, *, audio_only=False):
+        calls.append("audio" if audio_only else "video")
+        if audio_only and scenario != "audio":
+            if scenario == "manual_video":
+                with db.connect(write=True) as conn:
+                    video_downloads.enqueue(conn, cid)
+            raise jobs.JobError("NO_FORMAT", "没有独立音轨")
+        if scenario == "both_fail":
+            raise jobs.JobError("MEDIA_UNAVAILABLE", "没有视频")
+        path = (Path(card["_scratch"]) / "audio.m4a" if audio_only else
+                video_downloads.current.get().folder / "video.mp4")
+        path.write_bytes(b"audio" if audio_only else b"video")
+        return path
+
+    async def extract(video, output):
+        assert video.read_bytes() == b"video"
+        assert video_downloads.cached(library.get(cid)) == video
+        calls.append("extract")
+        output.write_bytes(b"audio")
+
+    async def transcribe(path, model, *, terms):
+        assert path.read_bytes() == b"audio"
+        calls.append("whisper")
+        return CUES
+
+    monkeypatch.setattr(platforms, "subtitles", captions)
+    monkeypatch.setattr(platforms, "prepare_video", prepare)
+    monkeypatch.setattr(transcription_media, "extract_audio", extract)
+    monkeypatch.setattr(transcription_media.shutil, "which", lambda _: "/test")
+    monkeypatch.setattr(video_downloads, "low_space", lambda: False)
+    monkeypatch.setattr(speech, "verified_model", lambda: "small")
+    monkeypatch.setattr(speech, "transcribe", transcribe)
+
+    async def run():
+        worker = asyncio.create_task(jobs.work({"video": library.video}))
+        try:
+            await asyncio.wait_for(library.process("test", {"id": cid}), 5)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    if scenario in {"both_fail", "refused"}:
+        with pytest.raises(jobs.JobError) as error:
+            asyncio.run(run())
+        assert error.value.code == ("VIDEO_DOWNLOAD_FAILED" if scenario == "both_fail" else "PLATFORM_DENIED")
+        assert not library.full_text(cid)
+        if scenario == "both_fail":
+            assert all(part in error.value.message for part in ("403", "没有独立音轨", "没有视频"))
+    else:
+        asyncio.run(run())
+        assert library.full_text(cid)["engine"] == ("platform" if scenario == "captions" else "mlx-whisper")
+    assert calls == {
+        "captions": [], "audio": ["audio", "whisper"], "video": ["audio", "video", "extract", "whisper"],
+        "manual_video": ["audio", "video", "extract", "whisper"], "both_fail": ["audio", "video"], "refused": [],
+    }[scenario]
+    assert not list((db.DATA / "capture-tmp").glob("*"))
+    card = library.get(cid)
+    has_video = scenario in {"video", "manual_video"}
+    assert bool(video_downloads.cached(card)) == has_video
+    if has_video:
+        assert video_downloads.status(cid)["manual"] == (scenario == "manual_video")
+        assert len(db.rows("SELECT id FROM jobs WHERE kind='video'")) == 1
+        expires = db.one("SELECT media_expires FROM contents WHERE id=?", (cid,))["media_expires"]
+        assert video_downloads.cleanup(expires + 1) == len(b"video")
+        assert not video_downloads.cached(library.get(cid))
+
+
+@pytest.mark.parametrize("extra,code", [
+    (b"", "SUBTITLE_FAILED"),
+    (b"ERROR: private video", "PLATFORM_DENIED"),
+])
+def test_ytdlp_caption_403_identifies_the_failed_request(monkeypatch, extra, code):
+    async def subprocess(*args, **kwargs):
+        async def communicate():
+            return b"", b"ERROR: Unable to download video subtitles for 'en': HTTP Error 403: Forbidden\n" + extra
+        return SimpleNamespace(returncode=1, communicate=communicate)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", subprocess)
+    with pytest.raises(jobs.JobError) as error:
+        asyncio.run(platforms.ytdlp("--write-subs", "--", URL))
+    assert error.value.code == code
+
+
+def test_caption_lookup_distinguishes_detail_api_denial_from_site_denial(monkeypatch):
+    detail = (b"WARNING: [Douyin] 123: Failed to download web detail JSON: HTTP Error 403: Forbidden\n"
+              b"ERROR: [Douyin] 123: Fresh cookies (not necessarily logged in) are needed\n")
+
+    async def subprocess(*args, **kwargs):
+        async def communicate():
+            return b"", detail
+        return SimpleNamespace(returncode=1, communicate=communicate)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", subprocess)
+    subtitle_args = ("--skip-download", "--write-subs", "--sub-langs", "zh.*,en.*",
+                     "--sub-format", "vtt/best", "--convert-subs", "vtt",
+                     "-o", "source.%(ext)s", "--", URL)
+    with pytest.raises(jobs.JobError) as error:
+        asyncio.run(platforms.ytdlp(*subtitle_args))
+    assert error.value.code == "PLATFORM_FETCH"
+    assert not error.value.retry
 
 
 @pytest.fixture(autouse=True)
@@ -94,8 +210,8 @@ def test_cache_lease_covers_inference(tmp_path, monkeypatch, cancel):
 
 @pytest.mark.parametrize("code", ["DOWNLOAD_RESTRICTED", "PLATFORM_DENIED", "CHALLENGE", "LOGIN_REQUIRED", "MEDIA_UNAVAILABLE"])
 def test_refusal_never_records_player(monkeypatch, tmp_path, code):
-    async def tracks(content, *, download=False):
-        assert download
+    async def tracks(content, *, audio_only=False):
+        assert audio_only
         raise jobs.JobError(code, "restricted")
 
     monkeypatch.setattr(platforms, "douyin_tracks", tracks)
@@ -221,6 +337,85 @@ def test_douyin_share_query_skips_invalid_track_and_rechecks_refusal(monkeypatch
     with pytest.raises(jobs.JobError) as exc:
         asyncio.run(platforms.douyin_tracks(card, download=True))
     assert exc.value.code == "MEDIA_UNAVAILABLE"
+
+
+def test_douyin_tracks_uses_matching_public_rendered_media_when_detail_is_empty(monkeypatch):
+    media_url = "https://v3-dy.douyinvod.com/video/tos/cn/tos-cn-v-0000/abc.mp4"
+
+    class Locator:
+        first = None
+
+        async def wait_for(self, **kwargs):
+            return None
+
+        async def evaluate_all(self, script):
+            return media_url
+
+    video = Locator()
+    heading = Locator()
+    video.first = video
+    heading.first = heading
+
+    async def evaluate(_):
+        return [{"language": "zh", "cues": CUES}]
+
+    page = SimpleNamespace(
+        url=URL,
+        evaluate=evaluate,
+        locator=lambda selector: heading if selector == "h1" else video,
+    )
+
+    async def on_page(platform, role, url, read, **kwargs):
+        assert (platform, role, url) == ("douyin", "scout", None)
+        return await read(page)
+
+    async def empty_detail(*_):
+        return {}
+
+    async def no_dialog(_):
+        return None
+
+    monkeypatch.setattr(platforms, "on_page", on_page)
+    monkeypatch.setattr(platforms, "douyin_detail", empty_detail)
+    monkeypatch.setattr(platforms, "check_dialog", no_dialog)
+    card = {"platform": "douyin", "external_id": "123", "url": URL}
+
+    assert asyncio.run(platforms.douyin_tracks(card)) == CUES
+    assert card["_douyin_rendered_media"] == media_url
+    assert card["_douyin_audio"] is None
+
+
+def test_douyin_tracks_does_not_accept_untrusted_rendered_media(monkeypatch):
+    class Locator:
+        first = None
+
+        async def wait_for(self, **kwargs):
+            return None
+
+        async def evaluate_all(self, script):
+            return "https://douyinvod.com.attacker.example/video.mp4"
+
+    video = Locator()
+    video.first = video
+    page = SimpleNamespace(url=URL, locator=lambda _: video)
+
+    async def on_page(platform, role, url, read, **kwargs):
+        return await read(page)
+
+    async def empty_detail(*_):
+        return {}
+
+    async def no_dialog(_):
+        return None
+
+    monkeypatch.setattr(platforms, "on_page", on_page)
+    monkeypatch.setattr(platforms, "douyin_detail", empty_detail)
+    monkeypatch.setattr(platforms, "check_dialog", no_dialog)
+    card = {"platform": "douyin", "external_id": "123", "url": URL}
+
+    with pytest.raises(jobs.JobError) as error:
+        asyncio.run(platforms.douyin_tracks(card))
+    assert error.value.code == "CONTENT_UNAVAILABLE"
 
 
 def test_url_only_reuses_browser_card_without_switching_reader():

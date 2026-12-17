@@ -91,6 +91,9 @@ function transcriptStatus(f) {
   if (task.error_code === "DOWNLOAD_RESTRICTED" && task.id) {
     return status("上次未获取音轨") + `<button class="btn sm" onclick="retryJob('${task.id}')">重试转写</button>`;
   }
+  if (task.kind === "process" && task.error_code === "PLATFORM_DENIED") {
+    return status("平台暂时拒绝读取，可在任务中心手动重试。") + '<button class="btn sm" onclick="openTaskList()">前往任务中心</button>';
+  }
   if (!task.id || ["LOGIN_REQUIRED", "CHALLENGE", "PLATFORM_DENIED"].includes(task.error_code)
       || task.error_code?.startsWith("COMPONENT_")) return reason + tasks;
   return reason + `<button class="btn sm" onclick="retryJob('${task.id}')">重试转写</button>`;

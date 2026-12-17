@@ -361,20 +361,30 @@ def test_installed_pair_audio_order(monkeypatch, tmp_path, installed_pair, failu
             raise jobs.JobError(failure, failure)
         (tmp_path / "audio.m4a").write_bytes(b"audio")
 
-    async def media(content, folder, *, smallest):
-        assert smallest
+    async def audio_track(content, *, audio_only):
+        assert audio_only
         calls.append("browser")
-        return folder / "video.mp4"
+        return "https://a.douyinvod.com/audio"
+
+    async def download(url, referer, folder, *, audio):
+        assert audio and url == "https://a.douyinvod.com/audio"
+        calls.append("audio")
+        path = folder / "audio.m4a"
+        path.write_bytes(b"audio")
+        return path
 
     monkeypatch.setattr(platforms, "ytdlp", direct)
-    monkeypatch.setattr(platforms, "browser_media", media)
+    monkeypatch.setattr(platforms, "douyin_tracks", audio_track)
+    monkeypatch.setattr(platforms, "download_video", download)
+    monkeypatch.setattr(platforms, "usable_track", lambda path, audio: audio)
+    monkeypatch.setattr(platforms, "browser_media", lambda *a, **kw: pytest.fail("full video downloaded"))
     work = platforms.prepare_media("test", {"platform": "douyin", "url": link(28)}, tmp_path, True)
     if failure in {"PLATFORM_DENIED", "PLATFORM_RATE_LIMIT"}:
         with pytest.raises(jobs.JobError, match=failure):
             asyncio.run(work)
     else:
-        assert asyncio.run(work).name == ("video.mp4" if failure else "audio.m4a")
-    assert calls == (["ba", "browser"] if failure == "PLATFORM_FETCH" else ["ba"])
+        assert asyncio.run(work).name == "audio.m4a"
+    assert calls == (["ba", "browser", "audio"] if failure == "PLATFORM_FETCH" else ["ba"])
 
 
 def test_old_generic_wait_preserves_link_without_replaying():
@@ -472,7 +482,12 @@ def test_detail_extractor_only_falls_back_for_metadata(monkeypatch):
     receipt = library.submit_url(link(123))
     asyncio.run(drain())
     assert library.get(library.receipt_job(receipt)["content_id"])["capture_mode"] == "browser"
-    for args in [("--write-subs",), ("-f", "ba"), ("-f", "b")]:
+    subtitle_args = ("--skip-download", "--write-subs", "--sub-langs", "zh.*,en.*",
+                     "--sub-format", "vtt/best", "--convert-subs", "vtt",
+                     "-o", "source.%(ext)s", "--", link(123))
+    with pytest.raises(jobs.JobError, match="PLATFORM_FETCH"):
+        asyncio.run(platforms.ytdlp(*subtitle_args))
+    for args in [("-f", "ba"), ("-f", "b")]:
         with pytest.raises(jobs.JobError, match="PLATFORM_DENIED"):
             asyncio.run(platforms.ytdlp(*args, "--", link(123)))
     detail += b"HTTP Error 403: Forbidden\n"
@@ -502,6 +517,34 @@ def test_cached_denied_process_duplicate_only_requeues_asr(monkeypatch):
     assert len(db.rows("SELECT id FROM jobs WHERE kind='process' AND state='queued'")) == 1
     assert db.one("SELECT json_extract(payload,'$.local_only') AS local FROM jobs WHERE kind='process' AND state='queued'")["local"]
     assert len(db.rows("SELECT id FROM jobs WHERE kind='submit'")) == 1
+
+
+def test_manual_retry_of_denied_process_queues_once_without_running_worker(monkeypatch):
+    with db.connect(write=True) as conn:
+        cid, _ = library.insert_content(conn, platforms.Content("douyin", "403", link(403), "作品", "作者", "video"))
+        failed = library.enqueue_content(conn, "process", cid)
+        conn.execute("UPDATE jobs SET state='failed',error_code='PLATFORM_DENIED',error='403' WHERE id=?", (failed,))
+    monkeypatch.setattr(platforms, "subtitles", lambda *_: pytest.fail("retry must stay queued"))
+    monkeypatch.setattr(platforms, "prepare_video", lambda *a, **k: pytest.fail("retry must stay queued"))
+
+    result = api.job_retry(failed)
+
+    assert result["job_id"] != failed
+    queued = db.one("SELECT state,kind FROM jobs WHERE id=?", (result["job_id"],))
+    assert queued["state"] == "queued" and queued["kind"] == "process"
+    with pytest.raises(HTTPException) as error:
+        api.job_retry(result["job_id"])
+    assert error.value.status_code == 409
+
+
+def test_manual_retry_of_running_process_is_rejected():
+    with db.connect(write=True) as conn:
+        cid, _ = library.insert_content(conn, platforms.Content("douyin", "running", link(404), "作品", "作者", "video"))
+        running = library.enqueue_content(conn, "process", cid)
+        conn.execute("UPDATE jobs SET state='running' WHERE id=?", (running,))
+    with pytest.raises(HTTPException) as error:
+        api.job_retry(running)
+    assert error.value.status_code == 409
 
 
 def test_short_after_public_page_resolution_deduplicates(monkeypatch):
