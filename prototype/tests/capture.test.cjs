@@ -93,4 +93,8 @@ test("详情使用转写阶段，不把缺失或 AI 任务当作运行中", () =
   const blocked = state("failed",{id:"old",error_code:"DOWNLOAD_RESTRICTED",error:"平台未允许下载"});
   assert.match(blocked,/重试转写/);
   assert.doesNotMatch(blocked,/平台未允许下载|生成完整文稿/);
+  const denied = ui.transcriptStatus({id:"item", capture:{transcript:{kind:"process",state:"failed",
+    id:"job",error_code:"PLATFORM_DENIED",error:"平台返回 HTTP 403"}}});
+  assert.match(denied, /前往任务中心/);
+  assert.match(denied, /平台暂时拒绝读取/);
 });

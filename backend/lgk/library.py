@@ -87,14 +87,7 @@ def enqueue_content(connection, kind, content_id, *, manual=False):
 
 
 def canonical_submission_url(url):
-    # Never navigate to the signed-in user's profile. Only accept an unambiguous
-    # official modal link, without extra parameters, fragments or credentials.
-    match = re.fullmatch(r"https://www[.]douyin[.]com/user/self[?]modal_id=([1-9][0-9]{18})", url)
-    if match and int(match[1]) <= 2**63 - 1:
-        return "https://www.douyin.com/video/" + match[1]
-    if ("/user/self" in url or "modal_id=" in url) and platforms.identify(url) == "douyin":
-        raise jobs.JobError("INVALID_CONTENT", "请提供完整的抖音作品链接，且只含一个有效的作品编号。")
-    return url
+    return platforms.douyin_work_url(url) if platforms.identify(url) == "douyin" else url
 
 
 def link_identity(url):
@@ -113,19 +106,19 @@ def save_link(connection, payload, *, original=None):
     source_url = payload["url"]
     url = canonical_submission_url(source_url)
     platform, key = link_identity(url)
-    alias = ("https://www.douyin.com/user/self?modal_id=" + key
-             if url == "https://www.douyin.com/video/" + key else url)
+    canonical_video = url == "https://www.douyin.com/video/" + key
+    modal = source_url != url and "?modal_id=" in source_url
     mode = payload.get("capture_mode", "direct")
     if mode not in {"direct", "browser"} or mode == "browser" and not re.fullmatch(
             r"https://www[.]douyin[.]com/video/[0-9]+", url):
         raise jobs.JobError("INVALID_CONTENT", "浏览器采集仅支持抖音公开视频的完整作品链接。")
     existing = connection.execute("SELECT id,capture_mode,media FROM contents WHERE platform=? AND external_id=?",
                                   (platform, key)).fetchone()
-    # A self-modal share has no public profile to extract. Resolve only its
+    # A modal share describes a single work. Resolve only its
     # canonical public work page, just as for an explicit browser submission.
     removed = connection.execute("SELECT 1 FROM removed_links WHERE platform=? AND external_id=?",
-                                 (platform, key)).fetchone() if mode == "browser" or source_url != url else None
-    if not existing and not removed and source_url != url and mode == "direct":
+                                 (platform, key)).fetchone() if mode == "browser" or modal else None
+    if not existing and not removed and modal and mode == "direct":
         mode = "browser"
         payload = {**payload, "capture_mode": mode}
     if existing and mode == "direct":
@@ -160,8 +153,8 @@ def save_link(connection, payload, *, original=None):
         raise jobs.JobError("LINK_CONFLICT", "这条作品已有采集记录，不能切换采集模式。")
     if existing and mode == "browser" and not resume:
         receipt = connection.execute("""SELECT s.id FROM sources s JOIN submissions b ON b.receipt=s.id
-            WHERE s.content_id=? AND s.agent_id IS ? AND s.note IS ? AND b.original_url IN (?,?) LIMIT 1""",
-            (existing["id"], payload.get("agent_id"), payload.get("note"), url, alias)).fetchone()
+            WHERE s.content_id=? AND s.agent_id IS ? AND s.note IS ? ORDER BY s.rowid LIMIT 1""",
+            (existing["id"], payload.get("agent_id"), payload.get("note"))).fetchone()
         if receipt:
             return receipt["id"]  # Idempotent read, never restart a denied download.
         raise jobs.JobError("LINK_CONFLICT", "浏览器采集仅适用于新作品，请查看已有任务。")
@@ -170,9 +163,10 @@ def save_link(connection, payload, *, original=None):
     if original is None:
         previous = connection.execute("""SELECT s.id,s.content_id FROM submissions b JOIN sources s ON s.id=b.receipt
             JOIN jobs j ON j.id=b.job_id JOIN contents c ON c.id=s.content_id
-            WHERE b.original_url IN (?,?) AND s.agent_id IS ? AND s.note IS ? AND j.state='done'
+            WHERE (b.original_url IN (?,?) OR s.content_id=?) AND s.agent_id IS ? AND s.note IS ? AND j.state='done'
             AND c.link_pending=0 ORDER BY s.created DESC,s.rowid DESC LIMIT 1""",
-            (url,alias,payload.get("agent_id"),payload.get("note"))).fetchone()
+            (source_url, url, existing["id"] if existing and canonical_video else None,
+             payload.get("agent_id"),payload.get("note"))).fetchone()
         if previous:
             enqueue_missing(connection, previous["content_id"])
             return previous["id"]
@@ -876,6 +870,7 @@ async def process(job_id, payload):
         local_only = payload.get("local_only", False) or bool(previous and previous["error_code"] in {
             "PLATFORM_DENIED", "LOGIN_REQUIRED", "CHALLENGE", "PLATFORM_RATE_LIMIT", "PLATFORM_VERIFICATION"
         } and video_downloads.cached(content))
+        subtitle_error = "字幕不可用"
         if local_only:
             captions = []
         else:
@@ -883,10 +878,12 @@ async def process(job_id, payload):
             try:
                 captions = await platforms.subtitles(content)
             except jobs.JobError as exc:
-                if exc.code != "PLATFORM_DENIED" or not video_downloads.cached(content):
+                if exc.code == "PLATFORM_DENIED" and video_downloads.cached(content):
+                    local_only = True
+                elif exc.code not in {"SUBTITLE_FAILED", "NO_FORMAT", "PLATFORM_FETCH",
+                                      "PLATFORM_TEMPORARY", "MEDIA_UNAVAILABLE"}:
                     raise
-                # A rejected caption request must never trigger another network fetch.
-                local_only = True
+                subtitle_error = exc.message
                 captions = []
         if platforms.usable_captions(captions):
             store_transcript(content_id, "platform", content.get("_subtitle_language"), captions)
@@ -898,7 +895,8 @@ async def process(job_id, payload):
                            else "缺少转写引擎或 FFmpeg，请在设置中启用本地转写。")
                 raise jobs.JobError("ASR_NOT_CONFIGURED", message, wait=True)
             from .transcription_media import audio_source
-            async with audio_source(job_id, content, local_only=local_only) as media_file:
+            async with audio_source(job_id, content, local_only=local_only,
+                                    subtitle_error=subtitle_error) as media_file:
                 jobs.progress(job_id, "等待本地转写")
                 async with _inference:
                     get(content_id)

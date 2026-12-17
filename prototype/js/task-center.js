@@ -35,6 +35,10 @@ if (!nativeTaskPopover) {
   });
 }
 
+function openTaskList() {
+  if (!taskCenterOpen()) $("#task-summary")?.click();
+}
+
 function taskNotice(text) {
   clearTimeout(taskNoticeTimer);
   $("#task-notice").textContent = text;
@@ -114,7 +118,7 @@ function taskFailure(job) {
   if (job.wait_account || ["LOGIN_REQUIRED","CHALLENGE","CREDENTIAL_MISSING"].includes(code))
     return ["请登录对应平台或完成验证。", "accounts", "前往账号连接"];
   if (["PLATFORM_DENIED","YTDLP_DENIED","PLATFORM_VERIFICATION","ACCESS_UNCONFIRMED"].includes(code))
-    return [code.endsWith("DENIED") ? "平台限制了访问，请到原站查看。" : "暂时无法读取作品，请到原站确认。", "original", "打开原链接"];
+    return [code.endsWith("DENIED") ? "平台限制了访问，可稍后手动重试或到原站查看。" : "暂时无法读取作品，请到原站确认。", "original", "打开原链接"];
   if (code === "DISK_FULL") return ["本机空间不足，请清理视频缓存。", "video", "管理存储"];
   if (code === "ASR_NOT_CONFIGURED" || ["install","component","local"].includes(job.kind) || code.startsWith("COMPONENT_"))
     return [code === "ASR_NOT_CONFIGURED" ? "需要配置语音识别引擎和转写模型。" : "请在本机组件中检查配置并重试。", "components", "检查组件"];
@@ -127,8 +131,8 @@ function taskFailure(job) {
   return [reason, "retry", "重新尝试"];
 }
 
-function taskControl(action, label) {
-  return `<button class="btn sm" type="button" data-action="${action}">${label}</button>`;
+function taskControl(action, label, disabled = false) {
+  return `<button class="btn sm" type="button" data-action="${action}"${disabled ? " disabled" : ""}>${label}</button>`;
 }
 
 function taskRow(job, group) {
@@ -148,7 +152,11 @@ function taskRow(job, group) {
     const [reason, target, label] = taskFailure(job);
     info = `<p>${esc(reason)}</p>`;
     if (target === "original") {
-      if (/^https?:\/\//i.test(job.url)) controls = `<a class="btn sm" href="${esc(job.url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      const retryProcess = job.kind === "process" && job.error_code === "PLATFORM_DENIED";
+      const retrying = retryProcess && taskBusy.has(job.id);
+      if (retryProcess) controls = taskControl("retry", retrying ? "正在重试…" : "重试", retrying);
+      if (/^https?:\/\//i.test(job.url))
+        controls += `<a class="btn sm" href="${esc(job.url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     } else if (["retry","capture"].includes(target)) controls = taskControl(target, label);
     else controls = `<a class="btn sm" href="#/settings?section=${target}">${label}</a>`;
     controls += group === "ignored" ? taskControl("restore","恢复提醒") : taskControl("ignore","忽略");

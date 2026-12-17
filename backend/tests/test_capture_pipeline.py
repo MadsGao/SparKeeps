@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from lgk import api, covers, db, jobs, library, platforms, speech
+from lgk import api, covers, db, jobs, library, platforms, speech, transcription_media, video_downloads
 
 URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 VTT = """WEBVTT
@@ -90,6 +90,24 @@ def test_only_owned_scratch_removed(card, monkeypatch, outcome):
 
     monkeypatch.setattr(platforms, "ytdlp", transfer)
     monkeypatch.setattr(speech, "transcribe", transcribe)
+    if outcome == "combined":
+        monkeypatch.setattr(video_downloads, "low_space", lambda: False)
+        monkeypatch.setattr(platforms, "usable_track", lambda path, audio: not audio)
+
+        async def extract(video, output):
+            assert video == video_downloads.cached(library.get(card["id"]))
+            output.write_bytes(video.read_bytes())
+
+        monkeypatch.setattr(transcription_media, "extract_audio", extract)
+
+    async def process():
+        worker = asyncio.create_task(jobs.work({"video": library.video}))
+        try:
+            await asyncio.wait_for(library.process("task", card), 5)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
     with platforms.capture_workspace() as live:
         (live / "peer.part").touch()
         stale = live.parent / "job-99999999-abcdefgh"
@@ -99,14 +117,15 @@ def test_only_owned_scratch_removed(card, monkeypatch, outcome):
         assert not stale.exists()
         if outcome in ("cancel", "failure", "restricted"):
             with pytest.raises(asyncio.CancelledError if outcome == "cancel" else jobs.JobError):
-                asyncio.run(library.process("task", card))
+                asyncio.run(process())
             assert not library.full_text(card["id"])
         else:
-            asyncio.run(library.process("task", card))
+            asyncio.run(process())
             assert library.full_text(card["id"])["engine"] == "mlx-whisper"
-        assert formats == ([] if outcome == "restricted" else ["ba","b"] if outcome == "combined" else ["ba"])
+        assert formats == ([] if outcome == "restricted" else ["ba", "bv*+ba/b"] if outcome == "combined" else ["ba"])
         assert list(live.parent.iterdir()) == [live] and (live / "peer.part").exists()
-        assert original.read_bytes() == b"protected" and not (db.DATA / "media").exists()
+        assert original.read_bytes() == b"protected"
+        assert bool(video_downloads.cached(library.get(card["id"]))) == (outcome == "combined")
 
 
 @pytest.mark.skipif(not shutil.which("ffprobe"), reason="requires media tools")
@@ -115,7 +134,7 @@ def test_real_cached_video_unchanged(card, monkeypatch):
     media.parent.mkdir(parents=True)
     shutil.copy(speech.SAMPLE, media)
     monkeypatch.setattr(platforms, "ytdlp", lambda *_: pytest.fail("network"))
-    assert asyncio.run(platforms.prepare_video("task", card, audio_only=True)) == media
+    assert asyncio.run(platforms.prepare_video("task", {**card, "media": "video.mp4"}, audio_only=True)) == media
     assert media.read_bytes() == speech.SAMPLE.read_bytes()
 
 

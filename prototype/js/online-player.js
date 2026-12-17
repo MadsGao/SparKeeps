@@ -32,10 +32,12 @@ window.onlinePlayer = (() => {
   function dimensions(item, embedded = !item.media) {
     const douyin = item.platform === "douyin";
     const {video_width: w, video_height: h} = item;
-    const ratio = [w,h].every(n => Number.isInteger(n) && n > 0 && n <= 65536)
+    const videoRatio = [w,h].every(n => Number.isInteger(n) && n > 0 && n <= 65536)
       ? w / h : (douyin ? 9 / 16 : 16 / 9);
-    const height = Math.ceil(desktopWidth / ratio) + 35;
-    return { ratio: douyin && embedded ? desktopWidth / height : ratio, height };
+    // The desktop embed owns a 16:9 canvas plus a separate 35px control strip.
+    // Its frame dimensions stay fixed when the encoded video is portrait or 4:3.
+    const height = Math.ceil(desktopWidth / (douyin && embedded ? 16 / 9 : videoRatio)) + 35;
+    return { ratio: douyin && embedded ? desktopWidth / height : videoRatio, height };
   }
 
   function mount(container, item, options) {

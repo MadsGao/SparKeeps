@@ -189,6 +189,36 @@ async def borrow(content):
         yield path
 
 
+async def for_transcription(content):
+    """Use the same queue, transfer, and cache publication as video downloads."""
+    cid = content["id"]
+    with db.connect(write=True) as conn:
+        jobs.require_content(conn, cid)
+        card = conn.execute("SELECT * FROM contents WHERE id=?", (cid,)).fetchone()
+        if path := cached(card):
+            return path
+        row = latest(conn, cid)
+        if row and row["state"] == "failed" and row["error_code"] in {
+            "CANCELLED", "PLATFORM_DENIED", "DOWNLOAD_RESTRICTED", "LOGIN_REQUIRED",
+            "CHALLENGE", "PLATFORM_RATE_LIMIT", "PLATFORM_VERIFICATION",
+        }:
+            raise jobs.JobError(row["error_code"], row["error"] or "视频下载受限。")
+        jid = enqueue(conn, cid, manual=False)
+    while True:
+        row = db.one("SELECT state,error_code,error FROM jobs WHERE id=?", (jid,))
+        if not row:
+            raise jobs.JobError("REMOVED", "作品已删除。")
+        if row["state"] == "done":
+            card = db.one("SELECT id,media FROM contents WHERE id=?", (cid,))
+            if card and (path := cached(card)):
+                return path
+            raise jobs.JobError("MEDIA_UNAVAILABLE", "视频下载完成，但缓存文件不可用。")
+        if row["state"] in {"waiting", "failed"}:
+            raise jobs.JobError(row["error_code"] or "MEDIA_UNAVAILABLE",
+                                row["error"] or "视频下载未完成。")
+        await asyncio.sleep(.25)
+
+
 def in_use(conn, cid):
     if _playing.get(cid, 0) > time.monotonic():
         return True

@@ -1,11 +1,15 @@
 .video-stage .vslot {
   position: relative;
+  box-sizing: border-box;
+  width: min(100%, 920px, calc(max(1px, 100dvh - 132px) * var(--player-ratio)));
   aspect-ratio: var(--player-ratio);
-  max-width: min(920px, calc(max(120px, 100dvh - 132px) * var(--player-ratio)));
+  margin-inline: auto;
 }
-.video-stage .rplayer { aspect-ratio: var(--player-ratio); }
+.video-stage .rplayer { width: 100%; height: 100%; aspect-ratio: var(--player-ratio); }
 .video-stage .rp-source > .media { width: 100%; height: 100%; background-size: contain; background-repeat: no-repeat; }
-.video-stage .vslot:has(.video-download:not([hidden])) { width: calc(100% - 104px); }
+.video-stage .vslot:has(.video-download:not([hidden])) {
+  width: min(calc(100% - 104px), 920px, calc(max(1px, 100dvh - 132px) * var(--player-ratio)));
+}
 .video-download[hidden] { display: none; }
 .research:has(.rplayer.floating) { z-index: auto; }
 .video-stage .rplayer.floating { z-index: 47; border: 0; }

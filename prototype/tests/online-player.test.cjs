@@ -51,6 +51,17 @@ test("video metadata overrides poster shape, only embedded Douyin adds its contr
   assert.equal(dimensions({...item, video_height: 0}, false).ratio, 9/16);
 });
 
+test("embedded Douyin keeps its fixed control canvas across source aspect ratios", () => {
+  const { dimensions } = window.onlinePlayer;
+  const embedded = { platform: "douyin", video_width: 1440, video_height: 1080 };
+  const canvas = 896 / 539;
+  assert.equal(dimensions(embedded, true).ratio, canvas);
+  assert.equal(dimensions({ ...embedded, video_width: 1080, video_height: 1920 }, true).ratio, canvas);
+  assert.equal(dimensions({ ...embedded, video_width: 2560, video_height: 1440 }, true).ratio, canvas);
+  assert.equal(dimensions(embedded, false).ratio, 4 / 3);
+  assert.equal(dimensions({ ...embedded, video_width: 1080, video_height: 1920 }, false).ratio, 9 / 16);
+});
+
 test("Douyin scales its original frame on host resize and disconnects on destroy", () => {
   let observe, disconnected = false;
   class ResizeObserver {
@@ -69,7 +80,7 @@ test("Douyin scales its original frame on host resize and disconnects on destroy
   observe([{contentRect:{width:224}}]);
   assert.equal(frame.style.transform, "scale(0.25)");
   adapter.resize({...item,video_width:720,video_height:1280});
-  assert.equal(frame.style.height, "1628px");
+  assert.equal(frame.style.height, "539px");
   assert.equal(host.frame, frame);
   adapter.destroy();
   assert.ok(disconnected && frame.removed);

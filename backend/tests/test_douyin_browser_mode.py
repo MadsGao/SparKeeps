@@ -1,4 +1,5 @@
 import asyncio
+import httpx
 from types import SimpleNamespace
 
 import pytest
@@ -101,7 +102,31 @@ def test_browser_job_uses_tracks_then_allowed_download(isolated, monkeypatch, ca
     receipt = library.submit_url(URL, capture_mode="browser")
     cid = library.submission(receipt)["content_id"]
     result = asyncio.run(library.resolve_job(receipt, {}))
-    asyncio.run(library.process(result["job_id"], {"id": cid}))
+    from lgk import transcription_media, video_downloads
+
+    async def extract(video, output):
+        assert video == video_downloads.cached(library.get(cid))
+        output.write_bytes(b"sound")
+
+    async def stored_download(url, referer, folder):
+        path = await download(url, referer, folder)
+        path.write_bytes(b"video")
+        return path
+
+    monkeypatch.setattr(platforms, "download_video", stored_download)
+    monkeypatch.setattr(platforms, "usable_track", lambda path, audio: not audio)
+    monkeypatch.setattr(video_downloads, "low_space", lambda: False)
+    monkeypatch.setattr(transcription_media, "extract_audio", extract)
+
+    async def process():
+        worker = asyncio.create_task(jobs.work({"video": library.video}))
+        try:
+            await asyncio.wait_for(library.process(result["job_id"], {"id": cid}), 5)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(process())
     assert library.capture_status(cid)["mode"] == "browser"
     assert library.full_text(cid)["segments"] == cues
     assert calls == ([] if captions else ["download", "small"])
@@ -124,16 +149,24 @@ def test_old_download_preference_does_not_block_video(isolated):
 
 MODAL_ID = "7111111111111111111"
 SELF = "https://www.douyin.com/user/self?modal_id=" + MODAL_ID
+JINGXUAN = "https://www.douyin.com/jingxuan?modal_id=" + MODAL_ID
 CANONICAL = "https://www.douyin.com/video/" + MODAL_ID
+PROFILE = "https://www.douyin.com/user/MS4wLjABAAAA-example?modal_id=" + MODAL_ID
+SHARE = f"https://www.iesdouyin.com/share/video/{MODAL_ID}/?utm_source=copy"
+TRACKED = CANONICAL + "?previous_page=app_code_link"
+SHORT = "https://v.douyin.com/example/"
 
 
 @pytest.mark.parametrize("mode", ["direct", "browser"])
-@pytest.mark.parametrize("first,second", [(SELF, CANONICAL), (CANONICAL, SELF)])
-def test_self_modal_local_normalization_and_receipt(isolated, mode, first, second):
+@pytest.mark.parametrize("first,second", [(SELF, CANONICAL), (CANONICAL, SELF),
+                                          (JINGXUAN, CANONICAL), (CANONICAL, JINGXUAN),
+                                          (PROFILE, CANONICAL), (CANONICAL, PROFILE),
+                                          (TRACKED, SHARE), (SHARE, TRACKED)])
+def test_douyin_work_normalization_and_receipt(isolated, mode, first, second):
     import json
 
     receipt = library.submit_url(first, capture_mode=mode)
-    assert library.link_identity(SELF) == ("douyin", MODAL_ID)
+    assert library.link_identity(first) == library.link_identity(second) == ("douyin", MODAL_ID)
     assert library.submit_url(second, capture_mode=mode) == receipt
     assert db.one("SELECT original_url FROM submissions")["original_url"] == first
     assert db.rows("SELECT url,external_id FROM contents") == [{"url": CANONICAL, "external_id": MODAL_ID}]
@@ -145,20 +178,91 @@ def test_self_modal_local_normalization_and_receipt(isolated, mode, first, secon
     assert len(db.rows("SELECT id FROM jobs WHERE kind='submit'")) == 1
 
 
+def test_copied_jingxuan_work_link_normalizes(isolated):
+    copied = "https://www.douyin.com/jingxuan?modal_id=7717279055782939923"
+    assert library.canonical_submission_url(copied) == "https://www.douyin.com/video/7717279055782939923"
+
+
 @pytest.mark.parametrize("url", [
     SELF.replace("https:", "http:"), SELF.replace("www.", "v."),
+    JINGXUAN.replace("https:", "http:"), JINGXUAN.replace("www.", "v."),
     SELF.replace(".com/", ".com.evil.test/"), SELF.replace("www.", "evil@www."),
     SELF.replace(".com/", ".com:443/"), SELF.replace("/self?", "/self/video/123?"),
     SELF.replace("/self?", "/other?"), SELF.split("?")[0], SELF + "#fragment",
     SELF + "&modal_id=" + MODAL_ID, SELF + "&modal_id=", SELF + "&%6dodal_id=42",
-    SELF + "&extra=2", SELF.replace(MODAL_ID, ""), SELF.replace(MODAL_ID, "0" * 19),
+    SELF + "&extra=2", JINGXUAN + "&extra=2", SELF.replace(MODAL_ID, ""), SELF.replace(MODAL_ID, "0" * 19),
     SELF.replace(MODAL_ID, "9" * 19), SELF.replace(MODAL_ID, "１" * 19),
     SELF + "x", SELF.replace(MODAL_ID, "-1"), SELF.replace(MODAL_ID, "12%2F34"),
 ])
-def test_self_modal_rejects_invalid_sources(isolated, url):
+def test_douyin_modal_rejects_invalid_sources(isolated, url):
     with pytest.raises(jobs.JobError):
         library.submit_url(url)
     assert not db.rows("SELECT id FROM jobs")
+
+
+@pytest.mark.parametrize("url", [
+    SHARE.replace("www.iesdouyin.com", "untrusted.iesdouyin.com"),
+    CANONICAL.replace("www.douyin.com", "creator.douyin.com"),
+    CANONICAL + "/extra", CANONICAL + "?%6dodal_id=123", SHORT + "?modal_id=123",
+    "https://v.douyin.com/video/123", SHARE.replace("/share/", "/nested/share/"),
+])
+def test_douyin_rejects_misleading_work_links(isolated, url):
+    with pytest.raises(jobs.JobError):
+        library.submit_url(url)
+    assert not db.rows("SELECT id FROM jobs")
+
+
+def mock_douyin_redirects(monkeypatch, destination, status=302):
+    client = httpx.AsyncClient
+    requests = []
+
+    def response(request):
+        requests.append(str(request.url))
+        if str(request.url) == SHORT:
+            return httpx.Response(302, headers={"location": SHARE})
+        assert str(request.url) == SHARE
+        return httpx.Response(status, headers={"location": destination})
+
+    monkeypatch.setattr(platforms.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=httpx.MockTransport(response), **kwargs))
+    return requests
+
+
+def test_douyin_short_reaches_canonical_metadata_fallback_and_merges(isolated, monkeypatch):
+    requests = mock_douyin_redirects(monkeypatch, TRACKED)
+
+    async def metadata(*args):
+        assert args == ("--skip-download", "--dump-single-json", "--", CANONICAL)
+        raise jobs.JobError("PLATFORM_FETCH", "metadata unavailable")
+
+    async def page(url, key):
+        assert (url, key) == (CANONICAL, MODAL_ID)
+        return platforms.Content("douyin", key, url, "作品", "作者", "video")
+
+    monkeypatch.setattr(platforms, "ytdlp", metadata)
+    monkeypatch.setattr(platforms, "douyin_page", page)
+    direct = library.submit_url(TRACKED)
+    short = library.submit_url(SHORT)
+    asyncio.run(library.resolve_job(short, {}))
+    assert requests == [SHORT, SHARE]
+    assert library.receipt_job(direct)["content_id"] == library.receipt_job(short)["content_id"]
+    assert db.rows("SELECT url,external_id,capture_mode FROM contents") == [
+        {"url": CANONICAL, "external_id": MODAL_ID, "capture_mode": "browser"},
+    ]
+
+
+@pytest.mark.parametrize("destination,status,code", [
+    (TRACKED.replace(MODAL_ID, "123"), 302, "LINK_UNAVAILABLE"),
+    ("https://evil.test/video/" + MODAL_ID, 302, "LINK_UNAVAILABLE"),
+    (TRACKED.replace("https:", "http:"), 302, "LINK_UNAVAILABLE"),
+    (TRACKED, 403, "PLATFORM_DENIED"),
+])
+def test_douyin_short_stops_on_untrusted_or_denied_redirect(isolated, monkeypatch, destination, status, code):
+    requests = mock_douyin_redirects(monkeypatch, destination, status)
+    with pytest.raises(jobs.JobError) as error:
+        asyncio.run(platforms.get_content(SHORT))
+    assert error.value.code == code
+    assert requests == [SHORT, SHARE]
 
 
 @pytest.mark.parametrize("source", ["track", "legacy", "unavailable"])
@@ -176,11 +280,13 @@ def test_authorized_default_process(isolated, monkeypatch, source):
         assert (url, key) == (CANONICAL, MODAL_ID)
         return platforms.Content("douyin", key, url, "作品", "作者", "video")
 
-    async def tracks(card, *, download=False):
+    async def tracks(card, *, download=False, audio_only=False):
+        assert not audio_only
         if download:
             if source == "unavailable":
                 raise jobs.JobError("MEDIA_UNAVAILABLE", "无下载地址")
             raise jobs.JobError("DOWNLOAD_RESTRICTED", "未允许下载")
+        card["_douyin_audio"] = None
         calls.append("tracks")
         return cues if source == "track" else []
 
@@ -214,10 +320,18 @@ def test_authorized_default_process(isolated, monkeypatch, source):
         legacy.parent.mkdir(parents=True)
         legacy.write_bytes(b"audio")
     if source == "unavailable":
+        async def fallback(content):
+            assert content["id"] == cid
+            calls.append("video")
+            raise jobs.JobError("MEDIA_UNAVAILABLE", "无下载地址")
+
+        from lgk import transcription_media
+        monkeypatch.setattr(transcription_media, "for_transcription", fallback)
         with pytest.raises(jobs.JobError) as exc:
             asyncio.run(library.process(task, {"id": cid}))
-        assert exc.value.code == "MEDIA_UNAVAILABLE"
-        assert calls == ["tracks", "audio"]
+        assert exc.value.code == "VIDEO_DOWNLOAD_FAILED"
+        assert "字幕读取失败" in exc.value.message and "视频获取失败" in exc.value.message
+        assert calls == ["tracks", "audio", "video"]
         assert not library.full_text(cid)
         assert not list((db.DATA / "capture-tmp").glob("*"))
         return
@@ -295,7 +409,8 @@ def test_explicit_agent_permission_and_reuse(isolated):
     assert not db.rows("SELECT * FROM contents")
     receipt = agents.submit_content(SELF, trusted)
     assert not platforms.playback_granted("douyin", MODAL_ID)
-    assert agents.submit_content(CANONICAL, trusted)["job_id"] == receipt["job_id"]
+    for alias in (CANONICAL, PROFILE, JINGXUAN, TRACKED, SHARE):
+        assert agents.submit_content(alias, trusted)["job_id"] == receipt["job_id"]
     cid = receipt["content_id"]
     with db.connect(write=True) as conn:
         conn.execute("UPDATE contents SET link_pending=0,card_only=0")
