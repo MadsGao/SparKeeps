@@ -80,7 +80,7 @@ def submit(body: Submit):
 
 
 @router.get("/contents")
-def contents(view: Literal["all", "today", "assets", "collected", "read", "ignored"] = "all",
+def contents(view: Literal["all", "today", "assets", "saved", "collected", "read", "ignored"] = "all",
              source: Literal["all", "share", "monitor", "manual"] = "all",
              offset: int = Query(0, ge=0), q: str = Query("", max_length=120)):
     return library.list_contents(view, source, offset=offset, query=q.strip())

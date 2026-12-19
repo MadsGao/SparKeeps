@@ -31,6 +31,9 @@ fi
 if [ -n "${SPARKEEPS_TEST_BUILD:-}" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $SPARKEEPS_TEST_BUILD" "$contents/Info.plist"
 fi
+mkdir "$resources/project/prototype"
+cp prototype/index.html "$resources/project/prototype/"
+PYTHONPATH="$PWD/backend" "$python" desktop/bundle_release_notes.py "$contents/Info.plist" docs/release-notes "$resources/project/prototype/index.html"
 mkdir "$contents/Frameworks"
 ditto "$sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
 cp "$sparkle/LICENSE" "$resources/Sparkle-LICENSE.txt"
@@ -42,7 +45,8 @@ swiftc -parse-as-library -module-cache-path "$cache" -target arm64-apple-macosx1
 swift -module-cache-path "$cache" desktop/Icon.swift desktop/assets/lingganku-logo.png "$resources/Lingganku.icns"
 
 rsync -a --exclude __pycache__ backend/lgk "$resources/project/backend/"
-rsync -a prototype "$resources/project/"
+rsync -a --exclude /index.html prototype/ "$resources/project/prototype/"
+PYTHONPATH="$PWD/backend" "$python" desktop/bundle_release_notes.py --check "$contents/Info.plist" docs/release-notes "$resources/project/prototype/index.html"
 rsync -a --exclude site-packages --exclude __pycache__ "$runtime/bin" "$runtime/lib" "$resources/python/"
 if [ "${SPARKEEPS_PUBLIC_BUILD:-0}" = 1 ]; then
     "$python" desktop/build_components.py "$resources"

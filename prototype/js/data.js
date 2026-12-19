@@ -1,7 +1,7 @@
 // 原型页面共用的数据接口与视图状态。
 const D = { ideaTags: new Set(), feed: [], history: [], pendingSearch: null, recent: [], readingCounts: { collected: 0, pending: 0, monitor: 0, shared: 0 },
   contents: [], favoriteWorks: [], ideas: [], creators: [], authors: {}, details: {},
-  shared: {}, agents: [], approvals: [], runs: [], accounts: {}, overviewAccounts: {}, settings: {} };
+  shared: {}, agents: [], approvals: [], runs: [], accounts: {}, settings: {} };
 const PLATFORM = { bilibili: "B站", douyin: "抖音", xhs: "小红书", x: "X", youtube: "YouTube" };
 const cr = (id) => D.authors[id] || { pf: "", name: "", hue: 200 };
 // The same stored X status can contain both author commentary and article
@@ -23,10 +23,10 @@ function feedTime(seconds) {
     ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
     : date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
 }
-async function loadFavoriteWorks() {
+async function loadSavedWorks(view = "assets") {
   const works = [];
   for (;;) {
-    const rows = await request(`/contents?view=assets&offset=${works.length}`);
+    const rows = await request(`/contents?view=${view}&offset=${works.length}`);
     works.push(...rows);
     if (rows.length < 100) return works;
   }
@@ -123,8 +123,8 @@ async function loadLibrary() {
   let snapshot = ideaRevision;
   const [feed, contents, initialIdeas, creators, counts, recent, favoriteWorks, tags] = await Promise.all([
     request("/contents?view=today&source=manual"), request("/contents"), request("/ideas"), request("/creators"),
-    request("/reading/counts"), route.name === "overview" ? request("/contents?view=collected") : null,
-    route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadFavoriteWorks() : null,
+    request("/reading/counts"), route.name === "overview" ? loadSavedWorks("saved") : null,
+    route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadSavedWorks() : null,
     request("/idea-tags"), loadFilteredFeed(),
   ]);
   // A highlight can change while other route requests are still loading.
@@ -136,7 +136,7 @@ async function loadLibrary() {
   if (revision !== libraryRevision) return;
   for (const tag of tags) D.ideaTags.add(tag);
   D.readingCounts = counts;
-  if (recent) D.recent = recent.map(normalize);
+  if (recent) D.recent = [...new Map(recent.map(row => [row.id, normalize(row)])).values()];
   D.feed = feed.map(normalize);
   if (selection) {
     const index = feedList().findIndex((entry) => entry.id === selection);
@@ -219,16 +219,14 @@ async function changeRouteData() {
   if (["overview", "today", "ideas", "favorites"].includes(route.name)) await loadLibrary();
   if (["overview", "agent"].includes(route.name)) await loadAgent();
   if (route.name === "settings") await loadSettings();
-  if (["overview", "data"].includes(route.name)) {
-    const page = route.name;
-    const range = page === "data" ? dcRange : "7";
-    const accounts = await request("/own/overview?days=" + range + (page === "data" ? "&performance=true" : ""));
-    if (route.name === page && page === "overview") D.overviewAccounts = accounts;
-    if (route.name === page && page === "data" && dcRange === range) D.accounts = accounts;
+  if (route.name === "data") {
+    const range = dcRange;
+    const accounts = await request("/own/overview?days=" + range + "&performance=true");
+    if (route.name === "data" && dcRange === range) D.accounts = accounts;
   }
 }
 function liveView() {
-  if (route.name === "overview") return JSON.stringify([D.recent, D.readingCounts, D.overviewAccounts, D.approvals, D.runs.slice(0, 3)]);
+  if (route.name === "overview") return JSON.stringify([D.recent.map(({id,saved_at,title,cover}) => [id,saved_at,title,cover]), D.ideas, D.creators.length, D.approvals.length]);
   if (route.name === "agent") return JSON.stringify([D.agents, D.approvals, D.runs]);
   if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators]);
   return "";
@@ -241,7 +239,7 @@ async function refreshPage(force = true, beforeRender) {
     if (!await loadResearchRoute(route.arg)) return;
   } else await changeRouteData();
   if (readerMotion?.done) await readerMotion.done;
-  if (previous !== route.name + route.arg || (!force && before === liveView())) return;
+  if (previous !== route.name + route.arg || (!force && before === liveView() && !(route.name === "overview" && home.today !== homeDate(new Date())))) return;
   if (route.name === "today" && feedChangingView && !beforeRender) return;
   if (beforeRender && !(await beforeRender())) return;
   if (previous !== route.name + route.arg) return;

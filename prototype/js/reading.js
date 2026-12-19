@@ -331,13 +331,14 @@ function updateResearchQueue() {
 }
 function researchFeed() {
   const from = researchFrom();
+  if (from === "overview") return D.recent;
   if (from === "creators") return subscriptionState(subscriptionFilter).rows;
   if (from === "favorites") return favoriteWorks();
   return from === "history" ? D.history : feedList();
 }
 
 function hasResearchQueue() {
-  return ["today", "history", "favorites", "creators"].includes(researchFrom());
+  return ["overview", "today", "history", "favorites", "creators"].includes(researchFrom());
 }
 
 function adjacentWork(direction) {

@@ -2,9 +2,73 @@
 let overlayTrigger = null;
 let overlayExit = null;
 let focusDestination = false;
+// Capture the actual control even in WebKit, where clicking a button need not focus it.
+let overviewClick;
+document.addEventListener("click",event=>{
+  overviewClick = event.target.closest(".ov button, .ov a, #overlay.ov-dialog button");
+  setTimeout(()=>{ overviewClick=null; },0);
+},true);
+
+function overviewBounds(trigger) {
+  return trigger?.isConnected && !trigger.closest("[inert]") ? trigger.getBoundingClientRect() : null;
+}
+
+function overviewOrigin(r,sheet) {
+  if (!r) return null;
+  const box=sheet.getBoundingClientRect();
+  if (!r.width || !r.height || r.bottom<=0 || r.top>=innerHeight || r.right<=0 || r.left>=innerWidth) return null;
+  const x=r.left+r.width/2-box.left-box.width/2;
+  const y=r.top+r.height/2-box.top-box.height/2;
+  const scale=Math.min(.92,Math.max(.14,r.width/box.width,r.height/box.height));
+  return `translate(${x}px,${y}px) scale(${scale})`;
+}
+
+function overviewFrame(o) {
+  const sheet=$(".sheet",o);
+  if (!sheet || !o.classList.contains("ov-dialog")) return null;
+  const style=getComputedStyle(sheet);
+  return {transform:style.transform,opacity:style.opacity,shade:getComputedStyle($(".scrim",o)).opacity};
+}
+
+function animateOverviewDialog(o,source,frame,closing=false,shadeStart=0) {
+  const sheet=$(".sheet",o), shade=$(".scrim",o);
+  for (const node of [sheet,shade]) node.getAnimations().forEach(a=>a.cancel());
+  const origin = overviewOrigin(source,sheet);
+  const rest={opacity:1,transform:"none"};
+  const current=frame && {opacity:frame.opacity,transform:frame.transform};
+  const folded={opacity:0,transform:origin || current?.transform || "none"};
+  const timing={duration:closing ? 190 : 275,easing:closing ? "cubic-bezier(.35,0,.6,1)" : "cubic-bezier(.18,.76,.23,1)",fill:"both"};
+  shade.animate([{opacity:frame?.shade ?? shadeStart},{opacity:closing ? 0 : 1}],timing);
+  return sheet.animate([current || folded,closing ? folded : rest],timing);
+}
+
+document.addEventListener("keydown",event=>{
+  if (event.key!=="Tab") return;
+  const dialog=$("#overlay.ov-dialog.on:not([inert])");
+  if (!dialog) return;
+  const stops=$$("button:enabled,a[href],textarea,input,select",dialog).filter(el=>!el.closest("[inert]") && el.getClientRects().length);
+  const first=stops[0],last=stops.at(-1);
+  if (!first) return;
+  if (!stops.includes(document.activeElement) || document.activeElement===(event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+});
+window.addEventListener("hashchange",()=>{
+  if ($("#overlay.ov-dialog.on")) closeOverlay();
+});
+
 function openOverlay(html, cls = "") {
   const o = $("#overlay");
-  const active = document.activeElement;
+  const active = overviewClick || document.activeElement;
+  overviewClick=null;
+  const nested = o.classList.contains("ov-dialog") && o.contains(active);
+  const overview = nested || (route.name==="overview" && !!active?.closest(".page.ov"));
+  const frame = overview && overlayExit ? overviewFrame(o) : null;
+  const shade = nested ? getComputedStyle($(".scrim",o)).opacity : null;
+  const source = overview && overviewBounds(active);
+  o.classList.toggle("ov-dialog",overview);
+  o.classList.toggle("ov-instant",overview && reduced);
   if (!o.classList.contains("on") || (!o.contains(active) && active !== document.body)) {
     overlayTrigger = active === document.body && cls === "search-sheet" ? $('#rail [onclick="openSearch()"]') : active;
   }
@@ -15,6 +79,10 @@ function openOverlay(html, cls = "") {
   o.classList.add("on");
   const sheet = $(".sheet", o);
   sheet.tabIndex = -1;
+  if (overview) {
+    sheet.setAttribute("aria-modal","true");
+    if (!reduced) animateOverviewDialog(o,source,frame,false,shade || 0);
+  }
   sheet.focus({ preventScroll: true });
   return sheet;
 }
@@ -23,18 +91,25 @@ function closeOverlay() {
   if (!o.classList.contains("on") || overlayExit) return;
   const origin = location.hash;
   const trigger = overlayTrigger;
+  const overview = o.classList.contains("ov-dialog");
   const finish = () => {
     o.replaceChildren();
-    o.classList.remove("on");
+    o.classList.remove("on","ov-dialog","ov-instant");
     o.inert = false;
     overlayTrigger = null;
     overlayExit = null;
     if (origin !== location.hash || focusDestination || !trigger) return;
-    focusControl(trigger);
+    if (!overview || trigger.isConnected) focusControl(trigger);
+    else if (route.name==="overview") {
+      const view=$("#view");
+      view.tabIndex=-1;
+      view.focus({preventScroll:true});
+    }
   };
   if (reduced) return finish();
+  const frame = overview && overviewFrame(o);
   o.inert = true;
-  const exit = o.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: "ease-out" });
+  const exit = overview ? animateOverviewDialog(o,overviewBounds(trigger),frame,true) : o.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: "ease-out" });
   overlayExit = exit;
   exit.finished.then(() => { if (overlayExit === exit) finish(); }, () => {});
 }

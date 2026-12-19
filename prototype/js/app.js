@@ -42,11 +42,32 @@ function restoreWorkPosition(final = true) {
   if (final) returnPosition = null;
 }
 
+// The desktop opens / without a hash. Compare the same route that render uses.
+function routeParts(hash) {
+  const [name, arg] = hash.split("?")[0].replace(/^#\//, "").split("/");
+  return [ALIAS[name] || name || "overview", arg];
+}
+
 function render(load = true, retainedDock = null) {
-  let [name, arg] = location.hash.split("?")[0].replace(/^#\//, "").split("/");
-  name = ALIAS[name] || name;
+  const [name, arg] = routeParts(location.hash);
   const n = ROUTES[name] ? name : "overview";
   const changed = n !== route.name || arg !== route.arg;
+  if (changed || n !== "overview") return renderRoute(n, arg, changed, load, retainedDock);
+
+  // WebKit clamps scrollY when the empty overview shell is measured before
+  // its grid, review and notes mount. Keep the live height for this redraw
+  // only, so even a scroll during the return animation survives refresh.
+  const view = $("#view");
+  const previous = view.style.minHeight;
+  view.style.minHeight = view.offsetHeight + "px";
+  try {
+    renderRoute(n, arg, changed, load, retainedDock);
+  } finally {
+    view.style.minHeight = previous;
+  }
+}
+
+function renderRoute(n, arg, changed, load, retainedDock) {
   if (changed) {
     if (route.name === "favorites" && route.arg === "ideas") favoriteState.ideas.reader = null;
     // Set this on the list entry *before* leaving it. Chrome otherwise
@@ -112,7 +133,7 @@ const AFTER = {
   ideas: mountLibraryNote,
   today: renderTodayBar,
   creators: mountSubscriptions,
-  overview: () => { countUp(); drawLines(); },
+  overview: () => mountOverview(),
   favorites: tab => { if (tab === "ideas") ideasMounted(favoriteState.ideas); },
   research: (id) => researchMounted(id),
   data: () => { countUp(); drawLines(); },
@@ -202,7 +223,7 @@ function fadeInPage() {
 let departingY;
 window.addEventListener("popstate", () => { departingY = scrollY; });
 function navigate(event) {
-  const [next, id] = location.hash.split("?")[0].replace(/^#\//, "").split("/");
+  const [next, id] = routeParts(location.hash);
   const turn = readerTurn?.href === location.hash && route.name === "research" ? readerTurn : null;
   readerTurn = null;
   roundOpening = null;
@@ -227,9 +248,9 @@ function navigate(event) {
   }
   if (opening) {
     researchOrigin = route.name;
-    if (route.name === "overview" && researchFrom() === "today") {
-      const pendingIds = feedList().map(entry => entry.id);
-      researchQueue = pendingIds.includes(id) ? pendingIds : [id, ...pendingIds];
+    if (route.name === "overview" && researchFrom() === "overview") {
+      const savedIds = D.recent.map(entry => entry.id);
+      researchQueue = savedIds.includes(id) ? savedIds : [id, ...savedIds];
     }
     const params = new URLSearchParams(location.hash.split("?")[1]);
     const idea = params.get("idea");

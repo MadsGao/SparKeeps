@@ -4,6 +4,9 @@
 
 ## 构建
 
+- 从日常开发的 SparKeeps 主线构建。将 `docs/release-notes/next.md` 的待发布条目编入正式正文，保存为 `docs/release-notes/vX.Y.Z.md`。首行写该版发布日期（`YYYY-MM-DD` 或 UTC 发布时间），空一行后写 GitHub Release 的 Markdown 正文，首个标题为 `## 灵感库 X.Y.Z`，可附 `build N`。发布时把空行后的同一份正文用于对应 GitHub Release，并将已发条目从 `next.md` 移出。
+- `desktop/build.sh` 按打包后的 Info.plist 版本选择正文并嵌入应用的 `prototype/index.html`。缺文件、标题版本不符、空正文、日期错误或最终资源漏带均会中止构建。测试构建覆盖 build 号时仍使用同一营销版本的正文。
+
 - 用 uv sync 准备锁定的 Python 环境。公开构建只从 desktop/capture_components.py 指定的 Chrome for Testing 官方 HTTPS 地址下载 mac-arm64 原始 ZIP，拒绝跳转，先验证大小及 SHA-256，再用 ditto 解压，按 backend/lgk/runtime_integrity.py 的独立固定值核对目录树、架构、版本、驱动配对和签名类型。源码启动和本地构建使用同源的独立版本目录。
 - 此版本浏览器只有链接器临时签名，接受依据是预先审查的官方包和目录摘要，不表示 Google 签名或 Apple 公证。发行签名必须严格通过，Node 始终单独验证。升级时先独立复核上游来源、原包、目录、身份和驱动锁，再评审固定值变更。不得从待发布的目录反推白名单。发布前复测安装、跨归档复用、损坏拒绝、隔离启动以及实际系统安全提示。
 - 从 Sparkle 官方 Release 取 2.10.1 的 Sparkle-2.10.1.tar.xz，解到 dist/sparkle-2.10.1。

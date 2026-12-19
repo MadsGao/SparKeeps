@@ -57,37 +57,43 @@ img { display: block; max-width: 100%; }
 
 /* 外壳 */
 .shell { --rail: 64px; display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); min-height: 100vh; transition: grid-template-columns .24s cubic-bezier(.2,.8,.2,1); }
-.shell.open { --rail: 220px; }
-.rail { --rail-axis: 22px; min-width: 0; position: sticky; top: 0; height: 100vh; z-index: 30; display: flex; flex-direction: column; gap: 4px; padding: 14px 10px; border-width: 0 1px 0 0; border-radius: 0; }
-.rail a.rail-logo { justify-content: flex-start; padding: 0 calc(var(--rail-axis) - 16px); gap: 6px; min-height: 44px; margin-bottom: 14px; color: var(--text-1); }
-.rail-logo img { max-width: none; width: 32px; height: 32px; border-radius: 8px; flex: none; }
-.rail-logo .brand-name { flex: none; font-family: var(--serif); font-size: 1.1875rem; line-height: 1.2; font-weight: 600; letter-spacing: .04em; }
-.rail-logo small { color: var(--text-2); font-size: .75rem; line-height: 1.25; font-weight: 500; letter-spacing: .025em; }
-.rail a, .rail button.item { position: relative; display: flex; align-items: center; gap: 11px; height: 44px; padding: 0 calc(var(--rail-axis) - 11px); border-radius: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
-.rail a:hover, .rail button.item:hover { background: var(--hairline); color: var(--text-1); }
-/* 选中底色在新旧入口同时交接，连续切换沿用当前颜色。 */
-.rail a:not(.rail-logo) {
-  background-color: transparent;
-  transition: background-color 180ms ease-out, color 150ms ease-out;
+.shell.open { --rail: 200px; }
+.rail {
+  --rail-axis:22px; --row:38px; --group:20px; --slide:.24s cubic-bezier(.2,.8,.2,1);
+  min-width:0; position:sticky; top:0; height:100dvh; z-index:30; display:flex; flex-direction:column;
+  padding:12px 10px; border-width:0 1px 0 0; border-radius:0; overflow-y:auto; overflow-x:clip; scrollbar-width:none;
 }
-.rail a:not(.rail-logo):hover { background-color: var(--hairline); }
-.rail a.on:not(.rail-logo) { background: var(--primary-bg); color: var(--primary-fg); }
-.rail svg { flex: none; width: 22px; height: 22px; stroke-width: 1.6; }
-.rail .lbl { flex: none; font-size: 14px; font-weight: 500; }
-.rail :is(.lbl, .brand-name) { opacity: 0; transition: opacity .1s ease-out; }
-.shell.open .rail :is(.lbl, .brand-name) { opacity: 1; transition: opacity .16s ease-out .06s; }
+.rail a,.rail button.item {
+  position:relative; display:flex; align-items:center; flex:none; gap:10px; height:var(--row);
+  padding:0 calc(var(--rail-axis) - 8px); border-radius:8px; color:var(--text-2); white-space:nowrap;
+  transition:color .15s ease,background-color .15s ease;
+}
+.rail a:hover,.rail button.item:hover { background-color:var(--hairline); color:var(--text-1); }
+.rail a.on { color:var(--text-1); }
+.rail-marker { position:absolute; inset:0; z-index:-1; border-radius:8px; pointer-events:none;
+  background:color-mix(in srgb,var(--text-1) 8%,transparent); transform-origin:left center; }
+[data-theme="dark"] .rail-marker { background:#ffffff18; }
+.rail svg { flex:none; width:16px; height:16px; stroke-width:1.6; }
+.rail .lbl { font-size:14px; font-weight:400; }
+.rail :is(.lbl,.brand-name) { min-width:0; overflow:hidden; opacity:0; transition:opacity .1s ease-out; }
+.shell.open .rail :is(.lbl,.brand-name) { opacity:1; transition:opacity .16s ease-out .06s; }
+.rail .rail-pair { position:relative; flex:none; height:calc(2 * var(--row)); transition:height var(--slide); }
+.shell.open .rail-pair { height:var(--row); }
+.rail .rail-pair a { max-width:100%; transition:max-width var(--slide),background-color .15s ease,color .15s ease; }
+.shell.open .rail-pair a { max-width:calc(100% - 2 * var(--rail-axis) + 1px); }
+.rail button.item.rail-action { position:absolute; bottom:0; right:0; width:calc(2 * var(--rail-axis) - 1px); justify-content:center; padding:0; }
+.rail a.rail-logo { padding:0 calc(var(--rail-axis) - 13px); color:var(--text-1); gap:8px; }
+.rail-logo img { max-width:none; width:26px; height:26px; border-radius:7px; flex:none; }
+.rail-logo .brand-name { font-family:var(--serif); font-size:17px; line-height:1.25; font-weight:600; letter-spacing:.04em; }
+.rail > .rail-pair { margin-bottom:12px; }
+.rail > a:is([href="#/overview"],[href="#/data"]) { margin-top:var(--group); }
+.rail .dot { position:absolute; left:calc(var(--rail-axis) + 6px); top:6px; width:6px; height:6px; border-radius:50%; background:var(--down); }
+.rail .bottom { margin-top:auto; padding-top:var(--group); }
+.rail .bottom .item:not(.rail-action) { width:100%; }
+.rail .bottom .rail-pair { margin-top:var(--group); }
+@media (max-height:690px) { .rail { --row:36px; --group:14px; padding-block:8px; } }
 @media (prefers-reduced-motion: reduce) {
-  .shell, .shell.open .rail :is(.lbl, .brand-name), .rail :is(.lbl, .brand-name) { transition: none; }
-}
-.rail .dot { position: absolute; left: 30px; top: 10px; width: 6px; height: 6px; border-radius: 50%; background: var(--down); }
-.rail .sep { flex: none; height: 1px; background: var(--hairline); margin: 8px 6px; }
-.rail .bottom { margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-@media (max-height: 825px) {
-  .rail { overflow-y: auto; scrollbar-width: none; gap: 2px; padding-block: 8px; }
-  .rail .bottom { gap: 2px; }
-  .rail a, .rail button.item { flex-shrink: 0; height: clamp(32px, 5.75vh, 42px); }
-  .rail a.rail-logo { margin-bottom: 4px; }
-  .rail .sep { margin-block: 4px; }
+  .shell,.rail .rail-pair,.rail .theme-symbol svg,.shell.open .rail :is(.lbl,.brand-name),.rail :is(.lbl,.brand-name) { transition:none; }
 }
 .support-unread, .shell:not(.open) .task-summary[data-state="attention"]::after {
   content: ""; position: absolute; top: calc(50% - 15px); left: calc(var(--rail-axis) + 8px); width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface-1);
@@ -239,11 +245,16 @@ img { display: block; max-width: 100%; }
   .rail a, .rail button.item { flex-shrink: 0; }
 }
 @media (max-width: 660px) {
-  .shell, .shell.open { --rail: 52px; }
-  .rail { --rail-axis: 20px; padding-inline: 6px; }
-  .shell.open .rail { width: min(220px, 80vw); background: var(--surface-1); }
+  .shell { --rail:52px; }
+  .rail { --rail-axis:20px; padding-inline:6px; }
   .topbar { padding-inline: 14px; }
   .page { padding-top: 24px; }
+}
+
+@media (max-width:540px) {
+  .shell.open { --rail:52px; }
+  .rail { width:52px; transition:width var(--slide); }
+  .shell.open .rail { width:min(200px,80vw); background:var(--surface-1); }
 }
 
 .theme-symbol { display: grid; flex: none; place-items: center; }
