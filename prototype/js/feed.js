@@ -254,10 +254,10 @@ function openTodayDetail(i) {
 function listMode(list, from = feedState.history ? "history" : "today", selected = feedState.idx) {
   return `<div class="list">${list.map((f, i) => { const c = cr(f.c), n = ideasOf(f.id).length; return `
     <article class="lrow${f.kind === "xpost" && !f.cover ? " post-no-cover" : ""}${i === selected ? " sel" : ""}" data-feed-id="${f.id}">
-      <a class="lmedia" href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')" aria-label="${esc(workTitle(f.title))}">
+      <a class="lmedia" href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')" aria-label="${esc(from === "overview" ? homeWorkTitle(f) : workTitle(f.title))}">
         ${f.kind === "text" ? `<div class="ltext serif">${esc(previewText(f.summary || f.title, 90))}</div>` : media(f)}</a>
       <div class="lbody"><span class="lkind"><span class="kind">${f.link_pending ? "链接已保存 · 待补全" : KIND[f.kind]}</span>${["today","history"].includes(from) ? "" : sharedNote(f)}</span>
-        <h3 class="serif"><a href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')">${esc(workTitle(f.title))}</a></h3>
+        <h3 class="serif"><a href="${researchHref(f.id, from)}" onclick="return openFeedLink(event,${i},'${from}')">${esc(from === "overview" ? homeWorkTitle(f) : workTitle(f.title))}</a></h3>
         ${f.brief && f.kind !== "xpost" ? `<p>${esc(previewText(f.brief, 110))}</p>` : f.noteTopics?.length ? `<p>${tagList(f.noteTopics.slice(0, 2))}</p>` : ""}
         <div class="lfoot">${workSource(f, c)}${n ? `<span class="mine-count">${ic("pen")}${n} 条灵感</span>` : ""}</div></div>
       <div class="lacts">${feedItemActions(f, from)}</div>
@@ -269,6 +269,7 @@ function feedItemActions(f, from) {
         <button class="ibtn${from === "favorites" ? " on" : ""}" onclick="contentAction('${f.id}','favorite',this)" aria-pressed="${Boolean(f.favorite)}" title="${label}" aria-label="${label}">${ic(f.favorite ? "bookmarkOn" : "bookmark")}</button>`;
 }
 function openFeedLink(event, index, from) {
+  if (from === "overview") return true;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return true;
   if (from === "creators") {
     postQueue(from);

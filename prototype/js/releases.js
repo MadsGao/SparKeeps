@@ -1,5 +1,23 @@
 let refreshingReleases = false;
 let bundledReleaseNotes;
+const releaseCacheKey = "release-notes-v2";
+
+function releaseVersionKey(version) {
+  return version?.trim().toLowerCase().replace(/^v(?=\d)/, "");
+}
+
+function currentReleaseArticle() {
+  return $(".log-reader [data-current-release]");
+}
+
+function releaseAtLeastCurrent(version, current) {
+  const candidate = releaseVersionKey(version);
+  if (!/^\d+\.\d+\.\d+$/.test(candidate ?? "")) return false;
+  const floor = releaseVersionKey(current).split(".").map(Number);
+  const parts = candidate.split(".").map(Number);
+  const difference = parts.findIndex((part, i) => part !== floor[i]);
+  return difference === -1 || parts[difference] > floor[difference];
+}
 
 function releaseTimestamp(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(value)) return null;
@@ -16,7 +34,7 @@ function orderReleaseNotes(entries) {
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const ids = new Set(), versions = new Set();
   return sorted.filter(({id, version}) => {
-    const key = version?.trim().toLowerCase().replace(/^v(?=\d)/, "");
+    const key = releaseVersionKey(version);
     if (ids.has(id) || (key && versions.has(key))) return false;
     ids.add(id);
     if (key) versions.add(key);
@@ -46,6 +64,23 @@ function releaseBody(release) {
   return body;
 }
 
+function validRemoteReleaseNotes(releases) {
+  return Array.isArray(releases) ? releases.filter(release =>
+    typeof release?.id === "string" && release.id &&
+    typeof release.version === "string" && release.version.trim() &&
+    typeof release.html === "string").map(release => ({
+    ...release,
+    date: releaseTimestamp(release.published_at) === null ? release.date : release.published_at,
+  })) : [];
+}
+
+function mergeRemoteReleaseNotes(fresh, cached) {
+  const versions = new Set(fresh.map(entry => releaseVersionKey(entry.version)));
+  const ids = new Set(fresh.map(entry => entry.id));
+  return orderReleaseNotes([...fresh, ...cached.filter(entry =>
+    !versions.has(releaseVersionKey(entry.version)) && !ids.has(entry.id))]);
+}
+
 function displayReleaseNotes(releases) {
   const reader = $(".log-reader");
   const selected = $(".log-picker").value;
@@ -59,18 +94,21 @@ function displayReleaseNotes(releases) {
     date: article.querySelector("time").dateTime,
     article,
   }));
-  const remote = Array.isArray(releases) ? releases.filter(release =>
-    typeof release?.id === "string" && release.id && typeof release.version === "string" &&
-    typeof release.html === "string").map(release => ({
-    ...release,
-    date: releaseTimestamp(release.published_at) === null ? release.date : release.published_at,
-  })) : [];
-  const articles = orderReleaseNotes([...bundledReleaseNotes, ...remote]).map(entry => {
+  const current = bundledReleaseNotes.find(entry => entry.article.hasAttribute("data-bundled-release"));
+  const currentKey = releaseVersionKey(current?.version);
+  const correction = current && releases.find(entry => releaseVersionKey(entry.version) === currentKey &&
+    releaseTimestamp(entry.date) !== null && releaseBody(entry).textContent !== "此版本没有附带更新说明。");
+  const local = correction ? bundledReleaseNotes.filter(entry => entry !== current) : bundledReleaseNotes;
+  const remote = releases.filter(entry => releaseVersionKey(entry.version) !== currentKey);
+  if (correction) remote.push({...correction, id: current.id, version: current.version});
+  if (current) current.article.dataset.currentRelease = "";
+  const articles = orderReleaseNotes([...local, ...remote]).map(entry => {
     if (entry.article) return entry.article;
     const article = document.createElement("article");
     article.className = "github-release";
     article.dataset.update = entry.id;
     article.dataset.version = entry.version.trim();
+    if (entry.id === current?.id) article.dataset.currentRelease = "";
     const date = document.createElement("time");
     if (entry.timestamp !== null) date.dateTime = entry.date;
     article.append(date, releaseBody(entry));
@@ -80,7 +118,7 @@ function displayReleaseNotes(releases) {
   $(".log-dates").replaceChildren();
   $(".log-picker").replaceChildren();
   prepareLogDates(Array.from(reader.children).some(article => article.dataset.update === selected)
-    ? selected : latestSupportUpdate());
+    ? selected : defaultSupportUpdate());
   if (selected && $(".log-picker").value === selected) {
     reader.scrollTop = scroll;
     timeline.scrollTop = offset;
@@ -90,20 +128,34 @@ function displayReleaseNotes(releases) {
 }
 
 async function refreshReleaseNotes() {
-  const cache = S.get("release-notes", null);
-  if (refreshingReleases || (cache && Date.now() - cache.time < 30 * 60 * 1000)) return;
+  const version = currentReleaseArticle()?.dataset.version ?? "";
+  const cache = S.get(releaseCacheKey, null);
+  if (refreshingReleases || (cache?.version === version && Date.now() - cache.time < 30 * 60 * 1000)) return;
   refreshingReleases = true;
   try {
     const response = await fetch("/release-notes");
     if (!response.ok) return;
-    const releases = await response.json();
-    S.set("release-notes", { time: Date.now(), releases });
+    const fresh = await response.json();
+    if (!Array.isArray(fresh)) return;
+    const current = releaseVersionKey(version);
+    const eligible = validRemoteReleaseNotes(fresh).filter(entry =>
+      releaseVersionKey(entry.version) !== current ||
+      (releaseTimestamp(entry.date) !== null && entry.html.trim()));
+    const releases = mergeRemoteReleaseNotes(eligible, cachedReleaseNotes(version));
     displayReleaseNotes(releases);
+    S.set(releaseCacheKey, { time: Date.now(), version, releases });
   } catch {
     // Keep the cached or bundled release notes available offline.
   } finally {
     refreshingReleases = false;
   }
+}
+
+function cachedReleaseNotes(version) {
+  const cache = S.get(releaseCacheKey, null);
+  const entries = validRemoteReleaseNotes((cache ?? S.get("release-notes", null))?.releases);
+  if (cache?.version === version) return orderReleaseNotes(entries);
+  return orderReleaseNotes(entries.filter(entry => releaseVersionKey(entry.version) !== releaseVersionKey(version)));
 }
 
 function desktopUpdateCommand(action) {
@@ -143,8 +195,8 @@ function renderDesktopUpdate(update) {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  const cache = S.get("release-notes", null);
-  displayReleaseNotes(cache?.releases);
+  const version = $(".log-reader [data-bundled-release]")?.dataset.version ?? "";
+  displayReleaseNotes(cachedReleaseNotes(version));
   refreshReleaseNotes();
   $("#update-check").onclick = () => sendDesktopUpdate("check");
   $("#update-auto").onchange = event => sendDesktopUpdate(event.target.checked ? "auto-on" : "auto-off");

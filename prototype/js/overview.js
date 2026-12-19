@@ -1,103 +1,527 @@
-// 概览：Agent 每日简报
+// All dates are local calendar days. Editing an idea never moves its creation date.
+const home = { year: null, mode: "saved", days: new Map(), labels: { saved: "收藏", ideas: "观点" } };
+function homeDate(date) {
+  return [date.getFullYear(), date.getMonth()+1, date.getDate()].map(n => String(n).padStart(2,"0")).join("-");
+}
+function homeWorkTitle(row) {
+  const title = row.title?.split(/\n|[#＃]/u)[0].trim() || row.title || row.brief || "未命名收藏";
+  // Some platforms put the entire post in title. Keep a complete opening sentence.
+  return title.length > 80 ? title.match(/^.{6,}?[。！？!?]/u)?.[0] || title : title;
+}
+function homeTitle(row) {
+  return row.saved_at != null ? row.title || row.brief || "未命名收藏" : row.text || row.quote || "未命名观点";
+}
 function pageOverview() {
-  const today = new Date().toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
-  renderTop(`<div class="crumb"><b>概览</b><span>${today}</span></div>`);
-  const picks = D.recent.slice(0, 3);
-  const accounts = PFS.map((platform) => [platform, D.overviewAccounts[platform]?.snapshot]).filter(([, snapshot]) => snapshot);
-  const performance = overviewPerformance(accounts);
-  const fans = accounts.map(([, snapshot]) => snapshot.fans).filter(Number.isFinite);
-  const yesterday = dataDay(-1);
-  const gains = accounts.flatMap(([, snapshot]) => (snapshot.fans_daily || []).filter(([day]) => day === yesterday));
-  const change = gains.reduce((sum, [, value]) => sum + value, 0);
-  const latest = D.approvals[0];
-  const topics = Number(picks.length > 0) + Number(!!latest);
-  const w = 520, h = 120;
-  const line = performance.daily.length > 1 ? linePath(performance.daily.map(([, count]) => count), w, h, 10, 0) : "";
-  return `
-  <div class="page ov">
-    <section class="brief">
-      <h1 class="serif">${topics ? `今天有 ${topics} 件事值得你关注。` : "今天有什么值得关注？"}</h1>
-      <p>${[
-        `今日收录 ${D.readingCounts.collected} 条 · 待阅 ${(D.readingCounts.manual_pending || 0)} 条。`,
-        latest ? `Agent 有 ${D.approvals.length} 项建议等你确认。` : "",
-      ].join("") || "关注的博主更新和你投递的作品会汇总在这里。"}</p>
-    </section>
-
-    <section class="metrics">
-      <a class="metric panel" href="#/today"><span class="m-lbl">今日收录</span>${overviewNumber(D.readingCounts.collected)}<span class="m-sub">待阅 ${(D.readingCounts.manual_pending || 0)} 条</span></a>
-      <a class="metric panel" href="#/data"><span class="m-lbl">近 7 日播放</span>${overviewNumber(performance.total)}<span class="m-sub">${performance.label}</span></a>
-      <a class="metric panel" href="#/data"><span class="m-lbl">粉丝总数</span>${overviewNumber(fans.length ? fans.reduce((sum, value) => sum + value, 0) : null)}<span class="m-sub">${gains.length ? `<span class="${change < 0 ? "down" : "up"}">${change > 0 ? "+" : ""}${dataNumber(change)}</span> 昨日 · ${gains.length} 个平台` : `已读取 ${fans.length} 个平台`}</span></a>
-      <a class="metric panel" href="#/agent"><span class="m-lbl">待你处理</span>${overviewNumber(D.approvals.length)}<span class="m-sub">Agent 需要你确认</span></a>
-    </section>
-
-    <div class="ov-cols">
-      <section class="panel picks">
-        <header class="ph"><h2>今日重点</h2>${picks.length ? '<span class="ai-badge agent">最近收录</span>' : ""}<a class="more" href="#/today">查看待阅 ${(D.readingCounts.manual_pending || 0)} 条</a></header>
-        ${picks.map((f) => { const c = cr(f.c); return `
-          <article class="pick${f.kind === "xpost" && !f.cover ? " post-no-cover" : ""}" data-feed-id="${f.id}">
-            <a class="pick-media" href="${researchHref(f.id, "today")}">${media(f)}</a>
-            <div class="pick-body">
-              <div class="pick-meta"><span class="kind">${f.link_pending ? "链接已保存 · 待补全" : KIND[f.kind]}</span></div>
-              <h3 class="serif"><a href="${researchHref(f.id, "today")}">${esc(previewText(f.title, 64))}</a></h3>
-              ${["text","xpost"].includes(f.kind) ? "" : `<p>${esc(previewText(f.brief, 100))}</p>`}
-              <div class="pick-foot">${workSource(f, c)}<a class="btn sm" href="${researchHref(f.id, "today")}">${ic(f.kind === "video" ? "read" : "pen")}${f.kind === "video" ? "深入研究" : "阅读笔记"}</a></div>
-            </div>
-          </article>`; }).join("") ||
-          '<div class="tools empty-inline"><p class="muted">关注的更新会出现在这里。</p><button class="btn sm" onclick="openIntake()">投递链接</button></div>'}
-      </section>
-
-      <div class="ov-side">
-        <section class="panel perf">
-          <header class="ph"><h2>我的内容表现</h2><a class="more" href="#/data">最近 7 天</a></header>
-          <div class="perf-top"><div>${overviewNumber(performance.total)}<span class="m-sub">${performance.label}</span></div>
-            ${line ? `<svg class="spark-lg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="每日播放与观看趋势"><defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
-              <path d="${line}L${w},${h}L0,${h}Z" fill="url(#pg)"/><path class="draw" pathLength="1" d="${line}" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>` : ""}</div>
-          ${line ? `<div class="perf-days">${performance.daily.map(([day]) => `<span>${esc(day.slice(5).replace("-", "/"))}</span>`).join("")}</div>` : ""}
-          ${accounts.length ? `<div class="perf-pfs">${accounts.map(([platform, snapshot]) => `<span title="${esc(metricLabel(snapshot, platform))}">${pfIcon(PLATFORM[platform])}${PLATFORM[platform]}<b>${overviewValue(snapshot.value)}</b></span>`).join("")}</div>` : ""}
-        </section>
-        ${agentFeed()}
+  const now = new Date();
+  $("#topbar").replaceChildren();
+  home.today = homeDate(now);
+  home.saved = D.recent;
+  home.ideas = D.ideas.filter(x => x.kind === "idea");
+  home.days.clear();
+  const years = new Set([now.getFullYear(), now.getFullYear()-1]);
+  for (const type of ["saved","ideas"]) {
+    for (const row of home[type]) {
+      const date = new Date((row.saved_at ?? row.created)*1000);
+      const day = homeDate(date);
+      if (day<=home.today) years.add(date.getFullYear());
+      if (!home.days.has(day)) home.days.set(day,{ saved:[], ideas:[] });
+      home.days.get(day)[type].push(row);
+    }
+  }
+  if (!years.has(home.year)) home.year = now.getFullYear();
+  prepareReview();
+  return `<div class="page ov">
+    <section class="ov-history">
+      <div class="ov-totals">
+        <button onclick="homeList('saved')">${ic("bookmark")}<span>累计收藏</span><strong>${home.saved.length}</strong></button>
+        <button onclick="homeList('ideas')">${ic("quote")}<span>累计观点</span><strong>${home.ideas.length}</strong></button>
+        <a href="#/creators">${ic("users")}<span>已订阅博主</span><strong>${D.creators.length}</strong></a>
       </div>
-    </div>
-
-    ${latest ? `<section class="suggest panel">
-      <span class="ai-badge agent">建议</span>
-      <div class="suggest-copy">${previewDisclosure(latest.body, 140)}</div>
-      <a class="btn" href="#/research/${latest.content_id}">查看依据</a><a class="btn primary" href="#/agent">处理建议</a>
-    </section>` : ""}
+      <div class="ov-tools">
+        <div class="ov-switch" role="group" aria-label="热力图类型">${Object.entries(home.labels).map(([key,label]) => `<button data-mode="${key}" aria-pressed="${home.mode===key}">${label}</button>`).join("")}</div>
+        <span id="ov-summary" aria-live="polite"></span>
+        <select aria-label="选择年份">${[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y===home.year?"selected":""}>${y} 年</option>`).join("")}</select>
+      </div>
+      <div class="ov-scroll"><div class="ov-grid" role="group" aria-label="每日新增，方向键切换日期，回车查看"></div></div>
+      <div class="ov-scale">少${[0,1,2,3,4].map(i=>`<i data-level="${i}"></i>`).join("")}多</div>
+      <div id="ov-tip" role="tooltip" popover="manual"></div>
+    </section>
+    <section><header class="ov-head"><h2>今日回顾</h2><div id="ov-controls"></div></header>
+      <div class="panel ov-review"></div></section>
+    ${recentSections()}
+    <div id="ov-source-tip" popover="manual" aria-hidden="true"></div>
   </div>`;
 }
 
-function overviewPerformance(accounts) {
-  const reports = accounts.filter(([, { metric, value }]) => metric === "views" && Number.isFinite(value));
-  const [, first] = reports[0] || [];
-  const comparable = reports.filter(([, snapshot]) => snapshot.period_start === first.period_start && snapshot.period_end === first.period_end);
-  const total = comparable.length ? comparable.reduce((sum, [, { value }]) => sum + value, 0) : null;
-  const dates = (first?.trend || []).map(([day]) => day);
-  const aligned = dates.length === 7 && comparable.every(([, { trend }]) =>
-    trend?.length === dates.length && trend.every(([day, count], i) => day === dates[i] && Number.isFinite(count)));
-  return {
-    total,
-    label: comparable.length ? `播放与观看 · ${comparable.length} 个平台` : "等待创作者数据",
-    daily: aligned ? dates.map((day, i) => [day, comparable.reduce((sum, [, { trend }]) => sum + trend[i][1], 0)]) : [],
+function recentDate(seconds) {
+  return new Date(seconds*1000).toLocaleDateString("zh-CN",{month:"long",day:"numeric"});
+}
+
+function recentWork(row) {
+  const author = cr(row.c);
+  const image = row.cover || row.images?.[0];
+  const title = homeWorkTitle(row);
+  return `<article class="ov-work" data-feed-id="${esc(row.id)}">
+    <a href="${researchHref(row.id,"overview")}" title="${esc(title)}">
+      <div class="ov-cover" aria-hidden="true">
+        <div class="ov-art">${pfIcon(author.pf) || ic("bookmark")}
+          ${author.avatar ? `<img src="${esc(author.avatar)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
+        ${coverStyle(image)==="none" ? "" : `<img src="${esc(image)}" alt="" loading="lazy" onerror="this.remove()">`}
+      </div>
+      <h3>${esc(title)}</h3>
+      <div class="ov-byline">${avatar(author,true)}${pfIcon(author.pf)}<span>${esc(author.name || "未知作者")}</span>
+        <time>${recentDate(row.saved_at)}</time></div>
+    </a>
+  </article>`;
+}
+
+function homeSource(row, idea) {
+  const id = idea ? row.from : row.id;
+  if (!id) return "<span>随手记</span>";
+  const work = idea ? home.saved.find(entry=>entry.id===id) || item(id) : row;
+  const author = work?.author || row.author || PLATFORM[row.platform];
+  const original = row.title || work?.title || "来源作品";
+  // Strip trailing hashtag runs only. Keep embedded # characters and the original record.
+  const clean = original.replace(/(?:[#＃][^#＃\s]+\s*)+$/u,"").trim() || original;
+  const firstLine = clean.split("\n")[0];
+  const sentence = firstLine.match(/^.{6,}?[。！？!?]/u)?.[0] || firstLine;
+  const title = sentence.replace(/^第\s*\d+\s*集\s*[|｜:：]\s*/u,"");
+  const short = title.length>22 ? title.replace(/^.{2,12}[：:｜|]\s*(?=.{8})/u,"") : title;
+  const cue = idea && row.t!=null ? mmss(row.t) : "";
+  const full = [author,clean,cue].filter(Boolean).join(" · ");
+  const href = researchHref(id,"overview") + (idea ? "&idea="+row.id : "");
+  return `<a class="ov-source" href="${esc(href)}" aria-label="查看来源，${esc(full)}">
+    ${author ? `<b>${esc(author)}</b>` : ""}<span>${esc(short)}</span>
+    ${cue ? `<small>${cue}</small>` : ""}${ic("external")}</a>`;
+}
+
+function mountHomeSources() {
+  const page = $(".page.ov"), tip = $("#ov-source-tip",page);
+  function show(event) {
+    const link = event.target.closest(".ov-source");
+    if (!link || link.contains(event.relatedTarget)) return;
+    tip.textContent = link.getAttribute("aria-label").slice("查看来源，".length);
+    if (!tip.matches(":popover-open")) tip.showPopover();
+    const rect = link.getBoundingClientRect();
+    tip.style.left = Math.max(8,Math.min(rect.left,innerWidth-tip.offsetWidth-8))+"px";
+    const above = rect.top-tip.offsetHeight-8;
+    tip.style.top = Math.max(8,above>=8 ? above : Math.min(rect.bottom+8,innerHeight-tip.offsetHeight-8))+"px";
+  }
+  function leave(event) {
+    const link = event.target.closest(".ov-source");
+    if (link && !link.contains(event.relatedTarget)) hideHomeSource();
+  }
+  page.addEventListener("pointerover",show);
+  page.addEventListener("focusin",show);
+  page.addEventListener("pointerout",leave);
+  page.addEventListener("focusout",leave);
+  page.addEventListener("keydown",event=>{ if (event.key==="Escape") hideHomeSource(); });
+  page.addEventListener("click",hideHomeSource);
+}
+function hideHomeSource() {
+  $("#ov-source-tip:popover-open")?.hidePopover();
+}
+window.addEventListener("scroll",hideHomeSource,{passive:true});
+window.addEventListener("resize",hideHomeSource);
+
+function recentIdea(row) {
+  const id = esc(row.id);
+  const source = homeSource(row,true);
+  return `<article class="ov-note" data-idea-id="${id}">
+    <button class="ov-excerpt" data-id="${id}" onclick="openIdeaDetail(this.dataset.id,'overview')" aria-haspopup="dialog">
+      <span>${esc(row.quote || row.text)}</span>
+    </button>
+    <footer><time>${recentDate(row.created)}</time>${source}${ideaCommentButton(row,"overview")}</footer>
+  </article>`;
+}
+
+function recentSections() {
+  return `<section class="ov-saved" aria-labelledby="ov-saved-label">
+    <header class="ov-head"><h2 id="ov-saved-label">最近收藏</h2>
+      <div class="ov-browse"><button onclick="homeList('saved')" aria-label="查看全部收藏">查看全部</button>
+        <button aria-label="上一张收藏" aria-controls="ov-track">${ic("left")}</button>
+        <button aria-label="下一张收藏" aria-controls="ov-track">${ic("right")}</button></div>
+    </header>
+    ${home.saved.length ? `<div class="ov-track" id="ov-track">${home.saved.slice(0,12).map(recentWork).join("")}</div>` : '<p class="muted">暂无收藏</p>'}
+  </section>
+  <section class="ov-ideas" aria-labelledby="ov-ideas-label">
+    <header class="ov-head"><h2 id="ov-ideas-label">最近观点</h2>
+      <button onclick="homeList('ideas')" aria-label="查看全部观点">查看全部</button></header>
+    ${home.ideas.length ? `<div class="ov-notes">${home.ideas.slice(0,6).map(recentIdea).join("")}</div>` : '<p class="muted">暂无观点</p>'}
+  </section>`;
+}
+
+function mountRecent() {
+  // One-pixel rows let cards keep their natural height and DOM reading order.
+  const notes = $$(".ov-note");
+  function sizeNotes() {
+    const heights = notes.map(note=>Math.ceil(note.getBoundingClientRect().height+16));
+    notes.forEach((note,i)=>note.style.gridRowEnd="span "+heights[i]);
+  }
+  // The reader restores scroll position synchronously, before ResizeObserver fires.
+  sizeNotes();
+  const masonry = new ResizeObserver(sizeNotes);
+  for (const note of notes) masonry.observe(note);
+  const track = $("#ov-track");
+  const [prev,next] = $$(".ov-browse [aria-controls]");
+  if (!track) { prev.hidden=next.hidden=true; return; }
+  const cards = $$(".ov-work",track);
+  const max = ()=>track.scrollWidth-track.clientWidth;
+  const stops = ()=>[...new Set(cards.map(card=>Math.min(max(),card.offsetLeft-cards[0].offsetLeft)))];
+  let destination = null;
+  function sync() {
+    if (!track.isConnected || track.closest("[inert]")) return;
+    const x = destination ?? track.scrollLeft;
+    prev.hidden=next.hidden=max()<2;
+    prev.setAttribute("aria-disabled",x<1);
+    next.setAttribute("aria-disabled",x>=max()-1);
+    home.trackLeft=track.scrollLeft;
+    // At snap points the previous card can be entirely outside the viewport.
+    // Fade only where an actual card straddles the edge, including during a swipe.
+    const edge = track.getBoundingClientRect();
+    const bounds = cards.map(card=>card.getBoundingClientRect());
+    for (const side of ["left","right"]) {
+      const cut = bounds.some(r=>r.left<edge[side]-.5 && r.right>edge[side]+.5);
+      track.classList.toggle("cut-"+side,cut);
+    }
+  }
+  function move(x) {
+    destination=x;
+    track.scrollTo({left:x,behavior:reduced ? "instant" : "smooth"});
+    sync();
+  }
+  prev.onclick=()=>move(stops().reverse().find(x=>x<(destination ?? track.scrollLeft)-1) ?? 0);
+  next.onclick=()=>move(stops().find(x=>x>(destination ?? track.scrollLeft)+1) ?? max());
+  track.onkeydown=e=>{
+    const current = cards.indexOf(e.target.closest(".ov-work"));
+    const index = {ArrowLeft:current-1,ArrowRight:current+1,Home:0,End:cards.length-1}[e.key];
+    if (index==null || e.altKey || e.metaKey || e.ctrlKey) return;
+    e.preventDefault();
+    if (!cards[index]) return;
+    $("a",cards[index]).focus({preventScroll:true});
+    move(Math.min(max(),cards[index].offsetLeft-cards[0].offsetLeft));
+  };
+  track.addEventListener("scroll",sync,{passive:true});
+  const release=()=>{destination=null;sync();};
+  for (const event of ["scrollend","wheel","pointerdown","touchstart"]) track.addEventListener(event,release,{passive:true});
+  const sizeObserver = new ResizeObserver(release);
+  sizeObserver.observe(track);
+  cards.forEach(card=>sizeObserver.observe(card));
+  track.scrollLeft=home.trackLeft || 0;
+  sync();
+}
+
+function homeRows(day,type) {
+  return day ? home.days.get(day)?.[type] || [] : home[type];
+}
+function homeTypes() {
+  return home.mode === "saved" ? ["saved","ideas"] : ["ideas","saved"];
+}
+function homeList(type, day) {
+  hideHomeTip();
+  const title = day || (type==="saved" ? "收藏内容" : "观点卡片");
+  const rows = (type ? [type] : homeTypes()).map(key=>{
+    const list = homeRows(day,key);
+    return `<h3>${home.labels[key]} · ${list.length}</h3>${list.map(row=>{
+      const text = esc(homeTitle(row));
+      return key==="ideas" ? `<button data-id="${esc(row.id)}" onclick="openIdeaDetail(this.dataset.id,'overview')">${text}</button>`
+        : `<a href="${researchHref(row.id,"overview")}">${text}</a>`;
+    }).join("")}`;
+  }).join("");
+  const sheet = openOverlay(`<header class="ov-head"><h2>${title}</h2><button class="ibtn" aria-label="关闭" onclick="closeOverlay()">${ic("x")}</button></header>
+    ${day && !home.days.has(day) ? "<p>这天没有新增收藏或观点。</p>" : rows}`, "ov-list");
+  sheet.setAttribute("aria-label",title);
+}
+
+function drawHomeGrid() {
+  hideHomeTip();
+  const year = home.year, grid = $(".ov-grid");
+  const date = new Date(year,0,1,12);
+  const offset = (date.getDay()+6)%7;
+  const cells = [];
+  let total = 0, peak = 1;
+  while (date.getFullYear()===year) {
+    const day = homeDate(date);
+    const count = day>home.today ? 0 : homeRows(day,home.mode).length;
+    total += count;
+    peak = Math.max(count,peak);
+    cells.push({day,count,month:date.getDate()===1 ? date.getMonth()+1 : null});
+    date.setDate(date.getDate()+1);
+  }
+  const currentYear = year===Number(home.today.slice(0,4));
+  const summary = $("#ov-summary");
+  const populated = !!summary.textContent;
+  const previous = summary.textContent;
+  summary.textContent = `${currentYear ? "今年" : year+" 年"}新增 ${total} 条`;
+  if (populated && previous!==summary.textContent && !reduced) {
+    summary.getAnimations().forEach(animation=>animation.cancel());
+    summary.animate([{opacity:.45},{opacity:1}],{duration:190,easing:"ease-out"});
+  }
+  const levelOf = count=>count ? Math.ceil(4*Math.sqrt(count/peak)) : 0;
+  const labelOf = day=>homeTypes().map(t=>home.labels[t]+homeRows(day,t).length+" 条").join("，");
+  // Filtering keeps the grid, tab stop and horizontal viewport intact.
+  if (grid.dataset.year===String(year) && grid.dataset.today===home.today) {
+    for (const button of $$("button",grid)) {
+      const day = button.dataset.day;
+      button.dataset.level = levelOf(homeRows(day,home.mode).length);
+      button.setAttribute("aria-label",`${day===home.today ? "今天，" : ""}${day}，${labelOf(day)}`);
+    }
+    return;
+  }
+  grid.dataset.year = year;
+  grid.dataset.today = home.today;
+  const weeks = Math.ceil((cells.length+offset)/7);
+  grid.style.setProperty("--weeks",weeks);
+  grid.innerHTML = cells.map(({day,count,month},i)=>{
+    const col = Math.floor((i+offset)/7)+1;
+    const heading = month ? `<span style="grid-area:1/${col}">${month}月</span>` : "";
+    const area = `grid-area:${2+(i+offset)%7}/${col}`;
+    if (day>home.today) return heading+`<i style="${area}" aria-hidden="true"></i>`;
+    const today = day===home.today;
+    const label = labelOf(day);
+    const level = levelOf(count);
+    return heading+`<button style="${area}" data-day="${day}" data-level="${level}" ${today ? 'aria-current="date"' : ""}
+      aria-label="${today ? "今天，" : ""}${day}，${label}" tabindex="${today || (!currentYear && !i) ? 0 : -1}"></button>`;
+  }).join("");
+  if (populated && !reduced) {
+    grid.getAnimations().forEach(animation=>animation.cancel());
+    grid.animate([{opacity:.55},{opacity:1}],{duration:200,easing:"ease-out"});
+  }
+  const scroll = grid.parentElement;
+  scroll.scrollLeft = currentYear ? $('[tabindex="0"]',grid).offsetLeft - scroll.clientWidth*.78 : 0;
+}
+function hideHomeTip() {
+  const tip = $("#ov-tip");
+  $('.ov-grid [aria-describedby="ov-tip"]')?.removeAttribute("aria-describedby");
+  if (tip?.matches(":popover-open")) {
+    tip.hidePopover();
+    delete tip.dataset.side;
+  }
+}
+function showHomeTip(target) {
+  const day = target.dataset.day;
+  if (!day) return hideHomeTip();
+  const tip = $("#ov-tip");
+  const previous = $('.ov-grid [aria-describedby="ov-tip"]');
+  previous?.removeAttribute("aria-describedby");
+  target.setAttribute("aria-describedby","ov-tip");
+  tip.innerHTML = `<b>${day===home.today ? "今天 · " : ""}${day}</b>` + homeTypes().map(type=>{
+    const rows = homeRows(day,type);
+    return `<strong>${home.labels[type]} · ${rows.length}</strong>` +
+      rows.slice(0,3).map(r=>`<span>${esc(homeTitle(r))}</span>`).join("") +
+      (rows.length>3 ? `<span>另有 ${rows.length-3} 条</span>` : "");
+  }).join("") + (home.days.has(day) ? "" : "<span>这天没有新增记录</span>");
+  if (!tip.matches(":popover-open")) tip.showPopover();
+  positionHomeTip();
+}
+function positionHomeTip() {
+  const tip = $("#ov-tip:popover-open");
+  if (!tip) return;
+  const target = $('.ov-grid [aria-describedby="ov-tip"]');
+  if (!target) return hideHomeTip();
+  // Measure the stationary hit area, not the raised square or pointer position.
+  const cell = target.getBoundingClientRect();
+  const rail = target.closest(".ov-scroll").getBoundingClientRect();
+  const view = window.visualViewport;
+  const left = view.offsetLeft+8, top = view.offsetTop+8;
+  const right = left+view.width-16, bottom = top+view.height-16;
+  if (cell.right<=Math.max(rail.left,left-8) || cell.left>=Math.min(rail.right,right+8) ||
+      cell.bottom<=top-8 || cell.top>=bottom+8) return hideHomeTip();
+
+  const gap = 9;
+  const room = {below:bottom-cell.bottom-gap, above:cell.top-top-gap,
+    right:right-cell.right-gap, left:cell.left-left-gap};
+  tip.style.maxWidth = (right-left)+"px";
+  const width = tip.getBoundingClientRect().width;
+  // scrollHeight includes any content beyond a previous small viewport's cap.
+  const height = tip.scrollHeight + tip.offsetHeight - tip.clientHeight;
+  const vertical = side=>side==="below" || side==="above";
+  const fits = side=>vertical(side) ? room[side]>=height : room[side]>=width && height<=bottom-top;
+  const sides = ["below","above","right","left"];
+  // Keep the current side while it fits, including when crossing long/short days.
+  const current = tip.dataset.side;
+  let side = current && fits(current) ? current : sides.find(fits);
+  if (!side) {
+    // A short window may only have room beside the date. Narrow the single-line titles.
+    const lateral = room.left>room.right ? "left" : "right";
+    if (room[lateral]>=180) {
+      side = lateral;
+      tip.style.maxWidth = room[side]+"px";
+    } else side = room.below>=room.above ? "below" : "above";
+  }
+  tip.dataset.side = side;
+  tip.style.maxHeight = Math.max(0,vertical(side) ? room[side] : bottom-top)+"px";
+  const box = tip.getBoundingClientRect();
+  const x = side==="left" ? cell.left-gap-box.width : side==="right" ? cell.right+gap :
+    (cell.left+cell.right-box.width)/2;
+  const y = side==="above" ? cell.top-gap-box.height : side==="below" ? cell.bottom+gap :
+    (cell.top+cell.bottom-box.height)/2;
+  tip.style.left = Math.max(left,Math.min(x,right-box.width))+"px";
+  tip.style.top = Math.max(top,Math.min(y,bottom-box.height))+"px";
+}
+function mountOverview() {
+  drawHomeGrid();
+  drawReview();
+  mountRecent();
+  mountHomeSources();
+  const grid = $(".ov-grid");
+  $(".page.ov").classList.toggle("ov-reduced",reduced);
+  // The rail can expand after the initial paint and make the calendar scrollable.
+  new ResizeObserver(()=>{
+    const today = $('button[aria-current="date"]',grid);
+    if (!today || !grid.isConnected || grid.contains(document.activeElement)) return;
+    const viewport = grid.parentElement;
+    if (today.offsetLeft+today.offsetWidth>viewport.scrollLeft+viewport.clientWidth)
+      viewport.scrollLeft = today.offsetLeft-viewport.clientWidth*.78;
+  }).observe(grid.parentElement);
+  $(".ov-tools select").onchange = e=>{ home.year = +e.target.value; drawHomeGrid(); };
+  for (const button of $$(".ov-tools button")) button.onclick = ()=>{
+    if (home.mode===button.dataset.mode) return;
+    if (!reduced) {
+      grid.classList.add("changing-mode");
+      clearTimeout(home.modeTimer);
+      home.modeTimer=setTimeout(()=>grid.classList.remove("changing-mode"),310);
+    }
+    home.mode = button.dataset.mode;
+    for (const b of $$(".ov-tools button")) b.setAttribute("aria-pressed",b===button);
+    drawHomeGrid();
+  };
+  grid.onpointerover = e=>{ if (e.pointerType==="mouse") showHomeTip(e.target); };
+  grid.addEventListener("focusin",e=>{
+    const active = $('[tabindex="0"]',grid);
+    if (active) active.tabIndex=-1;
+    e.target.tabIndex=0;
+    if (e.target.matches(":focus-visible") && !document.documentElement.hasAttribute("data-pointer-focus")) showHomeTip(e.target);
+  });
+  const tipObserver = new ResizeObserver(positionHomeTip);
+  tipObserver.observe($("#ov-tip"));
+  tipObserver.observe(grid);
+  grid.parentElement.onscroll = positionHomeTip;
+  grid.onpointerleave = ()=>{
+    const focused = $(':root:not([data-pointer-focus]) button:focus-visible',grid);
+    if (focused && $("#ov-tip").matches(":popover-open")) showHomeTip(focused);
+    else hideHomeTip();
+  };
+  grid.addEventListener("focusout",hideHomeTip);
+  grid.onclick = e=>{ if (e.target.dataset.day) homeList(null,e.target.dataset.day); };
+  grid.onkeydown = e=>{
+    const delta = {ArrowDown:1,ArrowUp:-1,ArrowRight:7,ArrowLeft:-7}[e.key];
+    if (!delta) return;
+    e.preventDefault();
+    const days = $$("button",grid), next = days[days.indexOf(e.target)+delta];
+    if (next) { e.target.tabIndex=-1; next.tabIndex=0; next.focus(); }
   };
 }
+window.addEventListener("keydown",e=>{ if (e.key==="Escape" && $("#ov-tip:popover-open")) hideHomeTip(); });
+window.addEventListener("scroll",positionHomeTip,{passive:true});
+window.addEventListener("resize",positionHomeTip);
+window.visualViewport.addEventListener("resize",positionHomeTip);
+window.visualViewport.addEventListener("scroll",positionHomeTip);
 
-function overviewValue(value) {
-  return Number.isFinite(value) && value >= 10000 ? `${dataNumber(Math.round(value / 1000) / 10)} 万` : dataNumber(value);
+// Keep only IDs and review dates locally. Reuse today's order when the library refreshes.
+function prepareReview() {
+  const previous = S.get("review", {});
+  const pool = new Map();
+  for (const type of ["ideas","saved"]) {
+    for (const row of home[type]) {
+      const key = type + ":" + row.id;
+      pool.set(key,{ key,type,row,seen:previous.seen?.[key] || "",created:row.created ?? row.saved_at });
+    }
+  }
+  const sameDay = previous.day===home.today && Array.isArray(previous.order);
+  const order = sameDay ? previous.order.filter(key=>pool.has(key)) : [];
+  const remaining = new Set(pool.keys());
+  for (const key of order) remaining.delete(key);
+  const sorted = [...remaining].map(key=>pool.get(key)).sort((a,b)=>
+    a.seen.localeCompare(b.seen) || Number(!!a.row.adopted)-Number(!!b.row.adopted) || a.created-b.created);
+  const ideas = sorted.filter(x=>x.type==="ideas").reverse();
+  const saved = sorted.filter(x=>x.type==="saved").reverse();
+  while (ideas.length || saved.length) {
+    const preferred = order.length%5<3 ? ideas : saved;
+    order.push((preferred.pop() || ideas.pop() || saved.pop()).key);
+  }
+  const seen = Object.fromEntries([...pool.values()].filter(x=>x.seen).map(x=>[x.key,x.seen]));
+  home.pool = pool;
+  home.review = {day:home.today,order,seen,index:sameDay ? Math.min(previous.index,Math.max(0,order.length-1)) : 0};
 }
-
-function overviewNumber(value) {
-  if (!Number.isFinite(value)) return '<b class="serif">—</b>';
-  if (value >= 10000) return `<b class="serif"><span data-count="${Math.round(value / 1000) / 10}">0</span><small>万</small></b>`;
-  return `<b class="serif" data-count="${value}">0</b>`;
+function drawReview(direction=0) {
+  const { order,index,seen } = home.review;
+  const box = $(".ov-review"), controls = $("#ov-controls");
+  const entry = home.pool.get(order[index]);
+  if (!entry) {
+    box.innerHTML = '<p class="muted">收藏一篇内容，或写下一个观点，就可以在这里回顾。</p>';
+    return;
+  }
+  const {row,type,key,created} = entry;
+  const idea = type==="ideas";
+  const start = index-index%5, size = Math.min(order.length-start,5);
+  seen[key] = home.today;
+  try { S.set("review",home.review); } catch { /* Keep working in private browsing. */ }
+  if (!controls.childElementCount) {
+    controls.innerHTML = `<span></span><button aria-label="上一条">${ic("left")}</button><button aria-label="下一条">${ic("right")}</button>
+      <button class="ov-shuffle">${ic("refresh")}换一组</button>`;
+    $$("button",controls).forEach((button,i)=>button.onclick=()=>{
+      const current = home.review.index;
+      const nextGroup = current-current%5+5;
+      home.review.index = i===2 ? (nextGroup>=order.length ? 0 : nextGroup) : current+(i ? 1 : -1);
+      drawReview(i ? 1 : -1);
+    });
+  }
+  $("span",controls).textContent = `${index-start+1} / ${size}`;
+  $$("button",controls).forEach((button,i)=>button.disabled=[index===start,index===start+size-1,order.length<=5][i]);
+  const old = box.firstElementChild;
+  if (direction) { hideHomeSource(); hideHomeTip(); }
+  const oldStyle = direction && old ? getComputedStyle(old) : null;
+  const startFrame = oldStyle && {opacity:oldStyle.opacity, transform:oldStyle.transform};
+  const oldHeight = direction ? box.getBoundingClientRect().height : 0;
+  const text = esc(idea ? homeTitle(row) : homeWorkTitle(row));
+  const stamp = new Date(created*1000).toLocaleDateString("zh-CN",{year:"numeric",month:"long",day:"numeric"});
+  box.innerHTML = `<div class="ov-card" aria-live="polite">
+    <div class="ov-meta"><strong>${idea ? "我的观点" : "我的收藏"}</strong><time>${stamp}</time></div>
+    ${idea ? `<button class="serif" onclick="openIdeaDetail('${row.id}','overview')">${text}</button>` :
+      `<a class="serif" href="${researchHref(row.id,"overview")}">${text}</a>`}
+    <footer>${homeSource(row,idea)}
+    ${idea ? `<button aria-haspopup="dialog" data-review-id="${esc(row.id)}" onclick="openIdeaDetail(this.dataset.reviewId,'overview')">${ic("pen")}补充想法</button>` :
+      `<button onclick="homeConvert('${row.id}')">${ic("pen")}转为观点</button>`}</footer>
+  </div>`;
+  if (direction && old && !reduced) {
+    // Keep the outgoing text visible until the incoming card takes its place.
+    // A reversal starts at the current height and the live card's visual state.
+    const current = box.firstElementChild;
+    box.getAnimations().forEach(animation=>animation.cancel());
+    const height = box.getBoundingClientRect().height;
+    const timing = {duration:210,easing:"cubic-bezier(.2,.72,.25,1)"};
+    box.animate([{height:oldHeight+"px"},{height:height+"px"}],timing);
+    old.getAnimations().forEach(animation=>animation.cancel());
+    old.inert=true;
+    old.removeAttribute("aria-live");
+    old.classList.add("ov-departing");
+    box.append(old);
+    const exit=old.animate([startFrame, {opacity:0,transform:`translateX(${-direction*9}px)`}],{duration:85,easing:"ease-out",fill:"forwards"});
+    exit.finished.then(()=>old.remove(),()=>old.remove());
+    current.animate([{transform:`translateX(${direction*10}px)`,opacity:0},{transform:"none",opacity:1}],
+      {...timing, duration:150,delay:85,fill:"backwards"});
+  }
 }
-
-function agentFeed() {
-  const active = D.runs.some((job) => job.state === "running");
-  return `<section class="panel agentfeed">
-    <header class="ph"><h2>Agent 工作动态</h2>${active ? '<span class="live">运行中</span>' : ""}</header>
-    ${D.runs.slice(0, 3).map((job) => `<div class="run ${job.state === "failed" ? "fail" : job.state}">${ic(job.state === "done" ? "checkCircle" : "circle")}<span>${esc(job.kind === "submit" && job.state === "done" ? "作品信息已获取" : job.step || jobTitle[job.kind])}</span><time title="${jobState[job.state]}">${feedTime(job.created)}</time></div>`).join("") ||
-      '<p class="tools muted">执行记录会出现在这里。</p>'}
-    ${D.approvals.length ? `<div class="run wait">${ic("circle")}<span>待确认：${D.approvals.length} 项 Agent 建议</span><a class="btn sm" href="#/agent">查看</a></div>` : ""}
-  </section>`;
+function homeConvert(id) {
+  const sheet = openOverlay(`<form class="intake idea-edit"><h3>转为观点</h3>
+    <blockquote class="dq">${esc(homeTitle(home.saved.find(x=>x.id===id)))}</blockquote>
+    <label>我的想法<textarea name="text" maxlength="30000" required></textarea></label>
+    <div class="idea-edit-actions"><button type="button" class="btn ghost" onclick="closeOverlay()">取消</button><button class="btn primary">保存观点</button></div></form>`, "intake-sheet");
+  const form = $("form",sheet);
+  form.elements.text.focus();
+  form.onsubmit = event=>{
+    event.preventDefault();
+    const text = form.elements.text.value.trim();
+    if (!text || event.submitter?.disabled) return;
+    run(async()=>{
+      const save = $(".primary",form);
+      save.disabled = true;
+      try {
+        await writeNote("/ideas","POST",{content_id:id,text});
+        if (form.isConnected) closeOverlay();
+        await refreshPage();
+      } finally { save.disabled=false; }
+    });
+  };
 }

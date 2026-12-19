@@ -548,6 +548,13 @@ def list_contents(view="all", source="all", limit=100, offset=0, query=""):
         args.append(time.time() - 7 * 86400)
     if view == "assets":
         clauses.append("favorite=1")
+    # One row per work, dated by the first explicit save, even for monitored works.
+    saved = ""
+    if view == "saved":
+        clauses.append(f"(favorite=1 OR {SHARED_LINK})")
+        saved = """coalesce((SELECT min(stamp) FROM (
+            SELECT created AS stamp FROM sources WHERE content_id=contents.id AND kind='share'
+            UNION ALL SELECT favorited_at WHERE favorite=1)), discovered) AS saved_at,"""
     if view == "collected":
         clauses.append("historical=0 AND ignored=0 AND discovered>=? AND discovered<?")
         args.extend(today_window())
@@ -565,8 +572,10 @@ def list_contents(view="all", source="all", limit=100, offset=0, query=""):
         args.append(source)
     where = " AND ".join(clauses) or "1"
     order = "coalesce(queued_at,discovered)" if view == "today" else "read_at" if view == "read" else "discovered"
+    if view == "saved":
+        order = "saved_at"
     rows = db.rows(
-        f"""SELECT contents.id,contents.link_pending,creator_id,subscription_verified,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,{ARTICLE_FIELDS},platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
+        f"""SELECT {saved}contents.id,contents.link_pending,creator_id,subscription_verified,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,{ARTICLE_FIELDS},platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
                     CASE WHEN article IS NOT NULL THEN contents.description ELSE coalesce(briefs.body, nullif(contents.description,''), contents.body) END AS summary, briefs.level,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share') AS shared,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor') AS monitored

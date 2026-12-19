@@ -6,6 +6,31 @@ const NAV = [
 ];
 const S = { get: (k, d) => { try { return JSON.parse(localStorage.getItem("lgk3-" + k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem("lgk3-" + k, JSON.stringify(v)) };
 
+function selectRailLink(rail, active) {
+  const marker = $(".rail-marker",rail);
+  const previous = marker?.getBoundingClientRect();
+  let next;
+  for (const link of rail.querySelectorAll("a:not(.rail-logo)")) {
+    const selected = link.hash === "#/" + active;
+    link.classList.toggle("on",selected);
+    if (selected) {
+      link.setAttribute("aria-current","page");
+      next = link;
+    } else link.removeAttribute("aria-current");
+  }
+  if (!next) return marker?.remove();
+  if (marker?.parentElement===next) return;
+  const fill = marker || document.createElement("i");
+  fill.className = "rail-marker";
+  fill.setAttribute("aria-hidden","true");
+  fill.getAnimations().forEach(a=>a.cancel());
+  next.prepend(fill);
+  if (!previous || reduced) return;
+  const rect = fill.getBoundingClientRect();
+  fill.animate([{transform:`translateY(${previous.top-rect.top}px) scaleX(${previous.width/rect.width})`},
+    {transform:"none"}],{duration:230,easing:"cubic-bezier(.2,.8,.2,1)"});
+}
+
 function renderRail(active) {
   const open = S.get("rail", false);
   $("#shell").classList.toggle("open", open);
@@ -20,42 +45,48 @@ function renderRail(active) {
     if (toggle.getAttribute("aria-expanded") !== String(open)) {
       toggle.setAttribute("aria-expanded", String(open));
       toggle.title = open ? "收起导航" : "展开导航";
-      toggle.querySelector(".lbl").textContent = toggle.title;
+      toggle.setAttribute("aria-label",toggle.title);
     }
-    for (const link of rail.querySelectorAll("a[title]:not(.rail-logo)")) {
-      link.classList.toggle("on", link.hash === "#/" + active);
-    }
+    selectRailLink(rail,active);
     return;
   }
   rail.dataset.layout = layoutKey;
   rail.innerHTML = `
-    <a class="rail-logo" href="#/overview" title="灵感库 · 返回概览" aria-label="灵感库，返回概览"><img src="assets/lingganku-logo.png" alt=""><span class="brand-name">灵感库</span></a>
-    ${NAV.map(([k, l, i]) => `<a href="#/${k}" class="${k === active ? "on" : ""}" title="${l}">${ic(i)}<span class="lbl">${l}</span>${k === "agent" && D.approvals.length ? `<i class="dot" title="${D.approvals.length} 项待审批"></i>` : ""}</a>`).join("")}
-    <div class="sep"></div>
-    <button class="item" onclick="openIntake()" title="投递链接 ⌘V">${ic("link")}<span class="lbl">投递链接</span></button>
+    <div class="rail-pair">
+      <a class="rail-logo" href="#/overview" title="灵感库 · 返回概览" aria-label="灵感库，返回概览"><img src="assets/lingganku-logo.png" alt=""><span class="brand-name">灵感库</span></a>
+      <button class="item rail-action" onclick="toggleRail()" aria-expanded="${open}" aria-label="${open ? "收起" : "展开"}导航" title="${open ? "收起" : "展开"}导航">${ic("sidebar")}</button>
+    </div>
     <button class="item" onclick="openSearch()" title="搜索 ⌘K">${ic("search")}<span class="lbl">搜索</span></button>
+    <button class="item" onclick="openIntake()" title="投递链接 ⌘V">${ic("link")}<span class="lbl">投递链接</span></button>
+    ${NAV.map(([k, l, i]) => `<a href="#/${k}" title="${l}">${ic(i)}<span class="lbl">${l}</span>${k === "agent" && D.approvals.length ? `<i class="dot" title="${D.approvals.length} 项待审批"></i>` : ""}</a>`).join("")}
     <div class="bottom">
+      <button class="item task-summary" id="task-summary" type="button" popovertarget="task-center" aria-controls="task-center" aria-haspopup="dialog"><span class="task-symbol"></span><span class="lbl">任务中心</span><b hidden></b></button>
       <button type="button" class="item support-entry" aria-haspopup="dialog" aria-controls="early-support" onclick="openSupportDialog()">
         <svg viewBox="-1 -1 26 26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m14 2 1.4 3 3.3.4-2.4 2.3.6 3.3L14 9.4 11.1 11l.6-3.3-2.4-2.3 3.3-.4zM2 16l4-3h3l3 2h3a1.5 1.5 0 0 1 0 3h-5m7-2 3-2a1.4 1.4 0 0 1 1.6 2.3L15 21H7l-3 1"/></svg>
         <span class="lbl">支持与更新</span><i class="support-unread" hidden aria-hidden="true"></i>
       </button>
-      <button class="item task-summary" id="task-summary" type="button" popovertarget="task-center" aria-controls="task-center" aria-haspopup="dialog"><span class="task-symbol"></span><span class="lbl">任务中心</span><b hidden></b></button>
-      <div class="sep" aria-hidden="true"></div>
-      <button type="button" class="item" id="rail-theme" onclick="toggleTheme()">
-        <span class="theme-symbol" aria-hidden="true">${ic("sun","theme-sun")}${ic("moon","theme-moon")}</span>
-        <span class="lbl"></span>
-      </button>
-      <a href="#/settings" class="${active === "settings" ? "on" : ""}" title="设置">${ic("settings")}<span class="lbl">设置</span></a>
-      <button class="item" onclick="toggleRail()" aria-expanded="${open}" title="${open ? "收起" : "展开"}导航">${ic("sidebar")}<span class="lbl">${open ? "收起" : "展开"}导航</span></button>
+      <div class="rail-pair">
+        <a href="#/settings" title="设置">${ic("settings")}<span class="lbl">设置</span></a>
+        <button type="button" class="item rail-action" id="rail-theme" onclick="toggleTheme()">
+          <span class="theme-symbol" aria-hidden="true">${ic("sun","theme-sun")}${ic("moon","theme-moon")}</span>
+        </button>
+      </div>
     </div>`;
+  selectRailLink(rail,active);
   updateRailTheme();
   refreshSupportBadge();
   paintActiveJobs();
 }
 
 function latestSupportUpdate() {
+  const current = currentReleaseArticle();
   return Array.from($(".log-reader").children)
-    .find(article => releaseTimestamp(article.querySelector("time").dateTime) !== null)?.dataset.update ?? "";
+    .find(article => releaseTimestamp(article.querySelector("time").dateTime) !== null &&
+      (!current || releaseAtLeastCurrent(article.dataset.version, current.dataset.version)))?.dataset.update ?? "";
+}
+
+function defaultSupportUpdate() {
+  return currentReleaseArticle()?.dataset.update ?? latestSupportUpdate();
 }
 
 function refreshSupportBadge() {
@@ -123,7 +154,7 @@ function showLogDate(id) {
   }
 }
 
-function prepareLogDates(selected = latestSupportUpdate()) {
+function prepareLogDates(selected = defaultSupportUpdate()) {
   const dates = $(".log-dates");
   if (!dates.childElementCount) {
     let month;
@@ -166,9 +197,9 @@ function openSupportDialog() {
   $(".log-dates").scrollTop = 0;
   selectSupportTab($("#log-tab"));
   dialog.showModal();
+  showLogDate($(".log-picker").value);
   refreshReleaseNotes();
   desktopUpdateCommand("state");
-  S.set("support-read", latestSupportUpdate());
   refreshSupportBadge();
 }
 
@@ -314,7 +345,7 @@ function updateRailTheme() {
   const dark = theme() === "dark";
   const label = dark ? "切换到浅色" : "切换到深色";
   button.title = label;
-  $(".lbl", button).textContent = label;
+  button.setAttribute("aria-label",label);
 }
 
 const theme = () => document.documentElement.dataset.theme;

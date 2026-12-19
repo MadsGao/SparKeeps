@@ -5,8 +5,7 @@ let researchDetailId = null;
 let researchOrigin = null;
 
 function researchFrom() {
-  const from = new URLSearchParams(location.hash.split("?")[1]).get("from");
-  return from === "overview" ? "today" : from;
+  return new URLSearchParams(location.hash.split("?")[1]).get("from");
 }
 
 let researchExitPending = false;
