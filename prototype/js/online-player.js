@@ -43,7 +43,7 @@ window.onlinePlayer = (() => {
   function mount(container, item, options) {
     const embed = describe(item, options);
     if (!embed) return null;
-    const frame = document.createElement("iframe");
+    let frame = document.createElement("iframe");
     frame.title = item.platform === "bilibili" ? "哔哩哔哩播放器" : "抖音播放器";
 
     frame.referrerPolicy = "no-referrer";
@@ -66,8 +66,37 @@ window.onlinePlayer = (() => {
     }
     frame.src = embed.src;
     container.replaceChildren(frame);
-    return { capabilities: embed.capabilities, seek: () => false, resize, destroy() { observer?.disconnect(); frame.remove(); } };
+    // A new browsing context avoids adding an iframe navigation to Back.
+    let timer, destroyed = false;
+    function restart(time) {
+      if (destroyed || !embed.capabilities.start || !Number.isFinite(time) || time < 0) return false;
+      if (timer != null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (destroyed || frame.parentNode !== container) return;
+        const next = frame.cloneNode(false);
+        const url = new URL(embed.src);
+        url.searchParams.set("t", Math.floor(time));
+        url.searchParams.set("autoplay", "1");
+        next.allow = "autoplay; fullscreen";
+        next.src = url.href;
+        frame.replaceWith(next);
+        frame = next;
+      }, 160);
+      return true;
+    }
+    return { capabilities: embed.capabilities, seek: () => false, restart, resize, destroy() {
+      destroyed = true;
+      if (timer != null) clearTimeout(timer);
+      observer?.disconnect();
+      frame.remove();
+    } };
   }
 
-  return Object.freeze({ describe, mount, dimensions });
+  function locate(handle, time) {
+    if (!Number.isFinite(time) || time < 0) return false;
+    if (handle?.capabilities.seek && handle.seek(time) !== false) return "seek";
+    return handle?.restart?.(time) ? "restart" : false;
+  }
+
+  return Object.freeze({ describe, mount, dimensions, locate });
 })();

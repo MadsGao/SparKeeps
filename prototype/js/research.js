@@ -145,7 +145,7 @@ function readerAuthor(f, creator, published = f.published) {
 function researchVideo(f, c) {
   R.document = researchDocument(f);
   const wash = S.get("ambient", true) && f.cover ? coverStyle(f.cover) : "none";
-  return `<div class="video-stage" style="--cover-wash:${esc(wash)}"><div class="vslot" id="vslot" style="--player-ratio:${window.onlinePlayer.dimensions(f).ratio}">${researchPlayer(f)}${researchDownloadButton(f)}</div></div>
+  return `<div class="video-stage" style="--cover-wash:${esc(wash)}"><div class="vslot" id="vslot" style="--player-ratio:${window.onlinePlayer.dimensions(f, false).ratio}">${researchPlayer(f)}${researchDownloadButton(f)}</div></div>
   <button class="back-video glass" id="backVideo" onclick="backToVideo()" hidden>${ic("play")}返回视频</button>
   <article class="article video-paper video-reader"><div class="manuscript">${head(f)}
     ${videoDescription(videoCaption(f))}
@@ -157,6 +157,7 @@ function researchVideo(f, c) {
 function researchDownloadButton(f) {
   return `<button type="button" class="video-download" ${f.media ? "hidden disabled" : ""} aria-label="下载视频">
     <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path class="download-local" d="M10 11h20v15H10zM15 30h10M18 15l6 3.5-6 3.5z"/>
       <path class="download-arrow" d="M20 10v14m-6-6 6 6 6-6M12 25v4h16v-4"/>
       <g class="download-stop"><circle cx="20" cy="20" r="15" opacity=".25"/>
         <circle class="download-ring" cx="20" cy="20" r="15" pathLength="100" stroke-dasharray="100"/>
@@ -172,13 +173,12 @@ function researchLocalControls(f) {
 
 function researchPlaceholder(f) {
   return `<div class="media${f.cover ? "" : " media-empty"}" style="background-image:${esc(coverStyle(f.cover))}"></div>
-      <button class="rp-load" onclick="R.playback.action(true)">下载后播放</button>`;
+      <button class="rp-load" disabled>正在读取播放设置</button>`;
 }
 
 function researchPlayer(f) {
   return `<div class="rplayer" id="rplayer">
-    <div class="rp-source">${f.media ? `<video id="actualVideo" preload="metadata" playsinline src="${esc(f.media)}" poster="${esc(f.cover)}"></video>
-      ${researchLocalControls(f)}` : researchPlaceholder(f)}</div>
+    <div class="rp-source">${researchPlaceholder(f)}</div>
     <div class="rp-float-bar"><span class="grip" id="grip" title="拖动小窗">${ic("moreV")}</span><button onclick="closeFloat()" aria-label="关闭小窗">${ic("x")}</button></div>
     <span class="rp-resize" id="rpResize" title="拖动缩放小窗"></span>
   </div>`;
@@ -812,7 +812,7 @@ function stopPlay() {
   playback.online.destroy();
   playback.online = null;
   clearInterval(playback.timer);
-  $(".rp-source").innerHTML = '<button class="rp-load" data-reopen onclick="R.playback.startOnline()">重新打开在线播放</button>';
+  $(".rp-source").innerHTML = '<button class="rp-load" data-reopen onclick="R.playback.startOnline(true)">重新打开在线播放</button>';
 }
 function seek(t) {
   if (!Number.isFinite(t) || t < 0 || item(route.arg)?.kind !== "video") return;
@@ -823,7 +823,7 @@ function seek(t) {
   R.playback.following = true;
   R.floatDismissed = false;
   const video = $("#actualVideo");
-  if (!video) return R.playback.jump(t);
+  if (!video) { R.playback.active = setT(t); return R.playback.jump(t); }
   R.seek = { id: route.arg, time: t };
   resumeResearchVideo();
 }
@@ -954,7 +954,7 @@ function placeFloating(player, left, top, width) {
   const button = $(".video-download");
   const rect = immersivePlayer.floatingRect(left, top, width, innerWidth, innerHeight, !button.hidden, playerRatio());
   const { x, y, height } = rect;
-  Object.assign(player.style, { left: x + "px", top: y + "px", width: rect.width + "px" });
+  Object.assign(player.style, { left: x + "px", top: y + "px", width: rect.width + "px", height: height + "px" });
   if (rect.button) Object.assign(button.style, { left: rect.button.x + "px", top: rect.button.y + "px" });
   const nearLauncher = x + rect.width > innerWidth - 176 && y + height > innerHeight - 145;
   document.documentElement.style.setProperty("--iris-float-bottom", nearLauncher ? (innerHeight - y + 8) + "px" : "18px");
@@ -963,8 +963,13 @@ function placeFloating(player, left, top, width) {
 function restoreFloatingPosition() {
   const player = $("#rplayer.floating");
   if (!player || R.draggingFloat) return;
-  const pos = R.floatPosition;
-  const width = innerWidth <= 600 && pos?.viewport !== innerWidth ? 200 : pos?.w ?? 380;
+  const saved = R.floatPosition;
+  // Older builds persisted a negative bottom from the full-height fixed layer.
+  const pos = saved && Number.isFinite(saved.w) && saved.w > 0 &&
+    [saved.right, saved.bottom].every(n => Number.isFinite(n) && n >= -0.1) ? saved : null;
+  // Keep the preferred height across videos, including a change of orientation.
+  const preferred = Number.isFinite(pos?.h) && pos.h > 0 ? pos.h * playerRatio() : pos?.w;
+  const width = innerWidth <= 600 && pos?.viewport !== innerWidth ? 200 : preferred ?? Math.min(540, 230 * playerRatio());
   // Legacy offsets were measured from an inset reading area.
   const right = pos?.viewport ? pos.right : (pos?.right ?? 28) + 64;
   const bottom = pos?.viewport ? pos.bottom : (pos?.bottom ?? 28) + 76;
@@ -976,7 +981,7 @@ addEventListener("resize", restoreFloatingPosition, { passive: true });
 
 function dragger(handle, onStart, onMove, onEnd) {
   handle.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !e.isPrimary || R.draggingFloat) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
     onStart();
@@ -1001,8 +1006,8 @@ function wireFloat() {
   let initial;
   const start = () => {
     R.draggingFloat = true;
-    initial = player.getBoundingClientRect();
     playerFlight?.cancel();
+    initial = player.getBoundingClientRect();
     downloadFlight?.cancel();
     placeFloating(player, initial.left, initial.top, initial.width);
   };
@@ -1010,7 +1015,7 @@ function wireFloat() {
     R.draggingFloat = false;
     if (!player.isConnected || !R.floated) return;
     const rect = player.getBoundingClientRect();
-    R.floatPosition = { right: innerWidth - rect.right, bottom: innerHeight - rect.bottom, w: rect.width, viewport: innerWidth };
+    R.floatPosition = { right: Math.max(0, innerWidth - rect.right), bottom: Math.max(0, innerHeight - rect.bottom), w: rect.width, h: rect.height, viewport: innerWidth };
     S.set("float", R.floatPosition);
     restoreFloatingPosition();
   };

@@ -40,7 +40,7 @@ const immersivePlayer = (() => {
     // In very short windows there must be room on at least one axis for 40px + 12px.
     const actionLimit = download ? Math.max(viewportWidth - 104, (viewportHeight - 104) * ratio) : Infinity;
     const limit = Math.min(viewportWidth, viewportHeight * ratio * .78, 720, Math.max(1, actionLimit));
-    width = Math.min(limit, Math.max(viewportWidth <= 600 ? 200 : 220, width));
+    width = Math.min(limit, Math.max(Math.min(viewportWidth <= 600 ? 200 : 220, 230 * ratio), width));
     const height = width / ratio;
     const x = Math.max(0, Math.min(left, viewportWidth - width));
     const y = Math.max(0, Math.min(top, viewportHeight - height));
@@ -84,9 +84,9 @@ class ReaderPlayback {
     playerPositions.set(item.id, this.saved);
     this.pending = this.saved.pending;
     this.following = !this.saved.scroll;
-    this.local = item.media;
-    this.job = this.local ? { state: "done" } : { state: "idle" };
-    this.button.onclick = () => this.action();
+    this.local = null;
+    this.job = { state: "idle" };
+    this.button.onclick = () => this.stayOnline ? this.switchLocal() : this.action(this.mode === "local");
     this.observe();
     this.paint();
   }
@@ -134,14 +134,13 @@ class ReaderPlayback {
     const { id } = this.item;
     if (!R.seek && !new URLSearchParams(location.hash.split("?")[1]).has("idea")) {
       if (this.saved.scroll) scrollTo(0, this.saved.scroll);
-      const time = this.pending ?? this.saved.watch?.time;
-      if (this.local && time != null) R.seek = { id, time };
     }
-    if (this.local) {
-      this.bindLocal($("#actualVideo"), this.saved.watch);
-      return;
-    }
-    const settings = D.settings?.video || request("/settings/video").catch(() => null);
+    const settings = D.settings?.video || await request("/settings/video").catch(() => null);
+    if (!this.live) return;
+    this.mode = settings?.playback_mode === "local" ? "local" : "online";
+    if (this.mode === "online") this.startOnline();
+    if (this.item.media) return this.ready(this.item.media);
+    this.paint();
     if (this.api) {
       try {
         const job = await this.api.status(id);
@@ -149,9 +148,6 @@ class ReaderPlayback {
         if (job && !this.sending && this.job.state === "idle") this.update(job);
       } catch { /* Manual retry remains available. */ }
     }
-    this.mode = (await settings)?.playback_mode || "online";
-    if (!this.live) return;
-    if (!this.local && !this.preload) this.startOnline();
     this.watchDownloads();
   }
 
@@ -204,18 +200,35 @@ class ReaderPlayback {
     this.watchDownloads();
   }
 
-  startOnline() {
-    const source = $(".rp-source", this.slot);
-    if (this.mode === "local") {
-      if (this.job.state === "idle" && this.api) this.action();
+  startOnline(explicit = false) {
+    if (!this.live || this.local || this.online) return;
+    if (location.pathname === "/__preview" && !explicit) {
+      // A reader opening or a cache eviction is not a request to contact a platform.
+      const load = $(".rp-load", this.slot);
+      if (load && this.mode !== "local" && window.onlinePlayer?.describe(this.item)) {
+        load.dataset.reopen = "";
+        load.textContent = "加载在线播放";
+        load.disabled = false;
+        load.onclick = () => this.startOnline(true);
+      }
       return;
     }
+    const source = $(".rp-source", this.slot);
+    if (this.mode === "local") return;
     const host = document.createElement("div");
     host.className = "rp-embed";
     source.append(host);
     const start = R.seek?.time ?? this.saved.watch?.time ?? 0;
     this.online = window.onlinePlayer?.mount(host, this.item, { start });
-    if (!this.online) { host.remove(); return; }
+    if (!this.online) {
+      host.remove();
+      const load = $(".rp-load", source);
+      load.dataset.reopen = "";
+      load.disabled = false;
+      load.textContent = "在线播放不可用 · 重试";
+      load.onclick = () => this.startOnline(true);
+      return;
+    }
     this.setRatio(window.onlinePlayer.dimensions(this.item, true).ratio);
     for (const child of [...source.children]) if (child !== host) child.remove();
     if (this.online.capabilities.start && R.seek) R.seek = null;
@@ -231,12 +244,14 @@ class ReaderPlayback {
     const blocked = !this.api;
     const state = blocked && !this.local && this.job.state !== "done"
       ? { state: "unavailable", error: "未连接下载服务" } : this.job;
-    const view = immersivePlayer.downloadView(state);
+    const view = this.stayOnline
+      ? { icon: "local", label: "本地已就绪 · 切换到本地（从头暂停）" }
+      : immersivePlayer.downloadView(state);
     const button = this.button;
     const hidden = Boolean(view.hidden);
     const changed = button.hidden !== hidden;
     button.hidden = hidden;
-    button.disabled = hidden;
+    button.disabled = hidden || !this.mode;
     if (changed) restoreFloatingPosition();
     if (hidden) {
       button.removeAttribute("aria-label");
@@ -251,8 +266,9 @@ class ReaderPlayback {
     }
     const load = $(".rp-load", this.slot);
     if (load && !load.hasAttribute("data-reopen")) {
-      load.disabled = hidden || immersivePlayer.busy(state) || view.icon === "blocked";
-      load.textContent = hidden ? "正在打开视频" : load.disabled ? view.label.split(" · ")[0] : "下载后播放";
+      load.disabled = true;
+      load.textContent = !this.mode ? "正在读取播放设置" : hidden ? "正在打开视频" :
+        immersivePlayer.busy(state) || view.icon === "blocked" ? view.label.split(" · ")[0] : "请点击右侧下载后播放";
     }
   }
 
@@ -260,6 +276,7 @@ class ReaderPlayback {
     if (!this.live || this.sending || this.button.hidden) return;
     if (this.button.getAttribute("aria-disabled") === "true") return toast(this.button.getAttribute("aria-label"));
     const cancelling = immersivePlayer.busy(this.job);
+    this.manual = !cancelling;
     this.sending = true;
     this.playOnReady = !cancelling && play;
     const previous = this.job;
@@ -278,6 +295,10 @@ class ReaderPlayback {
 
   update(job) {
     if (!this.live || this.local || this.stayOnline || this.preload) return;
+    if (["cancelled","idle","failed"].includes(job.state) || job.manual === false) {
+      this.manual = false;
+      this.playOnReady = false;
+    }
     this.job = job;
     if (job.state === "cancelled" || job.state === "idle") {
       if (this.saved) delete this.saved.pending;
@@ -288,7 +309,13 @@ class ReaderPlayback {
     if (job.media && job.state === "done") this.ready(job.media);
   }
 
-  ready(media) {
+  switchLocal(time) {
+    if (!this.live || !this.stayOnline) return;
+    this.stayOnline = false;
+    this.ready(this.job.media, true, time);
+  }
+
+  ready(media, explicit = false, time) {
     if (this.local || this.preload || this.stayOnline || !this.live) return;
     this.job = { state: "done", media };
     this.paint();
@@ -296,29 +323,33 @@ class ReaderPlayback {
       this.unsubscribe?.();
       this.unsubscribe = null;
       this.stayOnline = true;
-      if (this.pending != null) this.saved.watch = { time: this.pending };
-      delete this.saved.pending;
-      this.save();
       this.paint();
-      toast("已下载，下次打开将使用本地视频");
+      if (this.manual || explicit) toast(explicit ? "本地打开失败，请重试" : "已下载，无法同步平台进度，可继续在线或切换本地", {
+        label: "本地从头暂停", run: () => this.switchLocal()
+      });
     };
-    if (this.online && !immersivePlayer.snapshot(this.online)) return defer();
+    if (this.mode === "online" && !explicit && (!this.manual || !immersivePlayer.snapshot(this.online))) return defer();
+    const original = this.online;
     // Keep the live player intact until the local decoder has a playable frame.
     const video = this.preload = document.createElement("video");
     video.playsInline = true;
     video.preload = "auto";
     video.onerror = () => {
       if (!this.live) return;
+      video.oncanplay = video.onerror = null;
       this.preload = null;
-      if (this.online) return defer();
+      if (this.mode === "online") return defer();
       this.update({ state: "failed", error: "本地视频无法播放" });
     };
     video.oncanplay = () => {
       if (!this.live) return;
       video.oncanplay = video.onerror = null;
       this.preload = null;
-      const target = immersivePlayer.target(this.online, this.pending, this.saved.watch);
-      if (!target) return defer();
+      const target = explicit ? { time: time ?? 0, paused: time == null } : this.online
+        ? immersivePlayer.snapshot(this.online)
+        : this.mode === "online" ? null : immersivePlayer.target(null, this.pending, this.saved.watch);
+
+      if (!target || this.online !== original || (this.online && !explicit && target.time > video.duration)) return defer();
       this.online?.destroy();
       this.online = null;
       clearInterval(this.timer);
@@ -329,7 +360,11 @@ class ReaderPlayback {
       video.id = "actualVideo";
       source.replaceChildren(video);
       source.insertAdjacentHTML("beforeend", researchLocalControls(this.item));
-      R.seek = { id: this.item.id, time: target.time, playing: this.playOnReady || !target.paused };
+      const requested = this.mode === "local" && R.seek?.id === this.item.id ? R.seek : null;
+      R.seek = requested || {
+        id: this.item.id, time: target.time ?? 0,
+        playing: target.paused === false || (this.mode === "local" && this.playOnReady)
+      };
       wireResearchVideo(true);
       this.bindLocal(video, target);
     };
@@ -367,9 +402,10 @@ class ReaderPlayback {
 
   jump(time) {
     this.following = true;
-    if (this.online?.capabilities.seek && this.online.seek(time) !== false) {
-      setT(time);
+    const action = this.online && window.onlinePlayer?.locate?.(this.online, time);
+    if (action) {
       this.pending = null;
+      if (action === "restart") toast("已请求从 " + mmss(time) + " 起播，未播放请点画面");
       return;
     }
     if (immersivePlayer.busy(this.job) || this.preload) {
@@ -378,17 +414,17 @@ class ReaderPlayback {
       return toast("已记住 " + mmss(time) + " 的位置");
     }
     if (this.stayOnline) {
-      delete this.saved.pending;
-      this.saved.watch = { time };
-      this.save();
-      return toast("下次打开本地视频时将定位到 " + mmss(time));
+      return toast("本地视频已就绪，可切换到 " + mmss(time), {
+        label: "本地播放", run: () => this.switchLocal(time)
+      });
     }
     if (this.button.getAttribute("aria-disabled") === "true") return toast(this.button.getAttribute("aria-label"));
     this.pending = time;
-    const prompt = this.online ? "可拖动播放器进度条，或下载后跳到 " : "下载视频后可跳到 ";
-    toast(prompt + mmss(time), {
-      label: "下载视频", run: () => { if (this.live && !immersivePlayer.busy(this.job)) this.action(true); }
-    });
+    const capabilities = this.online?.capabilities;
+    toast(capabilities && !capabilities.seek && !capabilities.start &&
+      !this.local && !this.item.media && !this.job.media && this.job.state !== "done"
+      ? "请在官方播放器定位至 " + mmss(time) + "，或点击右侧下载视频后再点文稿定位。"
+      : "点击右侧下载后可定位到 " + mmss(time));
   }
 
   tick(time, playing) {
