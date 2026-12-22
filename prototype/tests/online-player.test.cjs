@@ -85,3 +85,42 @@ test("Douyin scales its original frame on host resize and disconnects on destroy
   adapter.destroy();
   assert.ok(disconnected && frame.removed);
 });
+
+test("location prefers a supported seek, leaves unsupported frames alone", () => {
+  const { locate } = window.onlinePlayer;
+  const live = { capabilities: { seek: true }, seek(t) { this.time = t; }, restart() { assert.fail(); } };
+  assert.equal(locate(live, 8.25), "seek");
+  assert.equal(live.time, 8.25);
+  for (const time of [-1, Infinity, NaN, null]) assert.equal(locate(live, time), false);
+  assert.equal(locate({ capabilities: { seek: false }, seek() { assert.fail(); } }, 12), false);
+});
+
+test("only the final Bilibili request replaces the frame, zero resets, close cancels", () => {
+  const pending = new Map(), frames = [];
+  const host = { replaceChildren(f) { f.parentNode = this; frames.push(f); } };
+  const frame = () => ({
+    style: {}, setAttribute(k,v) { this[k]=v; },
+    cloneNode() { return {...this}; },
+    replaceWith(f) { this.remove(); host.replaceChildren(f); },
+    remove() { this.parentNode = null; }
+  });
+  const context = { window:{}, document:{createElement:frame}, URL,
+    setTimeout(fn) { pending.set(fn, fn); return fn; }, clearTimeout(fn) { pending.delete(fn); } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../js/online-player.js"), "utf8"), context);
+  const { mount, locate } = context.window.onlinePlayer;
+  const handle = mount(host, { platform:"bilibili", url:"https://www.bilibili.com/video/BV1B7411m7LV?p=2&secret=private" });
+  for (const t of [1, 5, 28.7]) assert.equal(locate(handle,t),"restart");
+  assert.equal(pending.size,1);
+  [...pending.keys()][0]();
+  assert.equal(frames.length,2);
+  assert.equal(frames[0].parentNode,null);
+  assert.equal(frames[1].src,"https://player.bilibili.com/player.html?bvid=BV1B7411m7LV&p=2&autoplay=1&t=28");
+  assert.equal(frames[1].referrerPolicy,"no-referrer");
+  locate(handle,0);
+  [...pending.keys()][0]();
+  assert.equal(new URL(frames[2].src).searchParams.get("t"),"0");
+  locate(handle,32);
+  handle.destroy();
+  assert.equal(pending.size,0);
+  assert.equal(locate(handle,8),false);
+});

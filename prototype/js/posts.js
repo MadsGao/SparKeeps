@@ -117,8 +117,9 @@ function sizePostMedia(element, width, height) {
 }
 async function playPost(button) {
   const box = button.parentElement, id = box.dataset.playerId;
-  if (button.disabled || box.querySelector("video")) return;
+  if (button.disabled || box.stopEmbed || box.querySelector("video")) return;
   if (activePostPlayer && activePostPlayer !== box) {
+    activePostPlayer.stopEmbed?.();
     activePostPlayer.querySelector("video")?.pause();
     const oldButton = activePostPlayer.querySelector("button");
     oldButton.disabled = false;
@@ -137,16 +138,41 @@ async function playPost(button) {
   try {
     const work = await request("/contents/" + id);
     if (!current()) return;
-    if (!work.media) {
-      const {job_id} = await request("/contents/" + id + "/video", "POST");
-      while (current()) {
-        const job = await request("/jobs/" + job_id);
-        if (job.state === "done") break;
-        if (!["running","queued"].includes(job.state)) throw new Error(job.error || "视频暂时无法播放");
-        await sleep(1000);
-      }
-    }
+    const settings = D.settings?.video || await request("/settings/video").catch(() => null);
     if (!current()) return;
+    if (settings?.playback_mode !== "local") {
+      const host = document.createElement("div");
+      host.style.cssText = "position:absolute;inset:0;background:black";
+      box.append(host);
+      const embed = window.onlinePlayer.mount(host, work);
+      if (!embed) {
+        host.remove();
+        return toast("暂不支持在线播放，可重试或到详情下载", {
+          label: "打开详情", run: () => { if (current()) location.hash = "#/research/" + encodeURIComponent(id); }
+        });
+      }
+      const ratio = box.style.aspectRatio;
+      box.style.aspectRatio = window.onlinePlayer.dimensions(work, true).ratio;
+      button.hidden = button.inert = true;
+      button.style.display = "none";
+      const observer = new MutationObserver(() => { if (!current()) box.stopEmbed?.(); });
+      observer.observe(document.body, {childList:true, subtree:true});
+      box.stopEmbed = () => {
+        observer.disconnect();
+        embed.destroy();
+        host.remove();
+        box.style.aspectRatio = ratio;
+        button.style.display = "";
+        button.hidden = button.inert = false;
+        box.stopEmbed = null;
+      };
+      return;
+    }
+    if (!work.media) {
+      toast("尚未下载，请在详情右侧下载后播放");
+      location.hash = "#/research/" + encodeURIComponent(id);
+      return;
+    }
     const video = document.createElement("video");
     video.controls = true;
     video.playsInline = true;
