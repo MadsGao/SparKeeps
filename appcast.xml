@@ -3,11 +3,11 @@
   <channel>
     <title>SparKeeps for Mac</title>
     <item>
-      <title>0.1.15</title>
-      <sparkle:version>20</sparkle:version>
-      <sparkle:shortVersionString>0.1.15</sparkle:shortVersionString>
+      <title>0.1.16</title>
+      <sparkle:version>21</sparkle:version>
+      <sparkle:shortVersionString>0.1.16</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>13.5</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/MadsGao/SparKeeps/releases/download/v0.1.15/SparKeeps-0.1.15-macOS-arm64.dmg" length="98935450" type="application/octet-stream" sparkle:edSignature="6r0HbgXNS9v8udeA5DZ1tlVrYGUbmLPSPCMCccPdsgf7QeSJJ7YpxR5jDO4LJoIhrkTcRPGKXrsuu8ShR6mJAw==" />
+      <enclosure url="https://github.com/MadsGao/SparKeeps/releases/download/v0.1.16/SparKeeps-0.1.16-macOS-arm64.dmg" length="105764880" type="application/octet-stream" sparkle:edSignature="s99JaHbnARPhLAJeaMhQ5bL4G1sf92rE4qQ7allNe56yCat1Vuqh7MmdWqc8Qr55bfP+om6uNSrCYOUseimbAA==" />
     </item>
   </channel>
 </rss>
