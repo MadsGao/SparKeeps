@@ -246,7 +246,8 @@ async def overview(job_id, content_id, kind, blocks, version):
     from . import library
 
     jobs.progress(job_id, "生成摘要与观点")
-    model, response = await stream_document(
+    from .delivery_guard import model as checked_model
+    model, response = await checked_model(job_id,"overview",stream_document,
         job_id, "overview", "analysis", '用简体中文写两三句摘要，概括作者的主要判断及理由。提取一至五条不同的作者观点，'
         '每条先给一句结论，再解释作者为什么这样说，并附可逐字核对的原语言引文及其开始处的原文 index。提出两个或三个具体、可直接讨论的延伸问题，'
         '围绕论据、应用或创作切入，避免只列关键词。返回 JSON '

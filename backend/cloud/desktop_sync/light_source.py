@@ -1,0 +1,221 @@
+"""Allowlisted projection of a confirmed, read-only preview snapshot."""
+
+from contextlib import closing
+from datetime import datetime
+import json
+import re
+import sqlite3
+from urllib.parse import urlsplit
+from uuid import UUID, uuid5
+from .import_local import SAVED_ROWS, eligible
+from .core import encode
+
+
+def clean(value, limit, single=False):
+    if not isinstance(value, str) or not value.strip() or not eligible(value):
+        return None
+    if re.search(
+        r"(?i)~/|data:\S+,|/(Users|home|private|tmp|var|mnt|opt|volumes|etc|root|library|applications)/",
+        value,
+    ):
+        return None
+    return (" ".join(value.split()) if single else value.strip())[:limit]
+
+
+def public(value):
+    try:
+        u = urlsplit(value or "")
+        if u.scheme != "https" or not re.fullmatch(r"(?:[A-Za-z0-9-]+\.)+[a-zA-Z]{2,63}", u.netloc):
+            return None
+        if u.netloc.lower().split(".")[-1] in {
+            "local",
+            "localhost",
+            "internal",
+            "lan",
+            "home",
+            "test",
+            "invalid",
+            "onion",
+        }:
+            return None
+        if (
+            re.search(
+                r"(?i)/(?:auth|session|oauth|tokens?|private|credentials|users|home|tmp|var|etc|library|mnt|opt|volumes)(?:/|$)|sk-[\w-]{8,}",
+                u.path,
+            )
+            or ".." in u.path
+            or not re.fullmatch(r"[/\w.~-]*", u.path)
+            or re.search(
+                r"(?i)\.(mp[34]|wav|mov|m4a|webm|m3u8)$|/(token|auth|session|private|users|tmp)/", u.path
+            )
+        ):
+            return None
+        url = "https://" + u.netloc + u.path
+        return url if len(url) <= 2048 else None
+    except ValueError:
+        return None
+
+
+def timestamp(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError):
+            return None
+    if isinstance(value, (float, int)) and 0 <= value <= 253402300799:
+        return int(value)
+
+
+def anchor(raw):
+    a = json.loads(raw or "{}")
+    out = dict(layer=clean(a.get("layer"), 64, True))
+    if isinstance(a.get("start"), (int, float)) and a["start"] >= 0:
+        out["startMs"] = round(a["start"] * 1000)
+        if isinstance(a.get("end"), (int, float)) and a["end"] >= a["start"]:
+            out["endMs"] = round(a["end"] * 1000)
+    offset = a.get("offset")
+    if type(offset) is int and offset >= 0:
+        out["offset"] = offset
+    return out
+
+
+def media(row):
+    out = {}
+    for name in ("transcript", "polished"):
+        chunks = json.loads(row[name] or "[]")
+        texts = []
+        cues = []
+        for part in chunks:
+            if not isinstance(part, dict):
+                continue
+            text = clean(part.get("text"), 4096)
+            if not text:
+                continue
+            texts.append(text)
+            start, end = part.get("start"), part.get("end")
+            if (
+                name == "transcript"
+                and isinstance(start, (float, int))
+                and isinstance(end, (float, int))
+                and 0 <= start <= end
+                and (not cues or cues[-1]["startMs"] <= round(start * 1000))
+            ):
+                cues.append(dict(startMs=round(start * 1000), endMs=round(end * 1000), text=text))
+        if texts:
+            out[name] = "\n".join(texts)[:500000]
+        if cues:
+            out["cues"] = cues[:10000]
+    return out
+
+
+def compact(data):
+    out = {k: v for k, v in data.items() if v is not None}
+    for field in ("cues", "polished", "transcript"):
+        if len(encode(out).encode()) > 2**21 - 4096:
+            out.pop(field, None)
+    return out
+
+
+def collect(client, path):
+    if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
+        raise ValueError("invalid snapshot")
+    docs, aliases, replies = {}, {}, {}
+
+    def uid(key):
+        return str(uuid5(UUID(client.lib), "stage5-import:" + client.account + ":" + key))
+
+    def find(key):
+        obj = client.rows.get(client.ids.get(uid(key)))
+        return obj if obj and obj["local"] and not obj["error"] and not obj["remote"] else None
+
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        for row in db.execute("SELECT id,platform,name,url FROM creators ORDER BY id"):
+            creator = compact(
+                dict(
+                    platform=clean(row["platform"], 64, True),
+                    name=clean(row["name"], 160, True),
+                    url=public(row["url"]),
+                )
+            )
+            if "name" in creator and "platform" in creator:
+                docs["creator:" + uid("creator:" + row["id"])] = creator
+        for r in db.execute(f"""WITH scope AS ({SAVED_ROWS})
+            SELECT c.id,c.title,c.url,c.author,c.platform,c.published,c.discovered,c.creator_id,
+             c.subscription_verified,s.saved,s.recent,
+             (SELECT body FROM briefs WHERE content_id=c.id) AS brief,
+             (SELECT CASE WHEN json_valid(body) THEN json_object(
+                 'summary',json_extract(body,'$.summary'),'topics',json_extract(body,'$.topics')) END
+                 FROM analyses WHERE content_id=c.id AND agent_id IS NULL AND kind='full' ORDER BY created DESC LIMIT 1) AS analysis,
+             (SELECT segments FROM transcripts WHERE content_id=c.id AND kind='full') AS transcript,
+             (SELECT segments FROM polished WHERE content_id=c.id) AS polished
+            FROM contents c JOIN scope s ON c.id=s.id WHERE s.saved OR s.linked OR c.creator_id IS NOT NULL ORDER BY c.id"""):
+            cid = r["id"]
+            analysis = json.loads(r["analysis"] or "{}")
+            summary = analysis.get("summary") if isinstance(analysis.get("summary"), str) else r["brief"]
+            topics = analysis.get("topics")
+            tags = (
+                list(dict.fromkeys(value for t in topics if (value := clean(t, 64, True))))[:64]
+                if isinstance(topics, list)
+                else []
+            )
+            dates = dict(createdAt=timestamp(r["discovered"]), publishedAt=timestamp(r["published"]))
+            creator = uid("creator:" + str(r["creator_id"]))
+            if (
+                r["subscription_verified"]
+                and "creator:" + creator in docs
+                and not db.execute(
+                    "SELECT 1 FROM hidden_subscription_posts WHERE content_id=?", (cid,)
+                ).fetchone()
+            ):
+                docs["feed:" + uid("feed:" + cid)] = compact(
+                    dict(
+                        **dates,
+                        creatorId=creator,
+                        title=clean(r["title"], 256, True) or "未命名订阅",
+                        url=public(r["url"]),
+                        summary=clean(summary, 512),
+                    )
+                )
+            obj = find("post:" + cid)
+            if obj:
+                if r["saved"] and not obj["local"].get("sourceOnly"):
+                    dates.update(
+                        savedAt=timestamp(r["recent"]),
+                        platform=clean(r["platform"], 64, True),
+                        author=clean(r["author"], 160, True),
+                        url=public(r["url"]),
+                        summary=clean(summary, 16384),
+                        tags=tags or None,
+                        **media(r),
+                    )
+                    aliases["saved:" + cid] = "saved:" + obj["key"][5:]
+                docs["meta:" + obj["id"]] = compact(dates)
+        for r in db.execute("SELECT id,created,anchor FROM ideas WHERE deleted IS NULL ORDER BY id"):
+            for prefix in ("card:", "comment:", "link:"):
+                obj = find(prefix + r["id"])
+                if not obj:
+                    continue
+                docs["meta:" + obj["id"]] = compact(
+                    dict(createdAt=timestamp(r["created"]), **anchor(r["anchor"]))
+                )
+                if prefix == "card:":
+                    aliases["ideas:" + r["id"]] = "ideas:" + obj["key"][5:]
+        for r in db.execute("""SELECT c.id,c.idea_id,c.created,c.text,i.kind FROM idea_comments c
+                JOIN ideas i ON i.id=c.idea_id WHERE i.deleted IS NULL ORDER BY c.id"""):
+            rid = uid("reply:" + r["id"])
+            meta = dict(createdAt=timestamp(r["created"]))
+            if r["kind"] == "highlight":
+                mark = find("comment:" + r["idea_id"])
+                if not mark or not mark["local"]["text"].startswith("SKH1:"):
+                    continue
+                meta["highlightId"] = mark["id"]
+                if rid not in client.ids and clean(r["text"], 30000):
+                    replies[rid] = dict(
+                        parent=mark["parent"], text=clean(r["text"], 30000), created=r["created"]
+                    )
+            if rid in replies or find("reply:" + r["id"]):
+                docs["meta:" + rid] = compact(meta)
+    return docs, aliases, replies

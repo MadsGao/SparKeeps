@@ -20,7 +20,6 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
-YOUTUBE_SECRET = db.credential_key("youtube")
 CREATOR_TZ = ZoneInfo("Asia/Shanghai")
 
 
@@ -41,13 +40,13 @@ def authorize_google():
         flow = InstalledAppFlow.from_client_secrets_file(str(location), SCOPES, autogenerate_code_verifier=True)
         creds = flow.run_local_server(host="127.0.0.1", port=0, timeout_seconds=180,
                                       authorization_prompt_message="", success_message="授权已收到，可以返回灵感库。")
-        keyring.set_password(llm.SERVICE, YOUTUBE_SECRET, creds.to_json())
+        keyring.set_password(llm.SERVICE, db.credential_key("youtube"), creds.to_json())
     except Exception as exc:
         raise jobs.JobError("YOUTUBE_AUTH", "Google 授权未完成，请重新连接频道。") from exc
 
 
 def youtube_token():
-    secret = keyring.get_password(llm.SERVICE, YOUTUBE_SECRET)
+    secret = keyring.get_password(llm.SERVICE, db.credential_key("youtube"))
     if not secret:
         raise jobs.JobError("LOGIN_REQUIRED", "请先在创作者中心授权 YouTube 频道。")
     creds = Credentials.from_authorized_user_info(json.loads(secret), SCOPES)
@@ -56,7 +55,7 @@ def youtube_token():
             creds.refresh(Request())
         except GoogleAuthError as exc:
             raise jobs.JobError("LOGIN_REQUIRED", "YouTube 授权已失效，请重新连接。") from exc
-        keyring.set_password(llm.SERVICE, YOUTUBE_SECRET, creds.to_json())
+        keyring.set_password(llm.SERVICE, db.credential_key("youtube"), creds.to_json())
     return creds.token
 
 

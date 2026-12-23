@@ -116,7 +116,7 @@ test("native update state drives actions and preserves real progress", () => {
 test("empty or folded quick notes pass, typed and off-page notes are protected", async () => {
   const { elements, context } = desktopFixture();
   let calls = 0;
-  context.request = async () => { calls++; return { ready: true }; };
+  context.request = async () => { calls++; return { ready: true, ticket: "synthetic" }; };
   for (const writing of [false, true]) {
     Object.assign(context.ideaLibrary, { draft: "  ", writing });
     assert.equal(await context.prepareDesktopUpdate(), null);
@@ -136,7 +136,7 @@ test("empty or folded quick notes pass, typed and off-page notes are protected",
 
 test("unchanged edits pass, edits and in-flight writes block locally", async () => {
   const { elements, context } = desktopFixture();
-  context.request = async () => ({ ready: true });
+  context.request = async () => ({ ready: true, ticket: "synthetic" });
   const input = { value: "已保存", defaultValue: "已保存" };
   elements.set("#overlay:not([inert]) .idea-edit textarea", input);
   assert.equal(await context.prepareDesktopUpdate(), null);
@@ -161,7 +161,41 @@ test("checks background tasks and rechecks drafts after the request", async () =
   assert.match(await context.prepareDesktopUpdate(), /无法确认后台任务状态/);
   context.request = async () => {
     context.ideaLibrary.draft = "等待时输入";
-    return { ready: true };
+    return { ready: true, ticket: "synthetic" };
   };
   assert.match(await context.prepareDesktopUpdate(), /未保存/);
+});
+
+test("release the restart reservation if typing resumes or installation is cancelled", async () => {
+  const { context } = desktopFixture();
+  const calls = [];
+  context.request = async path => {
+    calls.push(path);
+    if (calls.length === 1) context.ideaLibrary.draft = "新的内容";
+    return { ready: true, ticket: "synthetic" };
+  };
+  assert.match(await context.prepareDesktopUpdate(), /未保存/);
+  context.ideaLibrary.draft = "";
+  assert.equal(await context.prepareDesktopUpdate(), null);
+  await context.cancelDesktopUpdate();
+  await context.cancelDesktopUpdate();
+  assert.deepEqual(calls, Array(2).fill(["/desktop/prepare-restart", "/desktop/cancel-restart?ticket=synthetic"]).flat());
+});
+
+test("a delayed ready result cannot authorize installation or cancel a later attempt", async () => {
+  const { context } = desktopFixture();
+  let time = 0;
+  context.Date = { now: () => time };
+  const calls = [];
+  context.request = async path => {
+    calls.push(path);
+    time += calls.length === 1 ? 31000 : 0;
+    return { ready: true, ticket: String(calls.length) };
+  };
+  assert.match(await context.prepareDesktopUpdate("old"), /过期/);
+  assert.equal(await context.prepareDesktopUpdate("new"), null);
+  await context.cancelDesktopUpdate("old");
+  assert.equal(calls.length, 3);
+  await context.cancelDesktopUpdate("new");
+  assert.equal(calls.at(-1), "/desktop/cancel-restart?ticket=3");
 });

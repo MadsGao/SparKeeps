@@ -76,9 +76,12 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             let json = String(decoding: data, as: UTF8.self)
             self.web.evaluateJavaScript("window.renderDesktopUpdate?.(" + json + ")")
         }
-        updates.prepareToInstall = { [weak self] in
+        updates.prepareToInstall = { [weak self] attempt in
             guard let self else { return "请重新打开灵感库后重试。" }
-            return await self.prepareToInstall()
+            return await self.prepareToInstall(attempt)
+        }
+        updates.preparationCancelled = { [weak self] attempt in
+            self?.web.evaluateJavaScript("void window.cancelDesktopUpdate?.('\(attempt)')")
         }
         updates.installationConfirmed = { [weak self] in
             guard let self, !self.testBuild, self.service.status == .enabled else { return }
@@ -125,12 +128,13 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         updates.command(action)
     }
 
-    private func prepareToInstall() async -> String? {
+    private func prepareToInstall(_ attempt: String) async -> String? {
         do {
             let result = try await web.callAsyncJavaScript(
-                "return await window.prepareDesktopUpdate()", arguments: [:], in: nil, contentWorld: .page
+                "return (await window.prepareDesktopUpdate(attempt)) ?? true", arguments: ["attempt": attempt], in: nil, contentWorld: .page
             )
             if let reason = result as? String { return reason }
+            guard result as? Bool == true else { return "无法确认后台任务状态，请重试。" }
         } catch {
             return "请打开已登录的灵感库窗口后重试。"
         }

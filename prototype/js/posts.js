@@ -662,9 +662,9 @@ function subscriptionPanel() {
         ${D.creators.map(c => {
           const work = rows.find(row => row.creator_id === c.id);
           const photo = c.avatar || (work && cr(work.c).avatar);
-          return `<a href="#/creators/${encodeURIComponent(c.id)}" data-creator-platform="${esc(c.platform)}"
-            ${subscriptionPlatform && c.platform !== subscriptionPlatform ? "hidden" : ""} ${subscriptionFilter === c.id ? 'aria-current="page"' : ''}>
-            ${avatar({name:c.name, hue:210, avatar:photo})}<span>${esc(c.name)}</span></a>`;
+          return `<div class="local-person" data-creator-platform="${esc(c.platform)}" ${subscriptionPlatform && c.platform!==subscriptionPlatform?"hidden":""}><a href="#/creators/${encodeURIComponent(c.id)}"
+            ${subscriptionFilter === c.id ? 'aria-current="page"' : ''}>
+            ${avatar({name:c.name, hue:210, avatar:photo})}<span>${esc(c.name)}</span></a>${Light.pauseButton(c,true)}</div>`;
         }).join("")}
       </nav>
       <details class="subscription-add" ontoggle="if(this.open)this.querySelector('input').focus({preventScroll:true})">
@@ -722,7 +722,7 @@ function creatorProfile(c, rows) {
     </div></div>
     <div class="creator-identity">
       <div class="creator-portrait-row">${avatar({name:c.name, hue:210, avatar:c.avatar})}
-        <div class="creator-actions">
+        <div class="creator-actions">${Light.pauseButton(c,true)}
           <a class="btn sm creator-origin" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${pfIcon(platform)}${esc(platform)}主页</a>
           <div class="creator-membership">
             <button type="button" class="btn sm" aria-expanded="false" aria-controls="creator-unsubscribe" onclick="setMembershipOpen(this,this.getAttribute('aria-expanded')==='false')">已订阅<span class="membership-chevron" aria-hidden="true"></span></button>
@@ -739,6 +739,7 @@ function pageSubscriptions() {
   const state = subscriptionState(subscriptionFilter);
   const creator = D.creators.find(c => c.id === subscriptionFilter);
   renderTop('<div class="crumb"><b>博主</b></div>');
+  if (Light.data?.creators?.length) return Light.subscriptions(subscriptionFilter);
   if (!D.creators.length && !state.rows.length) {
     return `<section class="subscription-empty" aria-labelledby="subscription-empty-title">
       ${state.snapshot === null ? '<p class="muted" role="status">正在读取订阅…</p>' : `
@@ -764,6 +765,7 @@ const postsObserver = new IntersectionObserver(entries => {
   if (entries.some(e=>e.isIntersecting && e.target.isConnected)) morePosts();
 }, {rootMargin:"300px"});
 function mountSubscriptions() {
+  if (Light.data?.creators?.length) return;
   syncSubscriptionNotices();
   positionSubscriptionViewport();
   const boundary = subscriptionState(subscriptionFilter).boundary;

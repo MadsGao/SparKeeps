@@ -331,6 +331,7 @@ window.addEventListener("pagehide", () => { routinePresence?.close(); routinePre
 window.addEventListener("pageshow", event => { if (event.persisted) run(startPanel); });
 async function startPanel() {
   const session = await request("/session");
+  desktopProfile = session.profile || "";
   if (session.authenticated) {
     applyColors(); render(); connectRoutinePanel(); startTaskMonitor(); await startIris();
     return;
@@ -347,11 +348,12 @@ async function startPanel() {
 async function signIn(form) {
   await run(async () => {
     await request("/session", "POST", { password: new FormData(form).get("password") });
-    closeOverlay(); applyColors(); render(); connectRoutinePanel(); startTaskMonitor(); await startIris();
+    closeOverlay(); await startPanel();
   });
 }
 run(startPanel);
 setInterval(() => {
+  if (route.name === "creators") run(Light.checkSubscriptions);
   if (route.name === "agent" && !$("#overlay.on")) run(() => refreshPage(false));
   if (route.name === "overview" && !$("#overlay.on, .preview-details[open]")) run(() => refreshPage(false));
   if (route.name === "today" && !feedChangingView && !$("#overlay.on") && !document.activeElement?.matches("input, textarea") &&

@@ -207,14 +207,14 @@ body:has(#iris-launch:not([hidden])) .page.ov { padding-right:max(84px,var(--gut
 .ov-byline span:last-of-type,.ov-source span,.ov-source b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ov-byline time { margin-left:auto; white-space:nowrap; }
 .ov-notes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:16px; grid-auto-rows:1px; grid-auto-flow:row dense; }
-.ov-note { align-self:start; height:max-content; min-width:0; padding:21px 22px 12px; background:var(--paper-bg); position:relative; }
+.ov-note { align-self:start; height:max-content; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); background:var(--paper-bg); position:relative; }
 [data-theme=light] .ov-note { background:#fffcf6; }
 .ov-excerpt { text-align:start; width:100%; display:block; font:600 17px/1.85 var(--serif); }
-.ov-excerpt::after { content:""; position:absolute; inset:0; border-radius:16px; }
+.ov-excerpt { grid-area:1/1; padding:21px 22px 58px; border-radius:16px; }
 .ov-excerpt span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; overflow:hidden; white-space:pre-line; overflow-wrap:anywhere; }
-.ov-note footer { margin-top:14px; gap:9px; min-height:32px; }
+.ov-note footer { grid-area:1/1; align-self:end; margin:0 22px 12px; pointer-events:none; gap:9px; min-height:32px; }
 .ov-note footer time { white-space:nowrap; }
-.ov-note footer a,.ov-note footer button { position:relative; }
+.ov-note footer a,.ov-note footer button { position:relative; pointer-events:auto; }
 .ov-note footer a { padding:5px 0; }
 .ov-source { display:flex; align-items:center; gap:5px; min-width:0; }
 .ov-source b { max-width:40%; flex:none; font-weight:500; }
@@ -240,7 +240,8 @@ body:has(#iris-launch:not([hidden])) .page.ov { padding-right:max(84px,var(--gut
 }
 @container (max-width:590px) {
   .ov-notes { grid-template-columns:minmax(0,1fr); }
-  .ov-note { padding:16px 18px 10px; }
+  .ov-excerpt { padding:16px 18px 56px; }
+  .ov-note footer { margin:0 18px 10px; }
 }
 @container (max-width:490px) {
   .ov-work { flex-basis:84%; }

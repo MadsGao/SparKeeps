@@ -219,11 +219,28 @@ function hasUnsavedDesktopUpdateNotes() {
   );
 }
 
-async function prepareDesktopUpdate() {
+const desktopRestartTickets = new Map();
+async function cancelDesktopUpdate(attempt) {
+  const ticket = desktopRestartTickets.get(attempt);
+  desktopRestartTickets.delete(attempt);
+  if (ticket) await request("/desktop/cancel-restart?ticket=" + encodeURIComponent(ticket), "POST").catch(() => {});
+}
+
+async function prepareDesktopUpdate(attempt) {
+  const started = Date.now();
   if (hasUnsavedDesktopUpdateNotes()) return desktopUpdateNoteWarning;
   try {
-    const { ready } = await request("/desktop/prepare-restart", "POST");
-    if (hasUnsavedDesktopUpdateNotes()) return desktopUpdateNoteWarning;
+    const { ready, ticket } = await request("/desktop/prepare-restart", "POST");
+    if (ready && ticket) desktopRestartTickets.set(attempt, ticket);
+    if (Date.now() - started >= 15000) {
+      await cancelDesktopUpdate(attempt);
+      return "后台任务检查已过期，请重新点击更新。";
+    }
+    if (hasUnsavedDesktopUpdateNotes()) {
+      await cancelDesktopUpdate(attempt);
+      return desktopUpdateNoteWarning;
+    }
+    if (ready && !ticket) return "无法确认后台任务状态，请重试。";
     if (!ready) return "后台任务正在执行。完成后请再次点击「重启并更新」。";
     return null;
   } catch {

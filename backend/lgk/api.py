@@ -46,7 +46,10 @@ class Password(BaseModel):
 
 @router.get("/session")
 def session(request: Request):
-    return {"configured": bool(db.setting("auth")), "authenticated": session_ok(request)}
+    from . import cloud_host
+    authenticated = session_ok(request)
+    return {"configured": bool(db.setting("auth")), "authenticated": authenticated,
+            "profile": cloud_host.scope() if authenticated else ""}
 
 
 @router.post("/session")
@@ -721,7 +724,7 @@ def active_jobs():
           AND (
             (c.id IS NOT NULL AND j.kind IN ('submit','process','cover','video')
              AND j.dedupe NOT LIKE 'avatar:%' AND (j.kind!='submit' OR c.link_pending=1))
-            OR (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER','ASR_NOT_CONFIGURED')
+            OR (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER','ASR_NOT_CONFIGURED','MODEL_CONFIRM','PROFILE_INTERRUPTED')
                 OR j.wait_account IS NOT NULL) AND (j.kind!='submit' OR EXISTS(
                 SELECT 1 FROM submissions WHERE job_id=j.id)))
             OR (j.created>=? AND j.kind IN ('component','install','analyze','work_document','local','image_text','brief'))
@@ -758,7 +761,13 @@ def cancel_queued_job(job_id: str):
 
 @router.post("/desktop/prepare-restart")
 async def prepare_desktop_restart():
-    return {"ready": jobs.prepare_desktop_restart()}
+    ticket = jobs.reserve_desktop_restart()
+    return {"ready": ticket is not None, "ticket": ticket}
+
+
+@router.post("/desktop/cancel-restart")
+def cancel_desktop_restart(ticket: str):
+    return {"cancelled": jobs.cancel_desktop_restart(ticket)}
 
 
 @router.get("/jobs/{job_id}")
@@ -770,7 +779,7 @@ def job_detail(job_id: str):
 
 
 @router.post("/jobs/{job_id}/retry")
-def job_retry(job_id: str):
+def job_retry(job_id: str, confirm_model: bool = False):
     row = library.receipt_job(job_id) or db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
     if not row or row["state"] not in {"waiting", "failed"}:
         raise HTTPException(409, "此任务当前不能重试。")
@@ -811,6 +820,14 @@ def job_retry(job_id: str):
                 AND NOT EXISTS (SELECT 1 FROM contents WHERE id=j.content_id)""", (job_id,)).fetchone():
             raise HTTPException(409, "原作品已删除。")
         if row["state"] == "waiting":
+            now = connection.execute("SELECT error_code FROM jobs WHERE id=? AND state='waiting'",(job_id,)).fetchone()
+            if not now:
+                raise HTTPException(409, "任务状态已变化。")
+            if now[0]=="MODEL_CONFIRM":
+                if not confirm_model:
+                    raise HTTPException(409, "上次请求可能已计费，请在任务中心确认是否重新请求。")
+                connection.execute("DELETE FROM delivery_calls WHERE job=? AND result IS NULL",(job_id,))
+                connection.execute("UPDATE jobs SET error_code=NULL,error=NULL WHERE id=?", (job_id,))
             changed = connection.execute("UPDATE jobs SET state='queued',due=? WHERE id=? AND state='waiting'",
                                          (time.time(), job_id)).rowcount
             if not changed:
@@ -904,7 +921,7 @@ def enqueue_model_install(model, activate=True, allow_download=True):
 
 @router.post("/settings/asr/transcribe", status_code=202)
 async def local_transcribe(file: UploadFile = File()):
-    folder = db.DATA / "uploads"
+    folder = db.profile_data() / "uploads"
     folder.mkdir(exist_ok=True)
     filename = db.uid() + Path(file.filename or "").suffix[:10]
     path = folder / filename

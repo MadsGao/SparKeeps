@@ -71,7 +71,9 @@ function renderRail(active) {
           <span class="theme-symbol" aria-hidden="true">${ic("sun","theme-sun")}${ic("moon","theme-moon")}</span>
         </button>
       </div>
+      <button type="button" id="cloud-entry" class="item" aria-haspopup="dialog"></button>
     </div>`;
+  CloudAccount.mount();
   selectRailLink(rail,active);
   updateRailTheme();
   refreshSupportBadge();
