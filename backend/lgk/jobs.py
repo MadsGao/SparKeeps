@@ -2,6 +2,9 @@ import asyncio
 import json
 import logging
 import time
+import sqlite3
+from threading import Lock
+from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -60,6 +63,9 @@ def enqueue(connection, kind, payload, dedupe=None):
         (job_id, kind, db.pack(payload), dedupe, now, now),
     ).fetchone()
     if row:
+        if current_job.get():
+            from .delivery_guard import inherit
+            inherit(connection,current_job.get(),row["id"],payload.get("id"))
         return row["id"]
     return connection.execute(
         "SELECT id FROM jobs WHERE dedupe=? AND state IN ('queued','running','waiting')",
@@ -98,19 +104,74 @@ def wake(connection, code):
     )
 
 
-# A short lease prevents another worker from starting while the desktop exits.
+# The updater stops the entire process. Track claimed databases even after
+# logout, but never open a stale profile for writes or scan unrelated files.
+_restart_lock = Lock()
+_claims_in_progress = 0
+_claimed_paths = set()
 _update_pause_until = 0.0
+_restart_ticket = None
+
+
+def reserve_desktop_restart():
+    from . import cloud_host
+    global _update_pause_until, _restart_ticket
+    with _restart_lock:
+        if _claims_in_progress or time.monotonic() < _update_pause_until:
+            return None
+        paths = {db.DATA / "library.sqlite3"}
+        for profile in (cloud_host.active, cloud_host.current.get()):
+            if profile:
+                paths.add(profile.path)
+        paths.update(path for path in _claimed_paths if path.parent == db.DATA)
+        try:
+            for path in paths:
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
+                    if conn.execute("SELECT 1 FROM jobs WHERE state='running' LIMIT 1").fetchone():
+                        return None
+                _claimed_paths.discard(path)
+        except sqlite3.Error:
+            return None
+        _restart_ticket = db.uid()
+        _update_pause_until = time.monotonic() + 30
+        return _restart_ticket
 
 
 def prepare_desktop_restart():
-    global _update_pause_until
-    _update_pause_until = time.monotonic() + 30
-    return db.one("SELECT 1 FROM jobs WHERE state='running' LIMIT 1") is None
+    return reserve_desktop_restart() is not None
+
+
+def cancel_desktop_restart(ticket):
+    global _update_pause_until, _restart_ticket
+    with _restart_lock:
+        if ticket and ticket == _restart_ticket:
+            _update_pause_until = 0.0
+            _restart_ticket = None
+            return True
+        return False
 
 
 def claim(kinds):
-    if time.monotonic() < _update_pause_until:
-        return None
+    from . import cloud_host
+    global _claims_in_progress
+    profile = cloud_host.current.get()
+    # Never hold the gate while waiting on a cloud lock or a write transaction.
+    with _restart_lock:
+        if time.monotonic() < _update_pause_until:
+            return None
+        _claims_in_progress += 1
+    try:
+        job = _claim(kinds)
+        if job and profile:
+            with _restart_lock:
+                _claimed_paths.add(profile.path)
+        return job
+    finally:
+        with _restart_lock:
+            _claims_in_progress -= 1
+
+
+def _claim(kinds):
     order = "due,created"
     if set(kinds) == {"video"}:
         order = "coalesce(json_extract(payload,'$.manual'),1) DESC,due,created"
@@ -157,7 +218,9 @@ async def work(handlers, schedule=None):
             except Exception as exc:
                 logger.error("Scheduling failed (%s)", type(exc).__name__)
             next_schedule = time.monotonic() + 15
-        job = claim(handlers)
+        # Do not block the event loop waiting for an in-flight cloud request.
+        from . import cloud_host
+        job = await asyncio.to_thread(claim, handlers) if cloud_host.current.get() else claim(handlers)
         if job is None:
             await asyncio.sleep(0.5)
             continue
@@ -168,6 +231,9 @@ async def work(handlers, schedule=None):
         task_token = current_job.set(job["id"])
         token = model_preferences.set({"default_only": payload.get("default_api", False)})
         try:
+            if cloud_host.current.get() and payload.get('id'):
+                from .web_delivery import authorize_job
+                await asyncio.to_thread(authorize_job,cloud_host.current.get(),payload['id'],job['id'])
             result = await handlers[job["kind"]](job["id"], payload)
         except JobError as exc:
             error_code, error = exc.code, exc.message
@@ -180,6 +246,8 @@ async def work(handlers, schedule=None):
                 if owner:
                     account = owner + (":owner" if job["kind"] == "metrics" else ":scout")
                     state = "waiting"
+            if exc.code == "DELIVERY_OFFLINE":
+                state, delay = "queued", 10
             if exc.code == "VIDEO_YIELD":
                 state = "queued"
             if exc.retry and job["attempts"] < 3:
@@ -197,13 +265,18 @@ async def work(handlers, schedule=None):
                           attempts=CASE WHEN ? THEN attempts-1 ELSE attempts END
                    WHERE id=? AND state='running'""",
                 (state, error_code, error, db.pack(result), retry_due(connection, job, error_code, delay), account,
-                 state == "waiting" or error_code == "VIDEO_YIELD", job["id"]),
+                 state == "waiting" or error_code in ("VIDEO_YIELD","DELIVERY_OFFLINE"), job["id"]),
             )
+
+            if state == "done" and cloud_host.current.get() and job["kind"] in {"analyze","brief","work_document"}:
+                connection.execute("DELETE FROM delivery_calls WHERE job=?", (job["id"],))
 
 
 def reset_interrupted():
     with db.connect(write=True) as connection:
         finish_inactive_details(connection)
+        from .delivery_guard import interrupted
+        interrupted(connection)
         # A monitor can commit its feed before work() gets to its final UPDATE.
         connection.execute("""UPDATE jobs SET state='done',error_code=NULL,error=NULL,wait_account=NULL,
                 result=json_object('new_count',r.new_count)

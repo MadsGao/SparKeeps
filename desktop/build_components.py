@@ -30,6 +30,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     "--output-file",requirements], stdout=subprocess.DEVNULL, check=True)
     subprocess.run(["uv","pip","install","--python",sys.executable,"--target",site,
                     "--require-hashes","--no-deps","-r",requirements], check=True)
+    # Console wrappers point at the build virtualenv. The app uses modules directly.
+    shutil.rmtree(site / "bin", ignore_errors=True)
+    lib = resources / "python/lib/libpython3.12.dylib"
+    subprocess.run(["install_name_tool", "-id", "@rpath/" + lib.name, lib], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", lib], check=True)
+    for config in site.parent.glob("_sysconfigdata*.py"):
+        config.write_text(config.read_text().replace(sys.base_prefix, "/usr/local"))
     manifest = build_capture(site, root, output, version)
     asr = root / "asr"
     asr.mkdir()
@@ -48,5 +55,6 @@ with tempfile.TemporaryDirectory() as tmp:
             z.extractall(asr)
     from whisper_timing import prepare_timing
     prepare_timing(asr / "mlx_whisper/timing.py")
+    shutil.rmtree(asr / "bin", ignore_errors=True)
     manifest["asr"] = archive("asr", asr, build, output, version)
 (resources / "components.json").write_text(json.dumps(manifest,indent=2))

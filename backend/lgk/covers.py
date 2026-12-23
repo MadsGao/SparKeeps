@@ -44,7 +44,7 @@ def valid_image(path):
 
 def local_image(folder, key):
     for extension, mime in FORMATS.items():
-        path = db.DATA / folder / f"{key}.{extension}"
+        path = db.profile_data() / folder / f"{key}.{extension}"
         if path.is_file() and (folder != "covers" or valid_image(path)):
             return path, mime
     return None
@@ -178,7 +178,7 @@ async def download(folder_name, key, url, referer=None):
                 extension = next((ext for ext, value in FORMATS.items() if value == mime), None)
                 if not extension:
                     return False
-                folder = db.DATA / folder_name
+                folder = db.profile_data() / folder_name
                 folder.mkdir(mode=0o700, exist_ok=True)
                 with NamedTemporaryFile(dir=folder, delete_on_close=False) as temp:
                     size = 0

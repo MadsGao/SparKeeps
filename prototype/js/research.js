@@ -338,7 +338,7 @@ function researchDocument(f) {
     <div class="doc-wait-track" aria-hidden="true"></div>
     <details class="doc-first-passage" hidden><summary>生成中预览<span class="doc-excerpt"></span></summary><div class="doc-stream"></div></details></div>` :
     taskStatus && !hasAction ? `<div class="work-ai-status">${taskStatus}</div>` : "";
-  const source = f.transcript?.engine === "platform" ? ["平台字幕", f.transcript.language].filter(Boolean).join(" · ") : ["本地转写", f.transcript?.model].filter(Boolean).join(" · ");
+  const source = f.transcript?.engine === "cloud" ? "云端同步" : f.transcript?.engine === "platform" ? ["平台字幕", f.transcript.language].filter(Boolean).join(" · ") : ["本地转写", f.transcript?.model].filter(Boolean).join(" · ");
   const heading = `<div class="doc-bar"><div class="doc-heading"><h2>完整文稿</h2>
     <span class="doc-action">${hasAction ? taskStatus : ""}</span>
     ${f.transcript ? `<details class="doc-source"><summary>来源</summary><small>${esc(source)}</small></details>` : transcriptStatus(f)}</div></div>`;
@@ -684,6 +684,7 @@ function researchPost(f, c) {
   return `<article class="article video-paper x-post"><div class="manuscript">
     ${readerAuthor(f, c, published)}${heading}
     ${body ? workArticle({ ...f, body }, "reader-prose") : ""}
+    ${f.light ? Light.detail(f) : ""}
     ${images ? `<div class="post-images">${images}</div>` : ""}
   </div></article>`;
 }

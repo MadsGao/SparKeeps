@@ -1,0 +1,99 @@
+.rail button#cloud-entry {
+  position:sticky; bottom:0; z-index:2; height:52px; margin-top:8px; padding:0 7px;
+  background:var(--surface-1); color:var(--text-1); text-align:left;
+}
+.rail button#cloud-entry:hover {background:var(--surface-2)}
+#cloud-entry i {flex:none;width:30px;height:30px;display:grid;place-items:center;background:var(--hairline);border-radius:50%;font:500 16px var(--sans)}
+#cloud-entry strong,#cloud-entry small {display:block;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+#cloud-entry small {font-size:12px;color:var(--text-2);margin-top:2px}
+#cloud-account {
+  width:400px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:0;margin:auto;
+  border:1px solid var(--hairline);border-radius:20px;background:var(--surface-1);color:var(--text-1);
+  box-shadow:var(--float-shadow);opacity:0;transform:scale(.92);transition:opacity .16s,transform .18s cubic-bezier(.2,.8,.2,1);
+}
+#cloud-account.visible {opacity:1;transform:none}
+#cloud-account::backdrop {background:rgb(0 0 0 / 0);transition:background .16s}
+#cloud-account.visible::backdrop {background:rgb(0 0 0 / .34)}
+#cloud-account form {padding:24px;display:grid;gap:16px;font:14px/1.5 var(--sans)}
+#cloud-account :is(header,section,footer,label span) {display:flex;align-items:center;justify-content:space-between;gap:8px}
+#cloud-account h2 {font-size:21px;font-weight:600;margin:0}
+#cloud-account button,#cloud-account select {color:inherit;background:transparent;border:none;font:inherit;white-space:nowrap;cursor:pointer;border-radius:8px;min-height:32px;padding:4px 8px}
+#cloud-account header button {font-size:21px;line-height:1;width:32px;background:var(--hairline)}
+#cloud-account button:hover {background:var(--hairline)}
+#cloud-account section {border-top:1px solid var(--hairline);padding-top:12px}
+#cloud-account label {display:grid;gap:6px;font-weight:500}
+#cloud-account input {min-width:0;width:100%;height:40px;background:var(--surface-2);color:inherit;border:1px solid var(--hairline);border-radius:10px;padding:0 12px;font:400 14px var(--sans)}
+#cloud-account button.cloud-primary {background:var(--primary-bg);color:var(--primary-fg);height:42px;font-weight:600;border-radius:11px}
+#cloud-account button.cloud-primary:hover {opacity:.9}
+#cloud-account p,#cloud-account small {font-size:13px;line-height:1.65;color:var(--text-2);margin:0;overflow-wrap:anywhere}
+#cloud-account :empty:is(p,small) {display:none}
+@media(prefers-reduced-motion:reduce){#cloud-account,#cloud-account::backdrop {transform:none;transition:none}}
+/* Keep all navigation reachable above the pinned account at short heights. */
+.rail:has(#cloud-entry) {scroll-padding-bottom:64px}
+@media(max-height:640px) {
+  .rail:has(#cloud-entry) {--row:31px;--group:7px;padding-block:4px}
+  .rail:has(#cloud-entry) > .rail-pair {margin-bottom:4px}
+  .rail button#cloud-entry {margin-top:4px;height:46px}
+}
+#cloud-account #cloud-issues[hidden] {display:none}
+#cloud-review {display:grid;gap:8px;min-width:0}
+#cloud-review p {white-space:pre-wrap;user-select:text;max-height:145px;overflow:auto;padding:10px;background:var(--surface-2);border-radius:10px;color:var(--text-1)}
+#cloud-review div {display:flex;flex-wrap:wrap;gap:8px}
+#cloud-review button {background:var(--surface-2)}
+#cloud-review button[data-go=confirm-choice] {background:var(--primary-bg);color:var(--primary-fg)}
+#cloud-account #cloud-progress {display:grid;align-content:start;min-height:56px;gap:5px;font-size:13px;line-height:1.45;font-variant-numeric:tabular-nums}
+#cloud-progress:has(span:empty) {display:none!important}
+#cloud-progress progress {appearance:none;-webkit-appearance:none;width:100%;height:3px;border:0;border-radius:4px;overflow:hidden;background:var(--hairline);accent-color:var(--text-1)}
+#cloud-progress progress::-webkit-progress-bar {background:transparent}
+#cloud-progress progress::-webkit-progress-value {background:var(--text-1);border-radius:4px;transition:width .2s ease}
+#cloud-progress progress:indeterminate {background:linear-gradient(90deg,transparent,var(--text-2),transparent) 0 0/48% 100% no-repeat,var(--hairline);animation:cloud-scan 1.3s ease-in-out infinite alternate}
+@keyframes cloud-scan {from{background-position:0 0}to{background-position:100% 0}}
+#cloud-account [data-go=sync][aria-disabled=true] {cursor:progress;color:var(--text-2)}
+@media(prefers-reduced-motion:reduce){#cloud-progress progress:indeterminate{animation:none!important;background-position:center}#cloud-progress progress::-webkit-progress-value{transition:none}}
+#cloud-account .merge-entry small,#merge-target {display:block;overflow-wrap:anywhere}
+#cloud-account .merge-entry small {font-size:12px}
+#cloud-account .merge-target {font-size:13px;color:var(--text-2)}
+#cloud-account #merge-target {color:var(--text-1);font-size:15px;margin-top:4px}
+#cloud-merge {display:grid;gap:9px;padding:14px 16px;background:var(--surface-2);border-radius:12px;font-variant-numeric:tabular-nums}
+#cloud-merge div {display:flex;justify-content:space-between;gap:12px}
+#cloud-merge div:nth-child(4) {border-top:1px solid var(--hairline);padding-top:10px}
+#cloud-account #merge-quota:empty,#cloud-account button[hidden] {display:none}
+#cloud-account [data-go=confirm-import] {padding-inline:20px}
+#cloud-account #merge-notice {color:var(--text-1)}
+
+#cloud-account form:has(#cloud-merge) {gap:12px}
+#cloud-merge div:nth-child(n+5) {color:var(--text-2);font-size:13px}
+#cloud-account #merge-range {font-size:12px}
+.light-read,.light-sub article {border-top:1px solid var(--hairline);padding:18px 0;line-height:1.65;overflow-wrap:anywhere}
+.light-read {margin-top:22px;font-size:15px;white-space:pre-wrap}
+.light-read summary,.light-sub h3 {font-size:16px;font-weight:600;margin:12px 0 6px;cursor:pointer}
+.light-read time,.light-sub small {font-variant-numeric:tabular-nums;color:var(--text-2);font-size:13px}
+.light-read a,.light-sub article a {color:var(--text-1);text-decoration:underline;text-underline-offset:4px}
+.subscriptions.light-sub {display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:48px;align-items:start;max-width:1050px;margin:auto;padding:24px}
+.light-sub nav {display:grid;position:sticky;top:24px;max-height:75vh;overflow:auto}
+.light-sub nav a {padding:10px;border-radius:10px;color:var(--text-2);overflow-wrap:anywhere}
+.light-sub nav a:hover,.light-sub nav a[aria-current=true] {background:var(--surface-2);color:var(--text-1)}
+#cloud-entry i {position:relative;overflow:hidden}
+#cloud-entry i img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.light-person,.light-person a,.light-sub article small,.local-person:not([hidden]) {display:flex;align-items:center;gap:9px;min-width:0}
+.light-person a,.local-person a,.light-person>div {flex:1;min-width:0}
+.light-person a span:last-child {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.light-person small {display:block;font-size:12px}
+.light-person h2 {font-size:19px;margin:0 0 4px}
+.light-sub header {padding-bottom:18px}
+.light-sub .avatar {width:30px;height:30px;flex:none}
+.light-sub header .avatar {width:44px;height:44px}
+.light-sub article {display:flow-root}
+.light-thumb {float:right;margin:0 0 8px 16px;width:min(28%,136px);max-height:155px;object-fit:cover;border-radius:10px}
+.pause-update.btn {flex:none;white-space:nowrap;font-size:12px;min-height:30px;padding:5px 9px}
+.pause-update[aria-disabled=true] {opacity:.55;cursor:wait}
+.pause-update:focus-visible {outline:2px solid currentColor;outline-offset:-2px}
+@media(prefers-reduced-motion:reduce){.pause-update.btn {transition:none;animation:none}}
+#cloud-account #asset-retry[hidden] {display:none}
+
+#cloud-account :is(button,input):focus-visible,#cloud-entry:focus-visible {outline:2px solid currentColor;outline-offset:2px}
+#cloud-account .cloud-primary:focus-visible {outline-color:var(--text-1)}
+#cloud-account #cloud-email {overflow-wrap:anywhere}
+#cloud-account section,#cloud-account footer,#cloud-review div {flex-wrap:wrap}
+
+#cloud-account section > span > small {display:block;margin-top:2px}

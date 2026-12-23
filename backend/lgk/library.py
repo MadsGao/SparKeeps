@@ -102,7 +102,7 @@ def link_identity(url):
     return platform, key
 
 
-def save_link(connection, payload, *, original=None):
+def save_link(connection, payload, *, original=None, cloud_id=None):
     source_url = payload["url"]
     url = canonical_submission_url(source_url)
     platform, key = link_identity(url)
@@ -121,6 +121,11 @@ def save_link(connection, payload, *, original=None):
     if not existing and not removed and modal and mode == "direct":
         mode = "browser"
         payload = {**payload, "capture_mode": mode}
+    if cloud_id and existing:
+        from .delivery_guard import release_identity
+        if not release_identity(connection,existing["id"]):
+            raise jobs.JobError("LINK_CONFLICT", "这条作品已存在，请在桌面版核对。")
+        existing=None
     if existing and mode == "direct":
         for kind in ("submit", "process"):
             latest = connection.execute("""SELECT state,error_code FROM jobs
@@ -182,9 +187,18 @@ def save_link(connection, payload, *, original=None):
                 connection.execute("INSERT INTO submissions VALUES(?,?,?)", (receipt, done["id"], source_url))
                 return receipt
     now = original["created"] if original else time.time()
-    content_id, fresh = insert_content(connection, platforms.Content(
-        platform, key, url, platforms.NAMES[platform] + " · " + key.split(":")[-1][:22],
-        "", "video"))
+    if cloud_id:
+        # Upgrade the existing UUID in place, preserving all links and notes.
+        changed = connection.execute("""UPDATE contents SET platform=?,external_id=?,url=?,kind='video'
+            WHERE id=? AND platform='cloud' AND favorite=1 AND url=? AND link_pending=0""",
+            (platform,key,url,cloud_id,source_url))
+        if changed.rowcount!=1:
+            raise jobs.JobError("LINK_CONFLICT","云端链接已更改。")
+        content_id, fresh = cloud_id, True
+    else:
+        content_id, fresh = insert_content(connection, platforms.Content(
+            platform, key, url, platforms.NAMES[platform] + " · " + key.split(":")[-1][:22],
+            "", "video"))
     if fresh:
         connection.execute("UPDATE contents SET link_pending=1,card_only=1,discovered=?,capture_mode=? WHERE id=?", (now, mode, content_id))
         reindex(connection, content_id)
@@ -301,6 +315,11 @@ async def resolve_job(job_id, payload):
     if row and not receipt_job(job_id):
         raise jobs.JobError("REMOVED", "原投递已失效。")
     await covers.cache_avatar(post.platform, post.author_avatar)
+    if row and payload.get("id"):
+        from . import cloud_host, web_delivery
+        profile = cloud_host.current.get()
+        if profile:
+            await asyncio.to_thread(web_delivery.authorize_job,profile,payload["id"],job_id)
     with db.connect(write=True) as connection:
         if row:
             content_id = payload["id"]
@@ -496,7 +515,10 @@ def full(content_id):
     if result["polished"]:
         result["polished"]["segments"] = json.loads(result["polished"]["segments"])
     result["analyses"] = db.rows("SELECT * FROM analyses WHERE content_id=? ORDER BY created DESC,rowid DESC", (content_id,))
+    from .web_delivery import restored_detail, restored_documents
+    meta = restored_detail(result)
     result["work_ai"] = work_ai.detail(result, result["transcript"])
+    restored_documents(result, meta)
     result["work_chat"] = work_ai.conversation(content_id)
     result["ideas"] = ideas(content_id)
     result["jobs"] = [
@@ -660,6 +682,15 @@ def save_idea(connection, content_id, text, quote=None, anchor=None, analysis_id
 
 
 def mark(connection, content_id, favorite=None, ignored=None):
+    if favorite is not None and connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='delivery_resaves'").fetchone():
+        if favorite:
+            connection.execute("""INSERT OR IGNORE INTO delivery_resaves(cid,delivery)
+                SELECT w.cid,w.id FROM web_delivery w JOIN contents c ON c.id=w.cid
+                JOIN sync_objects o ON o.id=w.id AND o.key='post:'||c.id
+                WHERE w.cid=? AND w.receipt IS NOT NULL AND c.favorite=0""",(content_id,))
+        else:
+            connection.execute("DELETE FROM delivery_resaves WHERE cid=?",(content_id,))
     new_favorite = favorite and connection.execute(
         "SELECT 1 FROM contents WHERE id=? AND favorite=0 AND kind='video'", (content_id,)).fetchone()
     connection.execute(
@@ -837,7 +868,8 @@ async def brief(job_id, payload):
     )
     text, model = raw[:320], None
     try:
-        model, text = await llm.complete("summary", "用原文语言写两三句简介。只输出简介。", raw[:12000])
+        from .delivery_guard import model as checked_model
+        model, text = await checked_model(job_id,"brief",llm.complete,"summary", "用原文语言写两三句简介。只输出简介。", raw[:12000])
     except jobs.JobError as exc:
         if exc.code != "LLM_NOT_CONFIGURED":
             raise
@@ -926,7 +958,9 @@ async def analyze(job_id, payload):
     raw = full_text(content_id)
     segments = raw["segments"] if raw else []
     source_kind, blocks = work_ai.source(content, {"segments": segments} if segments else None)
-    if blocks:
+    from . import cloud_host
+    guarded = cloud_host.current.get() and db.one("SELECT 1 FROM delivery_jobs WHERE job=?", (job_id,))
+    if blocks and not guarded:
         with db.connect(write=True) as connection:
             work_ai.enqueue_document(connection, content_id, source_kind, blocks, "overview")
     if segments and not db.one("SELECT 1 FROM polished WHERE content_id=?", (content_id,)):
@@ -936,7 +970,8 @@ async def analyze(job_id, payload):
         for start in range(0, len(segments), 30):
             batch = segments[start:start + 30]
             entries = [segment["text"] for segment in batch]
-            name, result = await llm.complete(
+            from .delivery_guard import model
+            name, result = await model(job_id, f'polish:{start}', llm.complete,
                 "polish", '逐条只加标点、修正明显同音字，保持数量和顺序。返回 JSON 对象 {"segments":["..."]}。',
                 db.pack(entries),
             )
@@ -955,6 +990,10 @@ async def analyze(job_id, payload):
             connection.execute("INSERT OR IGNORE INTO polished VALUES (?,?,?,?,?)",
                                (content_id, db.pack(polished), needs_review, name, time.time()))
             reindex(connection, content_id)
+    if blocks and guarded:
+        # Never start a second paid step while the first is uncertain.
+        with db.connect(write=True) as connection:
+            work_ai.enqueue_document(connection, content_id, source_kind, blocks, "overview")
 
 
 _cover_cursor = ""

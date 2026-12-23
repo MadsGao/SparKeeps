@@ -13,11 +13,12 @@ source="$work/ffmpeg-$version"
 prefix="$work/install"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 cd "$source"
-./configure --prefix="$prefix" --enable-shared --disable-static \
+./configure --prefix=/usr/local --enable-shared --disable-static \
     --disable-gpl --disable-nonfree --disable-version3 --disable-autodetect \
     --disable-ffplay --disable-doc --disable-network --install-name-dir=@loader_path
 make -j "$(sysctl -n hw.logicalcpu)"
-make install
+make install DESTDIR="$prefix"
+prefix="$prefix/usr/local"
 mkdir -p "$work/runtime"
 cp "$prefix/bin/ffmpeg" "$prefix/bin/ffprobe" "$work/runtime/"
 for library in "$prefix"/lib/*.dylib; do

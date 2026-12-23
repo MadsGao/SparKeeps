@@ -318,7 +318,7 @@ async def install(job_id, payload):
 async def local(job_id, payload):
     from .platforms import read_vtt
 
-    source = db.DATA / "uploads" / payload["file"]
+    source = db.profile_data() / "uploads" / payload["file"]
     with tempfile.TemporaryDirectory() as tmp:
         subtitle = Path(tmp) / "embedded.vtt"
         process = await asyncio.create_subprocess_exec(

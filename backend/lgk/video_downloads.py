@@ -39,7 +39,7 @@ def retention(conn):
 def target(cid):
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", cid):
         return None
-    root = db.DATA / "media"
+    root = db.profile_data() / "media"
     path = root / cid / "video.mp4"
     if root.is_symlink() or path.parent.is_symlink() or path.is_symlink():
         return None
@@ -241,7 +241,7 @@ def owned_file(path, meta):
 def unlink_owned(path, info):
     # Never follow a swapped directory while opening the cache for removal.
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    root = os.open(db.DATA / "media", flags)
+    root = os.open(db.profile_data() / "media", flags)
     try:
         folder = os.open(path.parent.name, flags, dir_fd=root)
         try:

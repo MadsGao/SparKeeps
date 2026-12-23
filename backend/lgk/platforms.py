@@ -315,7 +315,7 @@ async def ytdlp(*args):
 
 
 def profile_dir(platform, role):
-    return db.DATA / "browser" / platform / role
+    return db.profile_data() / "browser" / platform / role
 
 
 def record_account(platform, role, state, identity=None, name=None, error=None):
@@ -1465,7 +1465,7 @@ async def download_video(url, referer, directory, *, audio=False):
 
 @contextmanager
 def capture_workspace():
-    root = db.DATA / "capture-tmp"
+    root = db.profile_data() / "capture-tmp"
     root.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix=f"job-{os.getpid()}-") as folder:
         yield Path(folder)
@@ -1473,7 +1473,7 @@ def capture_workspace():
 
 def clean_interrupted():
     # Only our own private scratch directories, never media or user files.
-    for folder in (db.DATA / "capture-tmp").glob("job-*-*"):
+    for folder in (db.profile_data() / "capture-tmp").glob("job-*-*"):
         match = re.fullmatch(r"job-([1-9][0-9]{0,8})-[a-z0-9_]{8}", folder.name)
         if match and folder.is_dir() and not folder.is_symlink():
             try:

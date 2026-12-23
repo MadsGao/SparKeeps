@@ -37,14 +37,16 @@ const jobTitle = { component: "安装组件", submit: "补全作品信息", proc
   local: "转写本地文件", brief: "生成简介", monitor_detail: "读取订阅作品", metrics: "更新创作数据", video: "加载视频", selection: "分析选中文字",
   work_document: "生成作品摘要或文稿", work_chat: "回答作品问题" };
 
+let desktopProfile = "";
 async function request(path, method = "GET", body, options = {}) {
   const json = body !== undefined && !(body instanceof FormData);
   const response = await fetch("/api/v1" + path, {
-    method, headers: json ? { "Content-Type": "application/json" } : undefined,
+    method, headers: { "X-SparKeeps-Profile": desktopProfile, ...(json ? { "Content-Type": "application/json" } : {}) },
     body: json ? JSON.stringify(body) : body, ...options,
   });
   if (response.ok) return response.json();
   const result = await response.json().catch(() => null);
+  if (result?.code === "PROFILE_CHANGED") location.reload();
   const error = new Error(typeof result?.detail === "string" ? result.detail : "请检查输入内容。");
   error.status = response.status;
   throw error;
@@ -62,6 +64,7 @@ function noteCaption(value) {
   return { text, topics: [...topics] };
 }
 function normalize(entry) {
+  entry=Light.work(entry);
   D.authors[entry.id] = { pf: PLATFORM[entry.platform], name: entry.author, hue: 210, avatar: entry.author_avatar };
   const analysis = entry.analyses?.find((row) => row.kind === "full");
   const ai = analysis ? JSON.parse(analysis.body) : {};
@@ -72,7 +75,7 @@ function normalize(entry) {
   const note = entry.platform === "xhs" && entry.kind === "image";
   const brief = note ? noteCaption(originalBrief).text : originalBrief;
   const noteTopics = note ? noteCaption(entry.body || entry.summary || originalBrief).topics : [];
-  return { ...entry, kind: entry.is_article ? "article" : entry.platform === "x" && ["text", "image"].includes(entry.kind) ? "xpost" : entry.kind, c: entry.id, ago: feedTime(entry.discovered), tags: [], noteTopics, brief,
+  return { ...entry, kind: entry.is_article ? "article" : entry.platform === "x" && ["text", "image"].includes(entry.kind) ? "xpost" : entry.kind, c: entry.id, ago: feedTime(entry.discovered), tags: entry.light?.tags || [], noteTopics, brief,
     summary: typeof ai.summary === "string" ? ai.summary : brief, points: ai.points || [], topics: ai.topics || [],
     briefModel: entry.brief?.model || null, briefLevel: entry.brief?.level || entry.level || null,
     images: entry.images || [], imageCount: entry.image_count ?? entry.images?.length ?? 0, state: entry.jobs?.some((job) => job.state === "failed") ? "fail" : "",
@@ -125,7 +128,7 @@ async function loadLibrary() {
     request("/contents?view=today&source=manual"), request("/contents"), request("/ideas"), request("/creators"),
     request("/reading/counts"), route.name === "overview" ? loadSavedWorks("saved") : null,
     route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadSavedWorks() : null,
-    request("/idea-tags"), loadFilteredFeed(),
+    request("/idea-tags"), loadFilteredFeed(), Light.refresh(),
   ]);
   // A highlight can change while other route requests are still loading.
   let ideas = initialIdeas;
@@ -148,6 +151,7 @@ async function loadLibrary() {
   D.ideas = ideas.filter(row => !deletingHighlights.has(row.id)).map(normalizeIdea);
 }
 function normalizeIdea(entry) {
+  entry=Light.idea(entry);
   const date = new Date(entry.created * 1000);
   return { ...entry, from: entry.content_id, t: entry.anchor?.start, star: entry.starred, adopted: !!(entry.analysis_id || entry.work_turn_id),
     tags: entry.tags || [], day: date.toLocaleDateString("zh-CN"), time: date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) };
@@ -205,6 +209,7 @@ async function loadResearchRoute(id) {
   const libraryError = await library;
   if (!isCurrent()) return false;
   if (libraryError) toast(libraryError.message);
+  if (D.details[route.arg]) D.details[route.arg]=normalize(D.details[route.arg]);
   researchLoadError = null;
   return true;
 }
@@ -212,6 +217,8 @@ async function loadResearchRoute(id) {
 async function changeRouteData() {
   if (route.name === "creators") {
     const key = route.arg || "";
+    await Light.refresh();
+    if (Light.data?.creators?.length) return;
     await refreshSubscriptionData(key);
     if (route.name !== "creators" || key !== subscriptionFilter) return;
     await Promise.all(subscriptionState(key).rows.filter(row => openPostNotes.has(row.id)).map(row => loadPostNotes(row.id)));
@@ -226,7 +233,7 @@ async function changeRouteData() {
   }
 }
 function liveView() {
-  if (route.name === "overview") return JSON.stringify([D.recent.map(({id,saved_at,title,cover}) => [id,saved_at,title,cover]), D.ideas, D.creators.length, D.approvals.length]);
+  if (route.name === "overview") return JSON.stringify([D.recent.map(({id,saved_at,title,cover}) => [id,saved_at,title,cover]), D.ideas, D.creators.length, D.approvals.length, Light.data?.creators?.length, Light.data?.review, Light.data?.reviewIds]);
   if (route.name === "agent") return JSON.stringify([D.agents, D.approvals, D.runs]);
   if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators]);
   return "";

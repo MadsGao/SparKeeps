@@ -113,6 +113,7 @@ function updateTaskSnapshot(previous) {
 }
 
 function taskFailure(job) {
+  if (job.error_code === "MODEL_CONFIRM") return ["上次 AI 请求结果未知，可能已计费。请先核对模型用量。", "retry", "确认重新请求（可能再次计费）"];
   if (captureWaits(job)) return ["需要采集浏览器和驱动，安装后会自动继续。", "capture", "查看组件"];
   const code = job.error_code || "";
   if (job.wait_account || ["LOGIN_REQUIRED","CHALLENGE","CREDENTIAL_MISSING"].includes(code))
@@ -377,7 +378,8 @@ taskList.addEventListener("click", event => {
   run(async () => {
     try {
       if (action === "retry") {
-        const result = await request("/jobs/" + id + "/retry","POST");
+        const consent = job.error_code === "MODEL_CONFIRM" ? "?confirm_model=true" : "";
+        const result = await request("/jobs/" + id + "/retry" + consent,"POST");
         followJob(result.job_id, refreshPage);
       } else if (action === "stop") await request("/contents/" + job.content_id + "/video","DELETE");
       else if (action === "cancel") await request("/jobs/" + id + "/cancel-queued","POST");

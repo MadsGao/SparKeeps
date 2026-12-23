@@ -45,6 +45,8 @@ swiftc -parse-as-library -module-cache-path "$cache" -target arm64-apple-macosx1
 swift -module-cache-path "$cache" desktop/Icon.swift desktop/assets/lingganku-logo.png "$resources/Lingganku.icns"
 
 rsync -a --exclude __pycache__ backend/lgk "$resources/project/backend/"
+mkdir -p "$resources/project/backend/cloud"
+rsync -a --exclude __pycache__ --exclude tests backend/cloud/desktop_sync "$resources/project/backend/cloud/"
 rsync -a --exclude /index.html prototype/ "$resources/project/prototype/"
 PYTHONPATH="$PWD/backend" "$python" desktop/bundle_release_notes.py --check "$contents/Info.plist" docs/release-notes "$resources/project/prototype/index.html"
 rsync -a --exclude site-packages --exclude __pycache__ "$runtime/bin" "$runtime/lib" "$resources/python/"

@@ -15,8 +15,8 @@ function pageOverview() {
   const now = new Date();
   $("#topbar").replaceChildren();
   home.today = homeDate(now);
-  home.saved = D.recent;
-  home.ideas = D.ideas.filter(x => x.kind === "idea");
+  home.saved = [...D.recent].sort((a,b)=>b.saved_at-a.saved_at);
+  home.ideas = D.ideas.filter(x => x.kind === "idea").sort((a,b)=>b.created-a.created);
   home.days.clear();
   const years = new Set([now.getFullYear(), now.getFullYear()-1]);
   for (const type of ["saved","ideas"]) {
@@ -35,7 +35,7 @@ function pageOverview() {
       <div class="ov-totals">
         <button onclick="homeList('saved')">${ic("bookmark")}<span>累计收藏</span><strong>${home.saved.length}</strong></button>
         <button onclick="homeList('ideas')">${ic("quote")}<span>累计观点</span><strong>${home.ideas.length}</strong></button>
-        <a href="#/creators">${ic("users")}<span>已订阅博主</span><strong>${D.creators.length}</strong></a>
+        <a href="#/creators">${ic("users")}<span>已订阅博主</span><strong>${Light.data?.creators?.length || D.creators.length}</strong></a>
       </div>
       <div class="ov-tools">
         <div class="ov-switch" role="group" aria-label="热力图类型">${Object.entries(home.labels).map(([key,label]) => `<button data-mode="${key}" aria-pressed="${home.mode===key}">${label}</button>`).join("")}</div>
@@ -59,14 +59,20 @@ function recentDate(seconds) {
 
 function recentWork(row) {
   const author = cr(row.c);
-  const image = row.cover || row.images?.[0];
+  // Preview caches are inline only for the local library. Never try the
+  // original remote thumbnail as a fallback in the isolated preview.
+  const preview = location.pathname === "/__preview";
+  const cached = preview && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(row.previewCover);
+  const image = cached ? row.previewCover : row.cover || row.images?.[0];
+  const showImage = cached || (coverStyle(image) !== "none" &&
+    (!preview || new URL(image, location.origin).origin === location.origin));
   const title = homeWorkTitle(row);
   return `<article class="ov-work" data-feed-id="${esc(row.id)}">
     <a href="${researchHref(row.id,"overview")}" title="${esc(title)}">
       <div class="ov-cover" aria-hidden="true">
         <div class="ov-art">${pfIcon(author.pf) || ic("bookmark")}
           ${author.avatar ? `<img src="${esc(author.avatar)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
-        ${coverStyle(image)==="none" ? "" : `<img src="${esc(image)}" alt="" loading="lazy" onerror="this.remove()">`}
+        ${!showImage ? "" : `<img src="${esc(image)}" alt="" loading="lazy" onerror="this.remove()">`}
       </div>
       <h3>${esc(title)}</h3>
       <div class="ov-byline">${avatar(author,true)}${pfIcon(author.pf)}<span>${esc(author.name || "未知作者")}</span>
@@ -420,7 +426,7 @@ window.visualViewport.addEventListener("scroll",positionHomeTip);
 
 // Keep only IDs and review dates locally. Reuse today's order when the library refreshes.
 function prepareReview() {
-  const previous = S.get("review", {});
+  const previous = Light.previous();
   const pool = new Map();
   for (const type of ["ideas","saved"]) {
     for (const row of home[type]) {
@@ -428,12 +434,36 @@ function prepareReview() {
       pool.set(key,{ key,type,row,seen:previous.seen?.[key] || "",created:row.created ?? row.saved_at });
     }
   }
-  const sameDay = previous.day===home.today && Array.isArray(previous.order);
+  // First render must not depend on device-local IDs, insertion order or seen dates.
+  const ids=Light.data?.reviewIds;
+  const shared=Boolean(ids && typeof ids==="object");
+  // Unmapped rows have no shared identity yet. Include them only after sync.
+  if (shared) for (const key of pool.keys()) {
+    if (typeof ids[key]!=="string" || !ids[key]) pool.delete(key);
+  }
+  const recorded=Light.data?.review?.day===home.today;
+  const sameDay = previous.day===home.today && Array.isArray(previous.order) &&
+    (!shared || recorded || previous.interacted || previous.index>0);
   const order = sameDay ? previous.order.filter(key=>pool.has(key)) : [];
-  const remaining = new Set(pool.keys());
+  // A synced daily list is authoritative, even when it covers only a subset.
+  // Local-only lists still grow as new entries arrive.
+  const synced = sameDay && (recorded || shared);
+  const remaining = new Set(synced ? [] : pool.keys());
   for (const key of order) remaining.delete(key);
-  const sorted = [...remaining].map(key=>pool.get(key)).sort((a,b)=>
-    a.seen.localeCompare(b.seen) || Number(!!a.row.adopted)-Number(!!b.row.adopted) || a.created-b.created);
+  const sorted = [...remaining].map(key=>pool.get(key));
+  if (shared) {
+    // Daily FNV-1a rank, then canonical UUID as a deterministic tie-break.
+    for (const item of sorted) {
+      item.identity=ids[item.key].toLowerCase();
+      let hash=2166136261;
+      for (const c of home.today+":"+item.identity) hash=Math.imul(hash^c.charCodeAt(0),16777619);
+      item.rank=hash>>>0;
+    }
+    sorted.sort((a,b)=>a.rank-b.rank || (a.identity<b.identity?-1:a.identity>b.identity?1:0));
+  } else {
+    sorted.sort((a,b)=>a.seen.localeCompare(b.seen) ||
+      Number(!!a.row.adopted)-Number(!!b.row.adopted) || a.created-b.created);
+  }
   const ideas = sorted.filter(x=>x.type==="ideas").reverse();
   const saved = sorted.filter(x=>x.type==="saved").reverse();
   while (ideas.length || saved.length) {
@@ -442,13 +472,34 @@ function prepareReview() {
   }
   const seen = Object.fromEntries([...pool.values()].filter(x=>x.seen).map(x=>[x.key,x.seen]));
   home.pool = pool;
-  home.review = {day:home.today,order,seen,index:sameDay ? Math.min(previous.index,Math.max(0,order.length-1)) : 0};
+  home.review = {day:home.today,order,seen,interacted:sameDay && !!previous.interacted,index:sameDay
+    ? previous.order.slice(0,previous.index||0).filter(key=>pool.has(key)).length : 0};
 }
 function drawReview(direction=0) {
   const { order,index,seen } = home.review;
   const box = $(".ov-review"), controls = $("#ov-controls");
   const entry = home.pool.get(order[index]);
+  const persist = () => {
+    try { S.set(Light.key(),home.review); } catch { /* Private browsing. */ }
+  };
   if (!entry) {
+    if (order.length && index===order.length) {
+      persist();
+      box.getAnimations().forEach(animation=>animation.cancel());
+      box.innerHTML='<p class="muted" role="status">今日回顾已完成</p>';
+      controls.innerHTML='<button class="ov-shuffle">重新回顾</button>';
+      controls.firstChild.onclick=event=>{
+        if (!event.currentTarget.isConnected || event.detail>1 || home.review.index!==order.length) return;
+        home.review.interacted=true;
+        home.review.index=0;
+        controls.replaceChildren();
+        Light.save(home.review);
+        drawReview();
+        $("button:not(:disabled)",controls)?.focus({preventScroll:true});
+      };
+      if (direction) controls.firstChild.focus({preventScroll:true});
+      return;
+    }
     box.innerHTML = '<p class="muted">收藏一篇内容，或写下一个观点，就可以在这里回顾。</p>';
     return;
   }
@@ -456,19 +507,37 @@ function drawReview(direction=0) {
   const idea = type==="ideas";
   const start = index-index%5, size = Math.min(order.length-start,5);
   seen[key] = home.today;
-  try { S.set("review",home.review); } catch { /* Keep working in private browsing. */ }
+  persist();
   if (!controls.childElementCount) {
     controls.innerHTML = `<span></span><button aria-label="上一条">${ic("left")}</button><button aria-label="下一条">${ic("right")}</button>
       <button class="ov-shuffle">${ic("refresh")}换一组</button>`;
-    $$("button",controls).forEach((button,i)=>button.onclick=()=>{
+    $$("button",controls).forEach((button,i)=>button.onclick=event=>{
+      if (!button.isConnected || button.disabled || home.review.order!==order) return;
       const current = home.review.index;
+      if (i===1 && current===order.length-1) {
+        if (event.detail>1) return;
+        button.disabled=true;
+        home.review.interacted=true;
+        home.review.index=order.length;
+        Light.save(home.review);
+        drawReview(1);
+        return;
+      }
       const nextGroup = current-current%5+5;
-      home.review.index = i===2 ? (nextGroup>=order.length ? 0 : nextGroup) : current+(i ? 1 : -1);
+      if (i===2 && nextGroup>=order.length) return;
+      home.review.interacted=true;
+      home.review.index = i===2 ? nextGroup : current+(i ? 1 : -1);
+      Light.save(home.review);
       drawReview(i ? 1 : -1);
     });
   }
   $("span",controls).textContent = `${index-start+1} / ${size}`;
-  $$("button",controls).forEach((button,i)=>button.disabled=[index===start,index===start+size-1,order.length<=5][i]);
+  const last=index===order.length-1;
+  const next=$$("button",controls)[1];
+  next.classList.toggle("ov-shuffle",last);
+  next.setAttribute("aria-label",last?"完成回顾":"下一条");
+  next.innerHTML=last?"完成回顾":ic("right");
+  $$("button",controls).forEach((button,i)=>button.disabled=[index===start,!last && index===start+size-1,start+size>=order.length][i]);
   const old = box.firstElementChild;
   if (direction) { hideHomeSource(); hideHomeTip(); }
   const oldStyle = direction && old ? getComputedStyle(old) : null;

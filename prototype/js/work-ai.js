@@ -17,6 +17,8 @@ function busyWorkDocument(ai, task) {
 }
 
 function workDocumentControl(ai, task, label, ready = Boolean(ai.documents?.[task])) {
+  if (ai.restored && ready) return "";
+  if (ai?.jobs?.[task]?.error_code === "MODEL_CONFIRM") return '<span role="status">AI 请求结果未知，请在任务中心确认是否重新请求。</span>';
   const job = workDocumentJob(ai, task);
   if (busyWorkDocument(ai, task)) {
     const status = job.state === "submitting" ? "正在提交" : job.state === "queued" ?

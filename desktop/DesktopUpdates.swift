@@ -26,7 +26,8 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private var cancellationCycleEnded = false
     var installationCommitted: Bool { installing }
     var publish: (([String: Any]) -> Void)?
-    var prepareToInstall: (() async -> String?)?
+    var prepareToInstall: ((String) async -> String?)?
+    var preparationCancelled: ((String) -> Void)?
     var installationConfirmed: (() -> Void)?
 
     func start() {
@@ -342,10 +343,23 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         }
         update("正在检查编辑内容和后台任务…", busy: true)
         installationPreparation = Task {
-            let reason = await prepareToInstall?()
+            let attempt = UUID().uuidString
+            let start = ContinuousClock.now
+            let reason = await prepareToInstall?(attempt)
             guard !Task.isCancelled, let applying, !cancellingInstallation,
-                  applying == candidate, cancelSparkleStep != nil else { return }
+                  applying == candidate, cancelSparkleStep != nil else {
+                preparationCancelled?(attempt)
+                return
+            }
+            // Leave headroom inside the service's 30-second claim pause.
+            if start.duration(to: .now) >= .seconds(15) {
+                preparationCancelled?(attempt)
+                blockedInstallation = "后台任务检查已过期，请重新点击更新。"
+                cancelCurrentSparkleStep()
+                return
+            }
             if reason != nil || prepareToInstall == nil {
+                preparationCancelled?(attempt)
                 blockedInstallation = reason ?? "更新仍已就绪"
                 cancelCurrentSparkleStep()
                 return

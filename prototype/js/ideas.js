@@ -18,6 +18,7 @@ function openIdeaDetail(id, from = "ideas") {
     ${ideaCard(idea, from, true, true)}`, "idea-detail");
   sheet.setAttribute("aria-label", "灵感详情");
   sheet.setAttribute("aria-modal", "true");
+  watchIdeaThread(sheet, id);
 }
 function openIdeaComments(trigger) {
   openIdeaDetail(trigger.dataset.commentIdea, trigger.dataset.from);
@@ -36,12 +37,12 @@ document.fonts?.ready.then(() => markClippedIdeas());
 function ideaCommentRow(comment) {
   const date = new Date(comment.created * 1000);
   const stamp = date.toLocaleString("zh-CN", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return `<div class="idea-comment"><p>${esc(comment.text)}</p><time datetime="${date.toISOString()}">${esc(stamp)}</time></div>`;
+  return `<div class="idea-comment" data-comment-id="${esc(comment.id || "legacy")}"><p>${esc(comment.text)}</p><time datetime="${date.toISOString()}">${esc(stamp)}</time></div>`;
 }
 
 function ideaComments(idea) {
   const comments = [...(idea.comments || [])];
-  const legacy = idea.quote && idea.text?.trim();
+  const legacy = !idea.lightCard && idea.quote && idea.text?.trim();
   if (legacy && !comments.some(comment => compactText(comment.text) === compactText(legacy))) {
     comments.push({ text: legacy, created: idea.created });
   }
@@ -77,34 +78,121 @@ function openCommentInput(button) {
 function updateCommentInput(input) {
   input.style.height = "auto";
   input.style.height = Math.min(94, input.scrollHeight) + "px";
-  input.form.querySelector("button").disabled = !input.value.trim() || input.readOnly;
+  input.form.querySelector("button").disabled = !input.value.trim() || input.readOnly || !!input.closest("[data-unavailable]");
+}
+
+// A reader owns a single, serial poll of the local projection. The bridge
+// handles transport independently; never force a push or resolve a conflict here.
+function watchIdeaThread(sheet, id) {
+  const card = $(".icard", sheet);
+  const input = $("textarea", card);
+  const origin = location.hash;
+  const controller = new AbortController();
+  let timer, account;
+  function stop() {
+    clearTimeout(timer);
+    controller.abort();
+    observer.disconnect();
+  }
+  const observer = new MutationObserver(() => { if (!active()) stop(); });
+  observer.observe($("#overlay"), {childList:true, attributes:true, attributeFilter:["inert","class"]});
+  function active() {
+    return !controller.signal.aborted && sheet.isConnected && location.hash === origin &&
+      !sheet.closest("[inert]") && card === $("#overlay.on .idea-detail .icard") && card.dataset.ideaId === id;
+  }
+  function unavailable(reason) {
+    stop();
+    card.dataset.unavailable = "true";
+    const note = document.createElement("p");
+    note.setAttribute("role","status");
+    note.textContent = reason + "，已保留当前内容，请先复制草稿。";
+    $(".idea-thread",card).prepend(note);
+    updateCommentInput(input);
+  }
+  async function check() {
+    if (!active()) return stop();
+    const revision = ideaRevision;
+    const paused = () => document.hidden || input.readOnly || $("dialog[open],.confirm-armed");
+    try {
+      if (paused()) return;
+      const profile = window.CloudAccount?.profileId?.();
+      if (!profile) return;
+      account ??= profile;
+      if (account !== profile) return unavailable("账户已切换");
+      const options = {cache:"no-store",signal:controller.signal};
+      // The running preview scopes this endpoint by its page's profile header.
+      const idea = D.ideas.find(row => row.id === id);
+      const path = idea?.from ? "/ideas?content_id="+encodeURIComponent(idea.from) : "/ideas";
+      const rows = await request(path,"GET",undefined,options);
+      if (!active() || paused() || revision !== ideaRevision || profile !== window.CloudAccount?.profileId?.()) return;
+      const current = rows.find(row => row.id === id);
+      if (!current) return unavailable("这条观点已删除");
+      const target = D.ideas.find(row => row.id === id);
+      if (!target || target !== idea || !Array.isArray(current.comments)) return;
+      const unique = new Map(Light.idea(current).comments.filter(c => c.idea_id === id && c.id).map(c=>[c.id,c]));
+      const comments = [...unique.values()];
+      if (JSON.stringify(target.comments) !== JSON.stringify(comments)) {
+        target.comments = comments;
+        ideaRevision++;
+      }
+      paintIdeaComments(target, sheet);
+    } catch (error) {
+      if (active() && [401,403,409].includes(error.status)) unavailable("账户已失效或切换");
+    } finally {
+      if (active()) timer = setTimeout(check, 2000);
+    }
+  }
+  check();
+}
+
+function paintIdeaComments(idea, sheet, added) {
+  const comments = ideaComments(idea), count = comments.length;
+  for (const button of $$('[data-comment-idea="'+CSS.escape(idea.id)+'"]')) {
+    button.hidden = !count;
+    button.setAttribute("aria-label",ideaCommentLabel(count));
+    $("span",button).textContent = ideaCommentBadge(count);
+  }
+  if (!sheet?.isConnected || sheet.closest("[inert]")) return;
+  const list = $(".idea-comments",sheet);
+  if (!list || $(".icard",sheet)?.dataset.ideaId !== idea.id) return;
+  const top = sheet.scrollTop;
+  const existing = new Map([...list.children].map(node=>[node.dataset.commentId,node]));
+  let cursor = list.firstElementChild;
+  for (const comment of comments) {
+    const key = comment.id || "legacy";
+    let node = existing.get(key);
+    if (!node) {
+      const template = document.createElement("template");
+      template.innerHTML = ideaCommentRow(comment);
+      node = template.content.firstElementChild;
+      if (comment.id === added) node.classList.add("just-added");
+    } else if ($("p",node).textContent !== comment.text) $("p",node).textContent = comment.text;
+    existing.delete(key);
+    if (node !== cursor) list.insertBefore(node,cursor);
+    cursor = node.nextElementSibling;
+  }
+  for (const node of existing.values()) node.remove();
+  if (sheet.scrollTop !== top) sheet.scrollTop = top;
 }
 
 function sendIdeaComment(form) {
   const input = form.querySelector("textarea");
   const text = input.value.trim();
-  if (!text || input.readOnly) return;
+  if (!text || input.readOnly || form.closest("[data-unavailable]")) return;
+  const sheet = form.closest(".idea-detail");
+  const profile = window.CloudAccount?.profileId?.();
   const id = form.closest(".icard").dataset.ideaId;
   input.readOnly = true;
   updateCommentInput(input);
   run(async () => {
     try {
       const comment = await request("/ideas/" + id + "/comments", "POST", { text });
+      if (profile !== window.CloudAccount?.profileId?.() || comment.idea_id !== id) return;
+      ideaRevision++;
       const idea = D.ideas.find(entry => entry.id === id);
       if (idea) {
         if (!idea.comments?.some(entry => entry.id === comment.id)) (idea.comments ??= []).unshift(comment);
-        const comments = ideaComments(idea);
-        const count = comments.length;
-        for (const button of $$(`[data-comment-idea="${CSS.escape(id)}"]`)) {
-          button.hidden = !count;
-          button.setAttribute("aria-label", ideaCommentLabel(count));
-          $("span", button).textContent = ideaCommentBadge(count);
-        }
-        const list = $(`.idea-detail .icard[data-idea-id="${CSS.escape(id)}"] .idea-comments`);
-        if (list) {
-          list.innerHTML = comments.map(ideaCommentRow).join("");
-          list.firstElementChild?.classList.add("just-added");
-        }
+        paintIdeaComments(idea, sheet, comment.id);
       }
       input.value = "";
       if (form.isConnected && !form.closest("[inert]")) input.focus();
@@ -127,6 +215,8 @@ function ideaCard(x, from, reading = false, detail = false) {
       <header class="idea-origin">${sourceLink}
         <button class="confirm-control post-remove" type="button" onclick="deleteIdea('${x.id}')" title="删除灵感" aria-label="删除灵感">${ic("trash")}</button>
       </header>
+      <small class="muted">${esc(dateText(x.created))}${x.anchor?.start!=null?' · '+mmss(x.anchor.start)+(x.anchor.end!=null?' – '+mmss(x.anchor.end):''):''}</small>
+      ${x.lightCard && x.quote && x.text ? '<p>'+esc(x.text)+'</p>':''}
       <p class="idea-detail-excerpt">${esc(x.quote || x.text || "")}</p>
       <div class="idea-detail-actions" role="group" aria-label="灵感操作">
         <button class="ibtn sm comment-action" onclick="openCommentInput(this)" aria-expanded="false" title="评论" aria-label="评论">${ic("comment")}</button>
