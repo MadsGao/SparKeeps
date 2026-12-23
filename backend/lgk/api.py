@@ -724,7 +724,7 @@ def active_jobs():
           AND (
             (c.id IS NOT NULL AND j.kind IN ('submit','process','cover','video')
              AND j.dedupe NOT LIKE 'avatar:%' AND (j.kind!='submit' OR c.link_pending=1))
-            OR (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER','ASR_NOT_CONFIGURED','MODEL_CONFIRM')
+            OR (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER','ASR_NOT_CONFIGURED','MODEL_CONFIRM','PROFILE_INTERRUPTED')
                 OR j.wait_account IS NOT NULL) AND (j.kind!='submit' OR EXISTS(
                 SELECT 1 FROM submissions WHERE job_id=j.id)))
             OR (j.created>=? AND j.kind IN ('component','install','analyze','work_document','local','image_text','brief'))

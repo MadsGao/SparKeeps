@@ -33,25 +33,28 @@ def schedule():
     metrics.schedule()
 
 
-def worker_pool():
+def worker_pool(stop=None):
+    def worker(handlers, schedule=None):
+        return jobs.work(handlers, schedule, stop=stop)
+
     return [
-        asyncio.create_task(jobs.work({
+        asyncio.create_task(worker({
             "monitor": library.monitor, "monitor_detail": library.monitor_detail, "brief": library.brief,
             "gallery": covers.gallery, "analyze": library.analyze,
             "selection": library.selected_analysis, "metrics": metrics.refresh, "local": speech.local,
         }, schedule)),
-        asyncio.create_task(jobs.work({"iris_routine": routines.execute, "douyin_routine": douyin_cli.daily})),
-        *(asyncio.create_task(jobs.work({"submit": library.resolve_job})) for _ in range(2)),
-        *(asyncio.create_task(jobs.work({"process": library.process})) for _ in range(2)),
-        asyncio.create_task(jobs.work({"cover": covers.fetch})),
-        *(asyncio.create_task(jobs.work({"video": library.video})) for _ in range(3)),
-        asyncio.create_task(jobs.work({"image_text": image_text.recognize, "article_video": article_video.transcribe})),
-        *(asyncio.create_task(jobs.work({"work_document": work_ai.generate})) for _ in range(3)),
-        asyncio.create_task(jobs.work({"work_chat": work_ai.answer})),
-        asyncio.create_task(jobs.work({
+        asyncio.create_task(worker({"iris_routine": routines.execute, "douyin_routine": douyin_cli.daily})),
+        *(asyncio.create_task(worker({"submit": library.resolve_job})) for _ in range(2)),
+        *(asyncio.create_task(worker({"process": library.process})) for _ in range(2)),
+        asyncio.create_task(worker({"cover": covers.fetch})),
+        *(asyncio.create_task(worker({"video": library.video})) for _ in range(3)),
+        asyncio.create_task(worker({"image_text": image_text.recognize, "article_video": article_video.transcribe})),
+        *(asyncio.create_task(worker({"work_document": work_ai.generate})) for _ in range(3)),
+        asyncio.create_task(worker({"work_chat": work_ai.answer})),
+        asyncio.create_task(worker({
             "login": browser_login, "youtube_login": metrics.youtube_login,
         })),
-        asyncio.create_task(jobs.work({"install": speech.install, "component": components.install})),
+        asyncio.create_task(worker({"install": speech.install, "component": components.install})),
     ]
 
 
@@ -65,11 +68,12 @@ async def profile_workers():
             continue
         token = cloud_host.current.set(profile)
         pool = []
+        stop = asyncio.Event()
         try:
             await asyncio.to_thread(jobs.reset_interrupted)
             await asyncio.to_thread(components.resume_ready)
             await asyncio.to_thread(speech.resume_ready)
-            pool = worker_pool()
+            pool = worker_pool(stop)
             while profile is cloud_host.active and all(not task.done() for task in pool):
                 await asyncio.sleep(0.5)
         except Exception as error:
@@ -77,8 +81,13 @@ async def profile_workers():
                 logging.getLogger(__name__).error("Account queue recovery failed (%s)", type(error).__name__)
                 await asyncio.sleep(5)
         finally:
-            for task in pool:
-                task.cancel()
+            # Cancelling an await does not stop a thread or child process.
+            # During account changes drain the existing handlers before
+            # allowing any subsequent generation to recover this database.
+            stop.set()
+            if asyncio.current_task().cancelling():  # service shutdown only
+                for task in pool:
+                    task.cancel()
             await asyncio.gather(*pool, return_exceptions=True)
             cloud_host.current.reset(token)
 

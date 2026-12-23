@@ -186,3 +186,122 @@ def test_restart_during_claim_and_expiry(desktop, monkeypatch):
     jobs._update_pause_until = 0
     assert jobs.claim(["local"])
     assert jobs.cancel_desktop_restart(ticket)
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_profile_pool_drains_before_restart(desktop, monkeypatch, switch):
+    """Real worker pool, delayed fake paid reply, live thread and subprocess."""
+    from threading import Event
+    import sys
+    from lgk import delivery_guard, speech, web_delivery
+
+    client, _, _ = desktop
+    host.login(host.Login(email="test@example.invalid", password="synthetic"))
+    host.enable(host.Enable(accountId=host.signed_in.account, confirm=True))
+    first = host.active
+    release, started = Event(), Event()
+    calls = []
+    monkeypatch.setattr(web_delivery, "authorize_job", lambda *args: None)
+    monkeypatch.setattr(app, "schedule", lambda: None)
+
+    def prepare():
+        return client.post("/api/v1/desktop/prepare-restart",
+                           headers={"X-SparKeeps-Profile": host.scope()}).json()
+
+    async def exercise():
+        thread_finished = asyncio.Event()
+        external_done = asyncio.Event()
+        reply = asyncio.Event()
+        exited = asyncio.Event()
+
+        def blocking():
+            started.set()
+            assert release.wait(10)
+            with pytest.raises(HTTPException):
+                jobs.submit("local", {"late": True})
+
+        async def paid():
+            calls.append("once")
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-c", "import sys; sys.stdin.buffer.read()",
+                stdin=asyncio.subprocess.PIPE)
+            try:
+                await asyncio.to_thread(blocking)
+                thread_finished.set()
+                await external_done.wait()
+            finally:
+                proc.stdin.close()
+                await proc.wait()
+                exited.set()
+            await reply.wait()
+            return "late-result"
+
+        async def handler(jid, payload):
+            with db.connect(write=True) as conn:
+                conn.execute("INSERT INTO web_delivery(id,epoch,lease,url,phase) VALUES('d','e','l','synthetic','new')")
+                conn.execute("INSERT INTO delivery_jobs VALUES(?, 'd')", (jid,))
+            return await delivery_guard.model(jid, "paid", paid)
+
+        monkeypatch.setattr(speech, "local", handler)
+        token = host.current.set(first)
+        try:
+            jid = jobs.submit("local", {})
+        finally:
+            host.current.reset(token)
+        local_id = jobs.submit("local", {})
+        assert jobs.claim(["local"])["id"] == local_id
+        pool = asyncio.create_task(app.profile_workers())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert not prepare()["ready"]
+            host.logout()
+            if switch:
+                other = host.Profile(str(uuid4()), str(uuid4()), None, "other@example.invalid")
+                other.initialize()
+                host.active = host.signed_in = other
+            await asyncio.sleep(.65)
+            assert not prepare()["ready"] and not exited.is_set()
+            with db.connect(write=True) as conn:
+                conn.execute("UPDATE jobs SET state='done' WHERE id=?", (local_id,))
+            assert not prepare()["ready"]
+            release.set()
+            await asyncio.wait_for(thread_finished.wait(), 3)
+            assert not prepare()["ready"]
+            external_done.set()
+            await asyncio.wait_for(exited.wait(), 3)
+            assert not prepare()["ready"]
+            reply.set()
+            for _ in range(100):
+                reservation = prepare()
+                if reservation["ready"]:
+                    break
+                await asyncio.sleep(.03)
+            assert reservation["ready"]
+            assert calls == ["once"]
+            with closing(first.open()) as conn:
+                assert tuple(conn.execute("SELECT state,error_code,result FROM jobs WHERE id=?", (jid,)).fetchone()) == (
+                    "waiting", "MODEL_CONFIRM", None)
+                assert conn.execute("SELECT count(*) FROM delivery_calls WHERE job=? AND result IS NULL",
+                                    (jid,)).fetchone()[0] == 1
+            assert len(db.rows("SELECT id FROM jobs")) == 1
+            jobs.submit("local", {})
+            assert not jobs.claim(["local"])
+            if switch:
+                with closing(other.open()) as conn:
+                    assert not conn.execute("SELECT id FROM jobs").fetchall()
+                token = host.current.set(other)
+                try:
+                    jobs.submit("local", {})
+                    assert not jobs.claim(["local"])
+                finally:
+                    host.current.reset(token)
+            assert jobs.cancel_desktop_restart(reservation["ticket"])
+        finally:
+            release.set()
+            external_done.set()
+            reply.set()
+            host.active = host.signed_in = None
+            pool.cancel()
+            await asyncio.gather(pool, return_exceptions=True)
+
+    asyncio.run(exercise())
