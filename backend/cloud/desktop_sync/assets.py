@@ -97,9 +97,9 @@ def flush(client, api):
                         # byte budget. Resume only on an explicit retry.
                         db.execute("UPDATE asset_docs SET failed=2 WHERE pending IS NOT NULL AND NOT failed")
                         break
-                    if str(error) in ("deleted", "invalid_parent"):
-                        db.execute("DELETE FROM asset_docs WHERE op=?", (op,))
-                    else:
+                    if str(error) == "unavailable":
+                        raise
+                    if str(error) != "invalid_parent":
                         db.execute("UPDATE asset_docs SET failed=1 WHERE op=?", (op,))
                 continue
             with db:

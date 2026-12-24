@@ -30,3 +30,6 @@
 #cloud-account label:has(input[name=history]){display:flex;gap:10px;align-items:center;min-height:38px;cursor:pointer;user-select:none}
 #cloud-account input[name=history]{width:18px;height:18px;margin:0;padding:0;flex:none;accent-color:#3583de;cursor:pointer}
 #cloud-account #cloud-email{overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+#sk-profile progress[hidden]{display:none}
+#sk-profile .sync-status{font-size:12px;line-height:1.5;margin:4px 0 10px}
+#sk-profile .sync-status:empty{display:none}

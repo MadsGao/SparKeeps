@@ -33,13 +33,97 @@ def status(db):
         return db.execute("SELECT scope,status FROM history_scope").fetchone()
 
 
+def retry_legacy(profile, data, client, api, me):
+    """Reopen only a proven state-only import refused by the legacy endpoint."""
+    db = client.db
+    consent = status(db)
+    if (not consent or not client.epoch or me["epoch"] != client.epoch
+            or me.get("itemStateSupported") is not True
+            or not any(r.get("legacyPending") for r in client.rows.values())):
+        return
+    path = data / "library.sqlite3"
+    authorized = scope(profile, data, me)
+    if authorized != consent[0]:
+        return
+    from types import SimpleNamespace
+    from .repair_state import FIELDS
+    from .core import safe_change
+
+    source = import_local.source_rows(path)
+    if len({r["id"] for r in source[0]}) != len(source[0]):
+        return
+    _, _, original = import_local.plan(profile, SimpleNamespace(ids={}, rows={}), source, me)
+    candidates = {}
+    for key, proposed in original.items():
+        row = client.rows.get(key)
+        if (not key.startswith("post:") or not row or row["id"] != proposed["id"]
+                or row["kind"] != "item" or not row.get("legacyPending")
+                or row["error"] not in ("conflict", "upgrade_required", "invalid")
+                or row.get("legacyRejection") not in (None, "upgrade_required", "invalid")
+                or any(row.get(k) for k in ("flight", "delete_group", "parent", "target", "image"))
+                or not row["base"] or not row["local"] or row["rev"] != "1"):
+            continue
+        desired = proposed["local"]
+        baseline = {k: v for k, v in desired.items() if k not in (*FIELDS, "feedId")}
+        stamp = desired.get("readAt")
+        if stamp is not None and (type(stamp) not in (int, float) or not 0 <= stamp < 253402300800):
+            continue
+        if (desired.get("sourceOnly") or row["base"] != baseline or row["local"] != desired
+                or not safe_change(row, desired)):
+            continue
+        attempt = encode([client.epoch, row["rev"], desired])
+        if row.get("legacyAttempt") != attempt:
+            candidates[row["id"]] = (row, attempt)
+    if not candidates:
+        return
+    after, heads = "0", {}
+    while True:
+        page = api.pull(epoch=client.epoch, after=after, limit=100)
+        if page["epoch"] != client.epoch:
+            raise ValueError("epoch changed")
+        for head in page["changes"]:
+            if int(head["seq"]) <= int(after):
+                raise ValueError("unordered page")
+            after = head["seq"]
+            if head["lib"] == client.lib and head["id"] in candidates:
+                if head["id"] in heads:
+                    raise ValueError("duplicate item")
+                heads[head["id"]] = head
+        if page["next"] != after or (page["hasMore"] and not page["changes"]):
+            raise ValueError("invalid page")
+        if not page["hasMore"]:
+            break
+    if scope(profile, data, api.me()) != authorized:
+        raise ValueError("history scope changed")
+    with closing(sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, timeout=1)) as guard, guard, db:
+        guard.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN IMMEDIATE")
+        if import_local.source_rows(path) != source or identity(path) != json.loads(authorized)[3]:
+            raise ValueError("original library changed")
+        for item_id, (row, attempt) in candidates.items():
+            head = heads.get(item_id, {})
+            stored = db.execute("SELECT data FROM sync_objects WHERE key=?", (row["key"],)).fetchone()
+            if (not stored or json.loads(stored[0]) != row or head.get("kind") != "item"
+                    or head.get("rev") != row["rev"] or head.get("body") != row["base"]
+                    or any(head.get(k) for k in ("parent", "target", "image"))
+                    or (row["remote"] and (row["remote"]["rev"] != row["rev"]
+                         or row["remote"]["body"] != row["base"]))
+                    or db.execute("SELECT 1 FROM light_docs WHERE k=? AND (pending IS NOT NULL OR flight IS NOT NULL OR conflict)",
+                                  ("meta:" + item_id,)).fetchone()):
+                continue
+            row.update(legacyAttempt=attempt, remote=None, error=None)
+            row.pop("legacyPending", None)
+            row.pop("legacyRejection", None)
+            client.put(row)
+
+
 def delta(db,key,body,current,counts):
     old=db.execute("SELECT body FROM history_seen WHERE k=?",(key,)).fetchone()
     baseline=json.loads(old[0]) if old else {}
     merged=current.copy()
     for field,value in body.items():
         if field in baseline and baseline[field]==value:continue
-        if (not old and field not in current) or (old and baseline.get(field)==current.get(field)):
+        if field not in current or (old and field in baseline and baseline[field]==current[field]):
             merged[field]=value
         elif old and current.get(field)!=value:
             counts["review"]+=1
@@ -96,7 +180,9 @@ def run(profile,client,data,previous):
                 client.project(r)
                 client.put(r)
     if entries or any(r["local"]!=r["base"] for r in client.rows.values()):
-        client.sync(api)
+        previous=client.sync(api, auxiliary=False)
+    light.pull(client, api)
+    assets.pull(client, api)
     problems=[]
     docs,aliases,replies=light.collect(client,path,problems=problems)
     # Account-side captures use their existing object ID and private cache.
@@ -126,7 +212,9 @@ def run(profile,client,data,previous):
                 continue
             if merged!=current:light.queue(db,key,merged)
         db.executemany("INSERT OR REPLACE INTO light_alias VALUES(?,?)",aliases.items())
-    pending=client.sync(api) if replies else {**previous,**light.flush(client,api)}
+    if replies:
+        previous=client.sync(api, auxiliary=False)
+    pending={**previous, **light.flush(client,api)}
     pictures,pauses,stats=assets.collect(client,data,data,False)
     extra,_,miss=assets.collect(client,data,profile.path.with_suffix(".files"),False,native_path=profile.path)
     pictures.update(extra)
@@ -137,7 +225,7 @@ def run(profile,client,data,previous):
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as src,db:
             for cid,value in src.execute("SELECT id,paused FROM creators"):
                 key="creator:"+str(uuid5(UUID(client.lib),"stage5-import:"+client.account+":creator:"+cid))
-                row=db.execute("SELECT body FROM light_docs WHERE k=? AND pending IS NULL AND NOT conflict",(key,)).fetchone()
+                row=db.execute("SELECT body FROM light_docs WHERE k=? AND pending IS NULL AND flight IS NULL AND NOT conflict",(key,)).fetchone()
                 if not row or not (now:=json.loads(row[0] or "null")):continue
                 old=db.execute("SELECT body FROM history_seen WHERE k=?",("pause:"+key,)).fetchone()
                 prior=json.loads(old[0]) if old else None
@@ -149,10 +237,11 @@ def run(profile,client,data,previous):
                         continue
                 db.execute("INSERT OR REPLACE INTO history_seen VALUES(?,?)",("pause:"+key,encode(bool(value))))
     with db:
-        db.executemany("INSERT INTO asset_docs(k,rev,op,pending) VALUES(?,'0',?,?)",
+        db.executemany("INSERT OR IGNORE INTO asset_docs(k,rev,op,pending) VALUES(?,'0',?,?)",
                        ((k,str(uuid4()),v) for k,v in pictures.items()))
         for key,(_,body) in pauses.items():light.queue(db,key,body)
-    if pauses:pending.update(light.flush(client,api))
+    if pauses:
+        pending.update({key: "pending" for key in pauses})
     pending.update(assets.flush(client,api))
     counts["review"]+=len(history_review.display(db))
     counts["missing"]=stats["missing"]

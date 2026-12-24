@@ -4,6 +4,7 @@ from contextlib import closing
 from contextvars import ContextVar
 import json
 import sqlite3
+from threading import Lock
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -30,6 +31,7 @@ def snapshot(profile, run_id):
 class Run:
     def __init__(self, profile, run_id):
         self.state = dict(snapshot(profile, run_id), status="running")
+        self.recheck_legacy = False
         self.seen = set()
         self.deferred = set()
 
@@ -54,12 +56,8 @@ class Run:
                 count += 1
         self.state = {**self.state, direction: self.state[direction] + count}
 
-    def finish(self, profile, status):
-        if status == "completed":
-            for epoch, identity, revision in self.deferred:
-                self.committed("downloaded", epoch, [(identity, revision)])
-        self.deferred.clear()
-        counts = {}
+    def measure(self, profile, status):
+        counts = dict(pending=None, conflicts=None, failed=None, history=None)
         try:
             pending = conflicts = failed = 0
             with closing(profile.open()) as conn:
@@ -98,12 +96,20 @@ class Run:
             pass
         finally:
             self.state = dict(self.state, status=status, offline=profile.offline, **counts)
-            self.seen.clear()
+
+    def finish(self, profile, status):
+        if status == "completed":
+            for epoch, identity, revision in self.deferred:
+                self.committed("downloaded", epoch, [(identity, revision)])
+        self.deferred.clear()
+        self.measure(profile, status)
+        self.seen.clear()
 
 
 def install_progress(host):
     # Replace only the HTTP entry point before include_router. Background sync
     # and conflict decisions continue to call host.sync directly.
+    registration = Lock()
     router = host.router
     route = next(r for r in router.routes if r.endpoint is host.sync)
     router.routes.remove(route)
@@ -112,28 +118,35 @@ def install_progress(host):
     async def progress(runId: UUID | None = None):
         profile = host.require_profile()
         runs = getattr(profile, "manual_runs", {})
-        key = str(runId) if runId else next(reversed(runs), None)
-        run = runs.get(key)
+        with registration:
+            key = str(runId) if runId else next(reversed(runs), None)
+            run = runs.get(key)
         return run.state if run else snapshot(profile, key)
 
     def execute(runId, prepare=None):
-        with host.lock:
-            profile = host.require_profile()
+        profile = host.require_profile()
+        with registration:
             if not hasattr(profile, "manual_runs"):
                 profile.manual_runs = {}
             runs = profile.manual_runs
             key = str(runId or uuid4())
             if key in runs:
                 raise HTTPException(409, "本轮已执行，请读取进度")
+            if any(run.state["status"] == "running" for run in runs.values()):
+                raise HTTPException(409, "同步正在进行，请读取当前进度")
             if len(runs) >= 16:
                 del runs[next(iter(runs))]
             run = runs[key] = Run(profile, key)
+            run.recheck_legacy = prepare is None
+        with host.lock:
             token = current.set(run)
             status = "failed"
             try:
+                host.require_profile()
+                run.measure(profile, "running")
                 if not prepare:
                     with closing(profile.open()) as db,db:
-                        db.execute("UPDATE asset_docs SET failed=0 WHERE failed!=0")
+                        db.execute("UPDATE asset_docs SET failed=0 WHERE failed=2")
                 imported = prepare() if prepare else None
                 result = host.sync()
                 if prepare:
