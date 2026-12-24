@@ -113,6 +113,16 @@ class Desktop:
         client.load()
         return client
 
+    @classmethod
+    def read_snapshot(cls, db, account, library):
+        owner = db.execute("SELECT account,lib FROM sync_owner").fetchone()
+        if not db.in_transaction or not owner or tuple(owner) != (account, library):
+            raise ValueError("different profile or missing read transaction")
+        client = cls.__new__(cls)
+        client.db, client.account, client.lib = db, account, library
+        client.load()
+        return client
+
     def load(self):
         self.rows = {k: json.loads(data) for k, data in self.db.execute("SELECT key,data FROM sync_objects")}
         self.ids = {r["id"]: k for k, r in self.rows.items()}
@@ -450,7 +460,12 @@ class Desktop:
         if r.get("legacyPending") and r["local"] is not None:
             if not r["remote"]:
                 r["remote"]=dict(body=r["base"],rev=r["rev"],image=r.get("image"))
-            r["error"]="conflict" if r["remote"]["body"] else "deleted"
+            if r["remote"]["body"] is None:
+                r["error"] = "deleted"
+            elif r.get("legacyAttempt") and r["remote"]["rev"] == r["rev"] and r["remote"]["body"] == r["base"]:
+                r["error"] = r.get("legacyRejection") or "conflict"
+            else:
+                r["error"] = "conflict"
             self.put(r)
             return
         c = r["remote"]
@@ -770,10 +785,12 @@ class Desktop:
                     if field in c["body"]:r["local"][field]=c["body"][field]
                     else:r["local"].pop(field,None)
             r.pop("legacyPending",None)
+            r.pop("legacyRejection",None)
+            r.pop("legacyAttempt",None)
             self.project(r)
             self.put(r)
 
-    def sync(self, api):
+    def sync(self, api, *, recheck=None):
         me = api.me()
         if me["accountId"] != self.account or self.lib not in me["libraryIds"]:
             raise ValueError("different profile")
@@ -783,7 +800,9 @@ class Desktop:
                 if (r["kind"]=="item" and r["base"] and r["local"] and not r["flight"]
                     and r["local"]!=r["base"] and r["error"] in ("upgrade_required","invalid")):
                     r["legacyPending"]=True
+                    r["legacyRejection"]=r["error"]
                     self.put(r)
+        prior_epoch = self.epoch
         try:
             self.pull(api, me["epoch"])
         except Rejected as exc:
@@ -794,6 +813,8 @@ class Desktop:
             if me["accountId"] != self.account or self.lib not in me["libraryIds"]:
                 raise ValueError("different profile")
             self.pull(api, me["epoch"])
+        if recheck and prior_epoch == self.epoch:
+            recheck(self, api, me)
         counted = ("item", "card")
         with self.db:
             for r in self.rows.values():
@@ -914,6 +935,10 @@ class Desktop:
                 code = str(exc)
                 with self.db:
                     r["flight"] = None
+                    if r.get("legacyAttempt"):
+                        r["legacyPending"] = True
+                        r["legacyRejection"] = code
+                        r["error"] = code
                     if code not in (
                         "quota",
                         "source_limit",
@@ -942,6 +967,7 @@ class Desktop:
                     r.pop("before_delete", None)
                     r.pop("delete_group", None)
                 r.update(rev=ack["revision"], base=req["body"], flight=None)
+                r.pop("legacyAttempt", None)
                 if (r["kind"]=="item" and (req["body"] or {}).get("favorite") is True
                     and self.db.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_resaves'").fetchone()):
                     # Acknowledged intent predates any subsequent cloud deletion.

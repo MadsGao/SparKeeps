@@ -145,7 +145,8 @@ window.CloudAccount = (() => {
       boundary:'关闭后，本机暂停后台同步和接收新投递。已开始的处理会继续，修改留待手动同步。',
       read:async()=>{await refresh();return account},
       edit:data=>send('/profile',data),toggle:enabled=>send('/automatic',{enabled}),
-      sync:async()=>{const v=await send('/sync');await refresh();if(v.progress?.status==='partial'&&!SparkProfile.errors(account))throw Error('仍有资料待处理')},
+      progress:()=>api('/progress'),
+      sync:runId=>send('/sync'+(runId?'?runId='+encodeURIComponent(runId):'')),
       decide:(version,choice)=>send('/history/resolve',{version,choice,confirm:true}),
       authorize:async()=>{if(confirm('确认将本机作品、观点、文稿、订阅、封面和头像持续同步至 '+account.email+'？不上传音视频文件。')){await send('/history',{confirm:true});await send('/sync')}},
       restore:async box=>{

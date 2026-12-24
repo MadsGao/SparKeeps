@@ -27,9 +27,9 @@ class Desktop(BaseDesktop):
         light.setup(self.db)
         assets.setup(self.db)
 
-    def sync(self, api):
-        result = super().sync(api)
-        if not hasattr(api, "summary"):
+    def sync(self, api, *, recheck=None, auxiliary=True):
+        result = super().sync(api, recheck=recheck)
+        if not auxiliary or not hasattr(api, "summary"):
             return result
         result.update(light.flush(self, api))
         result.update(assets.flush(self, api))

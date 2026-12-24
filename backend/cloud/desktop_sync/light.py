@@ -279,11 +279,13 @@ def flush(client, api):
                 continue
             if kind == "meta":
                 obj = client.rows.get(client.ids.get(identity))
-                if not obj or obj["local"] is None:
-                    with db:
-                        db.execute("UPDATE light_docs SET pending=NULL,flight=NULL WHERE k=?", (key,))
+                if (not obj or obj["local"] is None or not obj["base"]
+                        or obj["error"] or obj["remote"] or obj["flight"]):
                     continue
-                if not obj["base"] or obj["error"]:
+            if kind == "feed" and (body := json.loads(raw)):
+                parent = db.execute("SELECT body,conflict FROM light_docs WHERE k=?",
+                                    ("creator:" + body["creatorId"],)).fetchone()
+                if not parent or not json.loads(parent[0] or "null") or parent[1]:
                     continue
             req = (
                 json.loads(flight)
@@ -312,8 +314,13 @@ def flush(client, api):
                         db.execute("DELETE FROM light_docs WHERE k=? AND rev='0'", (key,))
                     pull(client, api)
                     continue
+                if str(error) in ("reset_required", "unavailable"):
+                    raise
                 with db:
-                    db.execute("UPDATE light_docs SET conflict=1,flight=NULL WHERE k=?", (key,))
+                    if str(error) == "invalid_parent":
+                        db.execute("UPDATE light_docs SET flight=NULL WHERE k=?", (key,))
+                    else:
+                        db.execute("UPDATE light_docs SET conflict=1,flight=NULL WHERE k=?", (key,))
                 if str(error) == "conflict":
                     pull(client, api)
                 continue
@@ -426,10 +433,14 @@ def install(host, data, execute):
 
     @host.router.get("/light")
     def read():
-        with host.lock, closing(host.require_profile().open()) as db:
-            profile = host.require_profile()
-            client = host.Desktop(db, profile.account, profile.library)
-            return view(client, profile)
+        profile = host.require_profile()
+        with closing(profile.open()) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            client = host.Desktop.read_snapshot(db, profile.account, profile.library)
+            result = view(client, profile)
+        host.require_profile()
+        return result
 
     @host.router.post("/light/feeds/{identity}/action")
     def feed_action(identity: UUID,body: dict):

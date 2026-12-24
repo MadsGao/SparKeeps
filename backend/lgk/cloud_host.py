@@ -380,16 +380,23 @@ def sync():
             with closing(profile.open()) as conn:
                 client = Desktop(conn, profile.account, profile.library)
                 from .delivery_guard import sweep, publish_resaves
+                from cloud.desktop_sync import history
+                from cloud.desktop_sync.progress import current as manual_progress
+                run = manual_progress.get()
+                recheck = None
+                if run and run.recheck_legacy:
+                    recheck = lambda client, api, me: history.retry_legacy(profile, db.DATA, client, api, me)
+                profile.offline = False
+                authorized_history = bool(history.status(conn))
                 try:
-                    result = client.sync(profile.api)
+                    result = client.sync(profile.api, recheck=recheck, auxiliary=not authorized_history)
                 finally:
                     with conn:
                         sweep(conn)
                 with conn:
                     promoted = publish_resaves(client)
                 if promoted:
-                    result = client.sync(profile.api)
-                from cloud.desktop_sync import history
+                    result = client.sync(profile.api, auxiliary=not authorized_history)
                 result = history.run(profile,client,db.DATA,result)
                 from .web_delivery import restore_sources
                 if getattr(profile.api, 'deliveries_supported',False):
@@ -399,11 +406,18 @@ def sync():
                 profile.offline = False
                 return {"pending": result}
         except httpx.HTTPStatusError as error:
+            if error.response.status_code == 401:
+                invalidate(error)
+            raise HTTPException(502, "同步服务未接受请求，待同步资料已保留") from None
+        except httpx.TransportError:
             profile.offline = True
-            invalidate(error)
-        except (Rejected, httpx.HTTPError, ValueError, KeyError):
-            profile.offline = True
-            raise HTTPException(503, "稍后重试同步") from None
+            raise HTTPException(503, "连接中断，本机待同步资料已保留") from None
+        except Rejected as error:
+            if str(error) in ("conflict", "deleted", "reset_required"):
+                raise HTTPException(409, "云端版本或资料范围已变化，请核对") from None
+            raise HTTPException(502, "同步服务拒绝了部分资料，请核对") from None
+        except (httpx.HTTPError, ValueError, KeyError):
+            raise HTTPException(409, "同步范围或返回结果无法核实，待同步资料已保留") from None
 
 
 @router.get("/objects/{key}/dependents")

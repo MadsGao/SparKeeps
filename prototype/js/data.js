@@ -125,11 +125,13 @@ async function loadLibrary() {
   const revision = ++libraryRevision;
   const selection = route.name === "today" && !feedState.history ? feedList()[feedState.idx]?.id : null;
   let snapshot = ideaRevision;
+  const overview = route.name === "overview";
+  const light = Light.refresh();
   const [feed, contents, initialIdeas, creators, counts, recent, favoriteWorks, tags] = await Promise.all([
     request("/contents?view=today&source=manual"), request("/contents"), request("/ideas"), request("/creators"),
     request("/reading/counts"), route.name === "overview" ? loadSavedWorks("saved") : null,
     route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadSavedWorks() : null,
-    request("/idea-tags"), loadFilteredFeed(), Light.refresh(),
+    request("/idea-tags"), loadFilteredFeed(), overview ? null : light,
   ]).catch(error=>{
     if (revision===libraryRevision && route.name==="overview") {
       overviewStatus="error";
@@ -144,19 +146,27 @@ async function loadLibrary() {
     ideas = await request("/ideas");
   }
   if (revision !== libraryRevision) return;
-  for (const tag of tags) D.ideaTags.add(tag);
-  D.readingCounts = counts;
-  if (recent) overviewStatus="ready";
-  if (recent) D.recent = [...new Map(recent.map(row => [row.id, normalize(row)])).values()];
-  D.feed = feed.map(normalize);
-  if (selection) {
-    const index = feedList().findIndex((entry) => entry.id === selection);
-    if (index >= 0) feedState.idx = index;
-  }
-  D.contents = contents.map(normalize);
-  if (favoriteWorks) D.favoriteWorks = favoriteWorks.map(normalize);
-  D.creators = creators;
-  D.ideas = ideas.filter(row => !deletingHighlights.has(row.id)).map(normalizeIdea);
+  const apply = () => {
+    for (const tag of tags) D.ideaTags.add(tag);
+    D.readingCounts = counts;
+    if (recent) overviewStatus="ready";
+    if (recent) D.recent = [...new Map(recent.map(row => [row.id, normalize(row)])).values()];
+    D.feed = feed.map(normalize);
+    if (selection) {
+      const index = feedList().findIndex((entry) => entry.id === selection);
+      if (index >= 0) feedState.idx = index;
+    }
+    D.contents = contents.map(normalize);
+    if (favoriteWorks) D.favoriteWorks = favoriteWorks.map(normalize);
+    D.creators = creators;
+    D.ideas = ideas.filter(row => !deletingHighlights.has(row.id)).map(normalizeIdea);
+  };
+  apply();
+  if (overview) light.then(() => {
+    if (revision !== libraryRevision || snapshot !== ideaRevision || route.name !== "overview") return;
+    apply();
+    render(false);
+  });
 }
 function normalizeIdea(entry) {
   entry=Light.idea(entry);
