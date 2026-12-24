@@ -19,6 +19,18 @@
   font-size: 14px; border-radius: 999px; color: white; background: rgb(23 23 26 / .82);
 }
 .rp-load { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); white-space: nowrap; }
+.rp-online-actions {
+  position: absolute; top: 8px; left: 8px; display: flex; flex-wrap: wrap; gap: 6px;
+  max-width: calc(100% - 16px);
+}
+.rplayer.floating .rp-online-actions { top: 46px; }
+.rp-online-actions :is(button, a) {
+  display: inline-flex; align-items: center; min-height: 32px; padding-inline: 9px;
+  border-radius: 8px; color: #fff; background: #242528; font-size: 12px; white-space: nowrap;
+  text-decoration: none;
+}
+.rp-online-actions :is(button, a):hover { background: #414247; }
+.rp-online-actions :is(button, a):focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .video-download {
   position: absolute; z-index: 2; width: 40px; height: 40px; border-radius: 50%;
   display: grid; place-items: center; background: rgb(33 34 38 / .68); color: white;

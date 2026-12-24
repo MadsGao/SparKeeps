@@ -179,7 +179,7 @@ class Tests(unittest.TestCase):
         b.save(lambda db: db.execute("UPDATE contents SET body='B'"))
         b.sync(self.api)
         self.d.sync(self.api)
-        self.assertEqual(self.d.rows["post:p"]["base"], dict(title="A", text="B"))
+        self.assertEqual(self.d.rows["post:p"]["base"], dict(title="A", text="B",favorite=True,ignored=False,readAt=None,origins=[]))
         b.save(lambda db: db.execute("UPDATE contents SET title='C'"))
         self.assertIn("conflict", b.sync(self.api).values())
         self.d.remove("card:c", ["comment:m", "link:c"])

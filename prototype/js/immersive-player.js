@@ -200,21 +200,26 @@ class ReaderPlayback {
     this.watchDownloads();
   }
 
+  showOnlineButton(label) {
+    const load = $(".rp-load", this.slot);
+    if (!load) return;
+    load.dataset.reopen = "";
+    load.textContent = label;
+    load.disabled = false;
+    load.onclick = () => this.startOnline(true);
+  }
+
   startOnline(explicit = false) {
-    if (!this.live || this.local || this.online) return;
-    if (location.pathname === "/__preview" && !explicit) {
-      // A reader opening or a cache eviction is not a request to contact a platform.
-      const load = $(".rp-load", this.slot);
-      if (load && this.mode !== "local" && window.onlinePlayer?.describe(this.item)) {
-        load.dataset.reopen = "";
-        load.textContent = "加载在线播放";
-        load.disabled = false;
-        load.onclick = () => this.startOnline(true);
+    if (!this.live || this.local || this.online || this.mode === "local") return;
+    const douyin = this.item.platform === "douyin";
+    if (!explicit && (location.pathname === "/__preview" || (douyin && !this.item.media))) {
+      if (window.onlinePlayer?.describe(this.item)) {
+        this.showOnlineButton(douyin ? "在抖音播放器中播放" : "加载在线播放");
       }
       return;
     }
     const source = $(".rp-source", this.slot);
-    if (this.mode === "local") return;
+    const focusPlayback = source.contains(document.activeElement);
     const host = document.createElement("div");
     host.className = "rp-embed";
     source.append(host);
@@ -222,15 +227,28 @@ class ReaderPlayback {
     this.online = window.onlinePlayer?.mount(host, this.item, { start });
     if (!this.online) {
       host.remove();
-      const load = $(".rp-load", source);
-      load.dataset.reopen = "";
-      load.disabled = false;
-      load.textContent = "在线播放不可用 · 重试";
-      load.onclick = () => this.startOnline(true);
+      this.showOnlineButton("在线播放不可用 · 重试");
       return;
     }
     this.setRatio(window.onlinePlayer.dimensions(this.item, true).ratio);
     for (const child of [...source.children]) if (child !== host) child.remove();
+    if (douyin) {
+      // The official frame exposes no playback status. Keep recovery available
+      // for every mount, including blank frames that dispatch a load event.
+      const vid = new URL(window.onlinePlayer.describe(this.item).src).searchParams.get("vid");
+      source.insertAdjacentHTML("beforeend", `<div class="rp-online-actions">
+        <button type="button">重试播放</button>
+        <a href="https://www.douyin.com/video/${vid}" target="_blank" rel="noreferrer">打开抖音原帖 ↗</a>
+      </div>`);
+      const retry = $(".rp-online-actions button", source);
+      retry.onclick = () => {
+        const focusRetry = document.activeElement === retry;
+        this.resetOnline();
+        if (focusRetry) $(".rp-load", source)?.focus({ preventScroll: true });
+        this.startOnline(true);
+      };
+      if (focusPlayback) retry.focus({ preventScroll: true });
+    }
     if (this.online.capabilities.start && R.seek) R.seek = null;
     if (this.online.capabilities.progress) {
       this.timer = setInterval(() => {
@@ -238,6 +256,20 @@ class ReaderPlayback {
         if (state && this.live) this.tick(state.time, !state.paused);
       }, 300);
     }
+  }
+
+  resetOnline() {
+    this.online.destroy();
+    this.online = null;
+    clearInterval(this.timer);
+    const source = $(".rp-source", this.slot);
+    if (this.item.platform === "douyin") {
+      source.innerHTML = researchPlaceholder(this.item);
+      this.setRatio(window.onlinePlayer.dimensions(this.item, false).ratio);
+    } else {
+      source.innerHTML = '<button class="rp-load" type="button"></button>';
+    }
+    this.showOnlineButton("重新打开在线播放");
   }
 
   paint() {

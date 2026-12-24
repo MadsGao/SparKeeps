@@ -1,15 +1,15 @@
 // All dates are local calendar days. Editing an idea never moves its creation date.
-const home = { year: null, mode: "saved", days: new Map(), labels: { saved: "收藏", ideas: "观点" } };
+const home = { year: null, mode: "saved", days: new Map(), labels: { saved: "收录", ideas: "观点" } };
 function homeDate(date) {
   return [date.getFullYear(), date.getMonth()+1, date.getDate()].map(n => String(n).padStart(2,"0")).join("-");
 }
 function homeWorkTitle(row) {
-  const title = row.title?.split(/\n|[#＃]/u)[0].trim() || row.title || row.brief || "未命名收藏";
+  const title = row.title?.split(/\n|[#＃]/u)[0].trim() || row.title || row.brief || "未命名收录";
   // Some platforms put the entire post in title. Keep a complete opening sentence.
   return title.length > 80 ? title.match(/^.{6,}?[。！？!?]/u)?.[0] || title : title;
 }
 function homeTitle(row) {
-  return row.saved_at != null ? row.title || row.brief || "未命名收藏" : row.text || row.quote || "未命名观点";
+  return row.saved_at != null ? row.title || row.brief || "未命名收录" : row.text || row.quote || "未命名观点";
 }
 function pageOverview() {
   const now = new Date();
@@ -29,13 +29,15 @@ function pageOverview() {
     }
   }
   if (!years.has(home.year)) home.year = now.getFullYear();
+  if (overviewStatus!=="ready") return '<div class="page ov"><section class="ov-history"><p role="status">'+
+    (overviewStatus==="error" ? "暂时无法读取概览，请稍后刷新。" : "正在加载概览…")+'</p></section></div>';
   prepareReview();
   return `<div class="page ov">
     <section class="ov-history">
       <div class="ov-totals">
-        <button onclick="homeList('saved')">${ic("bookmark")}<span>累计收藏</span><strong>${home.saved.length}</strong></button>
+        <button onclick="homeList('saved')">${ic("bookmark")}<span>累计收录</span><strong>${home.saved.length}</strong></button>
         <button onclick="homeList('ideas')">${ic("quote")}<span>累计观点</span><strong>${home.ideas.length}</strong></button>
-        <a href="#/creators">${ic("users")}<span>已订阅博主</span><strong>${Light.data?.creators?.length || D.creators.length}</strong></a>
+        <a href="#/creators">${ic("users")}<span>已订阅博主</span><strong>${Light.creatorCount==="—" ? "读取失败" : Light.creatorCount}</strong></a>
       </div>
       <div class="ov-tools">
         <div class="ov-switch" role="group" aria-label="热力图类型">${Object.entries(home.labels).map(([key,label]) => `<button data-mode="${key}" aria-pressed="${home.mode===key}">${label}</button>`).join("")}</div>
@@ -143,12 +145,12 @@ function recentIdea(row) {
 
 function recentSections() {
   return `<section class="ov-saved" aria-labelledby="ov-saved-label">
-    <header class="ov-head"><h2 id="ov-saved-label">最近收藏</h2>
-      <div class="ov-browse"><button onclick="homeList('saved')" aria-label="查看全部收藏">查看全部</button>
-        <button aria-label="上一张收藏" aria-controls="ov-track">${ic("left")}</button>
-        <button aria-label="下一张收藏" aria-controls="ov-track">${ic("right")}</button></div>
+    <header class="ov-head"><h2 id="ov-saved-label">最近收录</h2>
+      <div class="ov-browse"><button onclick="homeList('saved')" aria-label="查看全部收录">查看全部</button>
+        <button aria-label="上一张收录" aria-controls="ov-track">${ic("left")}</button>
+        <button aria-label="下一张收录" aria-controls="ov-track">${ic("right")}</button></div>
     </header>
-    ${home.saved.length ? `<div class="ov-track" id="ov-track">${home.saved.slice(0,12).map(recentWork).join("")}</div>` : '<p class="muted">暂无收藏</p>'}
+    ${home.saved.length ? `<div class="ov-track" id="ov-track">${home.saved.slice(0,12).map(recentWork).join("")}</div>` : '<p class="muted">暂无收录</p>'}
   </section>
   <section class="ov-ideas" aria-labelledby="ov-ideas-label">
     <header class="ov-head"><h2 id="ov-ideas-label">最近观点</h2>
@@ -225,7 +227,7 @@ function homeTypes() {
 }
 function homeList(type, day) {
   hideHomeTip();
-  const title = day || (type==="saved" ? "收藏内容" : "观点卡片");
+  const title = day || (type==="saved" ? "收录内容" : "观点卡片");
   const rows = (type ? [type] : homeTypes()).map(key=>{
     const list = homeRows(day,key);
     return `<h3>${home.labels[key]} · ${list.length}</h3>${list.map(row=>{
@@ -235,7 +237,7 @@ function homeList(type, day) {
     }).join("")}`;
   }).join("");
   const sheet = openOverlay(`<header class="ov-head"><h2>${title}</h2><button class="ibtn" aria-label="关闭" onclick="closeOverlay()">${ic("x")}</button></header>
-    ${day && !home.days.has(day) ? "<p>这天没有新增收藏或观点。</p>" : rows}`, "ov-list");
+    ${day && !home.days.has(day) ? "<p>这天没有新增收录或观点。</p>" : rows}`, "ov-list");
   sheet.setAttribute("aria-label",title);
 }
 
@@ -366,6 +368,7 @@ function positionHomeTip() {
   tip.style.top = Math.max(top,Math.min(y,bottom-box.height))+"px";
 }
 function mountOverview() {
+  if (overviewStatus!=="ready") return;
   drawHomeGrid();
   drawReview();
   mountRecent();
@@ -500,7 +503,7 @@ function drawReview(direction=0) {
       if (direction) controls.firstChild.focus({preventScroll:true});
       return;
     }
-    box.innerHTML = '<p class="muted">收藏一篇内容，或写下一个观点，就可以在这里回顾。</p>';
+    box.innerHTML = '<p class="muted">收录一篇内容，或写下一个观点，就可以在这里回顾。</p>';
     return;
   }
   const {row,type,key,created} = entry;
@@ -546,7 +549,7 @@ function drawReview(direction=0) {
   const text = esc(idea ? homeTitle(row) : homeWorkTitle(row));
   const stamp = new Date(created*1000).toLocaleDateString("zh-CN",{year:"numeric",month:"long",day:"numeric"});
   box.innerHTML = `<div class="ov-card" aria-live="polite">
-    <div class="ov-meta"><strong>${idea ? "我的观点" : "我的收藏"}</strong><time>${stamp}</time></div>
+    <div class="ov-meta"><strong>${idea ? "我的观点" : "我的收录"}</strong><time>${stamp}</time></div>
     ${idea ? `<button class="serif" onclick="openIdeaDetail('${row.id}','overview')">${text}</button>` :
       `<a class="serif" href="${researchHref(row.id,"overview")}">${text}</a>`}
     <footer>${homeSource(row,idea)}

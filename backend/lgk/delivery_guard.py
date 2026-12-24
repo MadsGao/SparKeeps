@@ -48,6 +48,10 @@ def retire(conn, identity):
     conn.execute("UPDATE web_delivery SET phase='removed' WHERE id=? AND phase!='removed'",(identity,))
     if not cid or not receipt:
         return
+    # The projected share is an alias for this delivery, never an independent receipt.
+    conn.execute("DELETE FROM sources WHERE content_id=? AND id IN (?,?)",(cid,"sync:"+identity,"web:"+identity))
+    conn.execute("""UPDATE contents SET cloud_member=0 WHERE id=? AND EXISTS
+        (SELECT 1 FROM sync_objects WHERE key='post:'||? AND id=?)""",(cid,cid,identity))
     owned=conn.execute("""SELECT 1 FROM sources WHERE id=? AND content_id=? AND kind='share'""",
                        (receipt,cid)).fetchone()
     # A provider can return before the next pull. The 404 path may already
@@ -88,6 +92,9 @@ def sweep(conn):
               OR EXISTS (SELECT 1 FROM contents WHERE id=w.cid AND favorite=1)))))""").fetchall()
     for (identity,) in rows:
         retire(conn,identity)
+    conn.execute("""UPDATE contents SET cloud_member=0 WHERE cloud_member=1 AND id IN (
+        SELECT w.cid FROM web_delivery w JOIN sync_objects o ON o.id=w.id AND o.key='post:'||w.cid
+        WHERE w.phase='removed' AND json_type(o.data,'$.remote.body')='null')""")
     # Native mark() records an explicit re-save separately from imported savedAt.
     # The generic tombstone projection must not erase that later local choice.
     conn.execute("""UPDATE contents SET favorite=1 WHERE favorite=0 AND id IN (

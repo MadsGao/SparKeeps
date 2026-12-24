@@ -15,7 +15,7 @@ from . import article_video, covers, db, jobs, llm, platforms, reading, speech, 
 
 PENDING = "ignored=0 AND read_at IS NULL AND (historical=0 OR queued_at IS NOT NULL) AND coalesce(queued_at,discovered)>=?"
 SHARED_LINK = "EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share')"
-VISIBLE_CONTENT = """(subscription_verified=1 OR favorite=1
+VISIBLE_CONTENT = """(subscription_verified=1 OR cloud_member=1 OR favorite=1
     OR EXISTS(SELECT 1 FROM ideas WHERE content_id=contents.id AND deleted IS NULL)
     OR EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share'))"""
 
@@ -190,7 +190,7 @@ def save_link(connection, payload, *, original=None, cloud_id=None):
     if cloud_id:
         # Upgrade the existing UUID in place, preserving all links and notes.
         changed = connection.execute("""UPDATE contents SET platform=?,external_id=?,url=?,kind='video'
-            WHERE id=? AND platform='cloud' AND favorite=1 AND url=? AND link_pending=0""",
+            WHERE id=? AND platform='cloud' AND cloud_member=1 AND url=? AND link_pending=0""",
             (platform,key,url,cloud_id,source_url))
         if changed.rowcount!=1:
             raise jobs.JobError("LINK_CONFLICT","云端链接已更改。")
@@ -573,7 +573,7 @@ def list_contents(view="all", source="all", limit=100, offset=0, query=""):
     # One row per work, dated by the first explicit save, even for monitored works.
     saved = ""
     if view == "saved":
-        clauses.append(f"(favorite=1 OR {SHARED_LINK})")
+        clauses.append(f"(cloud_member=1 OR (favorite=1 AND creator_id IS NULL AND NOT EXISTS(         SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor')) OR {SHARED_LINK})")
         saved = """coalesce((SELECT min(stamp) FROM (
             SELECT created AS stamp FROM sources WHERE content_id=contents.id AND kind='share'
             UNION ALL SELECT favorited_at WHERE favorite=1)), discovered) AS saved_at,"""
@@ -692,11 +692,12 @@ def mark(connection, content_id, favorite=None, ignored=None):
         else:
             connection.execute("DELETE FROM delivery_resaves WHERE cid=?",(content_id,))
     new_favorite = favorite and connection.execute(
-        "SELECT 1 FROM contents WHERE id=? AND favorite=0 AND kind='video'", (content_id,)).fetchone()
+        "SELECT 1 FROM contents WHERE id=? AND favorite=0 AND kind='video' AND creator_id IS NULL AND NOT EXISTS (SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor')", (content_id,)).fetchone()
     connection.execute(
         """UPDATE contents SET favorited_at=CASE WHEN ?=0 THEN NULL WHEN ?=1 AND favorite=0 THEN ? ELSE favorited_at END,
+           bookmark_explicit=CASE WHEN ? IS NULL THEN bookmark_explicit ELSE 1 END,
            favorite=coalesce(?,favorite), ignored=coalesce(?,ignored) WHERE id=?""",
-        (favorite, favorite, time.time(), favorite, ignored, content_id),
+        (favorite, favorite, time.time(), favorite, favorite, ignored, content_id),
     )
     if new_favorite and video_downloads.setting(connection, "auto_download", False):
         video_downloads.enqueue(connection, content_id, manual=False)

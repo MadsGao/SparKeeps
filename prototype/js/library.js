@@ -16,7 +16,7 @@ async function openCreators() {
     <form class="add-creator" onsubmit="event.preventDefault(); addCreator(this)">
       <label class="input">${ic("link")}<input name="url" required placeholder="粘贴博主主页链接"></label><button class="btn primary">添加</button></form>
     ${D.creators.some((c) => c.error) ? '<div class="notice">部分博主暂未更新。<a href="#/creators" onclick="closeOverlay()">查看订阅状态</a></div>' : ""}
-    <div class="cs-list">${D.creators.map((c) => `<div class="cs-row"><span class="ct-who">${avatar({ hue: 210 })}<span><b>${esc(c.name)}</b><small>${pfIcon(PLATFORM[c.platform])}${PLATFORM[c.platform]}</small></span></span>
+    <div class="cs-list">${D.creators.map((c) => `<div class="cs-row"><span class="ct-who">${avatar({ hue: 210 })}<span><b>${esc(c.name)}</b><small>${Object.hasOwn(PLATFORM,c.platform) ? pfIcon(PLATFORM[c.platform])+esc(PLATFORM[c.platform]) : ""}</small></span></span>
       <span><span class="weeks" title="近 7 周，检查到新作品的周亮起">${(c.weeks || []).map((week) => `<i class="${week ? "on" : ""}"></i>`).join("")}</span>
       <select class="btn sm" aria-label="${esc(c.name)}检查间隔" onchange="manageCreator('${c.id}', 'interval', this.value)">${[6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === c.interval_hours ? "selected" : ""}>${hours} 小时</option>`).join("")}</select></span>
       <span class="state ${c.paused ? "" : c.error ? "down" : "up"}">${c.paused ? "已暂停" : c.error ? "读取失败" : "监测中"}</span>

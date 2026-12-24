@@ -84,7 +84,15 @@ class Run:
                     ).fetchone()
                     pending += queued
                     failed += errors
-            counts = dict(pending=pending, conflicts=conflicts, failed=failed)
+                from .history import status as history_status
+                bound=history_status(conn)
+                history=json.loads(bound[1]) if bound else {}
+                from .light import incomplete
+                problems=incomplete(conn,history)
+                if problems:history["incomplete"]=problems
+            counts = dict(pending=pending, conflicts=conflicts, failed=failed,history=history)
+            if status=="completed" and (pending or failed or conflicts or any(history.values())):
+                status="partial"
         except (sqlite3.Error, ValueError, KeyError, TypeError):
             # Telemetry must not replace a successful sync or its original error.
             pass
@@ -123,6 +131,9 @@ def install_progress(host):
             token = current.set(run)
             status = "failed"
             try:
+                if not prepare:
+                    with closing(profile.open()) as db,db:
+                        db.execute("UPDATE asset_docs SET failed=0 WHERE failed!=0")
                 imported = prepare() if prepare else None
                 result = host.sync()
                 if prepare:

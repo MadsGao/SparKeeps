@@ -44,7 +44,7 @@ def public(value):
                 u.path,
             )
             or ".." in u.path
-            or not re.fullmatch(r"[/\w.~-]*", u.path)
+            or not re.fullmatch(r"(?:[/\w.@~-]|%[0-9a-fA-F]{2})*", u.path)
             or re.search(
                 r"(?i)\.(mp[34]|wav|mov|m4a|webm|m3u8)$|/(token|auth|session|private|users|tmp)/", u.path
             )
@@ -79,16 +79,33 @@ def anchor(raw):
     return out
 
 
+class Incomplete(ValueError):
+    """Do not publish any part of an incomplete manuscript revision."""
+
+
+def checked(value,limit,label):
+    if not value:return None
+    if not isinstance(value,str):raise Incomplete(label+"格式异常")
+    if not value.strip():return None
+    if len(value.strip())>limit:raise Incomplete(f"{label}超过 {limit} 字")
+    text=clean(value,limit)
+    if text is None:raise Incomplete(label+"未通过隐私检查")
+    return text
+
+
 def media(row):
     out = {}
     for name in ("transcript", "polished"):
-        chunks = json.loads(row[name] or "[]")
+        label="原稿" if name=="transcript" else "整理稿"
+        try:chunks=json.loads(row[name] or "[]")
+        except (TypeError,ValueError):raise Incomplete(label+"格式异常")
+        if not isinstance(chunks,list):raise Incomplete(label+"格式异常")
         texts = []
         cues = []
         for part in chunks:
             if not isinstance(part, dict):
-                continue
-            text = clean(part.get("text"), 4096)
+                raise Incomplete(label+"段落格式异常")
+            text = checked(part.get("text"),4096,label+"单段")
             if not text:
                 continue
             texts.append(text)
@@ -102,21 +119,22 @@ def media(row):
             ):
                 cues.append(dict(startMs=round(start * 1000), endMs=round(end * 1000), text=text))
         if texts:
-            out[name] = "\n".join(texts)[:500000]
+            out[name] = "\n".join(texts)
+            if len(out[name])>500000:raise Incomplete(label+"超过 500000 字")
         if cues:
-            out["cues"] = cues[:10000]
+            if len(cues)>10000:raise Incomplete("时间轴超过 10000 段")
+            out["cues"] = cues
     return out
 
 
 def compact(data):
     out = {k: v for k, v in data.items() if v is not None}
-    for field in ("cues", "polished", "transcript"):
-        if len(encode(out).encode()) > 2**21 - 4096:
-            out.pop(field, None)
+    if len(encode(out).encode()) > 2**21 - 4096:
+        raise Incomplete("原稿、整理稿及时间轴合计超出单次同步大小限制")
     return out
 
 
-def collect(client, path):
+def collect(client, path, *, native=False, problems=None):
     if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
         raise ValueError("invalid snapshot")
     docs, aliases, replies = {}, {}, {}
@@ -124,8 +142,14 @@ def collect(client, path):
     def uid(key):
         return str(uuid5(UUID(client.lib), "stage5-import:" + client.account + ":" + key))
 
+    redirects=dict(client.db.execute("SELECT original,target FROM history_redirect")) if client.db.execute("SELECT 1 FROM sqlite_master WHERE name='history_redirect'").fetchone() else {}
+
     def find(key):
-        obj = client.rows.get(client.ids.get(uid(key)))
+        if native:
+            obj=client.rows.get(key)
+            if not obj or not obj.get("native_detail"):return None
+        else:
+            obj = client.rows.get(client.ids.get(redirects.get(uid(key),uid(key))))
         return obj if obj and obj["local"] and not obj["error"] and not obj["remote"] else None
 
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -143,7 +167,7 @@ def collect(client, path):
             if "name" in creator and "platform" in creator:
                 docs["creator:" + uid("creator:" + row["id"])] = creator
         for r in db.execute(f"""WITH scope AS ({SAVED_ROWS})
-            SELECT c.id,c.title,c.url,c.author,c.platform,c.published,c.discovered,c.creator_id,
+            SELECT c.id,c.kind,c.article,c.favorite,c.title,c.url,c.author,c.platform,c.published,c.discovered,c.creator_id,
              c.subscription_verified,s.saved,s.recent,
              (SELECT body FROM briefs WHERE content_id=c.id) AS brief,
              (SELECT CASE WHEN json_valid(body) THEN json_object(
@@ -161,7 +185,7 @@ def collect(client, path):
                 if isinstance(topics, list)
                 else []
             )
-            dates = dict(createdAt=timestamp(r["discovered"]), publishedAt=timestamp(r["published"]))
+            dates = dict(contentKind="article" if r["article"] else r["kind"],createdAt=timestamp(r["discovered"]), publishedAt=timestamp(r["published"]))
             creator = uid("creator:" + str(r["creator_id"]))
             if (
                 r["subscription_verified"]
@@ -173,7 +197,7 @@ def collect(client, path):
                 docs["feed:" + uid("feed:" + cid)] = compact(
                     dict(
                         **dates,
-                        creatorId=creator,
+                        creatorId=creator,favorite=bool(r["favorite"]),
                         title=clean(r["title"], 256, True) or "未命名订阅",
                         url=public(r["url"]),
                         summary=clean(summary, 512),
@@ -181,18 +205,24 @@ def collect(client, path):
                 )
             obj = find("post:" + cid)
             if obj:
-                if r["saved"] and not obj["local"].get("sourceOnly"):
-                    dates.update(
-                        savedAt=timestamp(r["recent"]),
-                        platform=clean(r["platform"], 64, True),
-                        author=clean(r["author"], 160, True),
-                        url=public(r["url"]),
-                        summary=clean(summary, 16384),
-                        tags=tags or None,
-                        **media(r),
-                    )
-                    aliases["saved:" + cid] = "saved:" + obj["key"][5:]
-                docs["meta:" + obj["id"]] = compact(dates)
+                try:
+                    if r["saved"] and not obj["local"].get("sourceOnly"):
+                        dates.update(
+                            savedAt=timestamp(r["recent"]),
+                            platform=clean(r["platform"], 64, True),
+                            author=clean(r["author"], 160, True),
+                            url=public(r["url"]),
+                            summary=checked(summary,16384,"摘要"),
+                            tags=tags or None,
+                            **media(r),
+                        )
+                        aliases["saved:" + cid] = "saved:" + obj["key"][5:]
+                    docs["meta:" + obj["id"]] = compact(dates)
+                except Incomplete as exc:
+                    if problems is None:raise
+                    problems.append(dict(id=obj["id"],title=clean(r["title"],256,True) or "未命名作品",reason=str(exc)))
+        if native:
+            return docs,{},{}
         for r in db.execute("SELECT id,created,anchor FROM ideas WHERE deleted IS NULL ORDER BY id"):
             for prefix in ("card:", "comment:", "link:"):
                 obj = find(prefix + r["id"])

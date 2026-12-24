@@ -2,7 +2,7 @@
 
 from contextlib import closing
 from datetime import date
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 import json
 import hashlib
 import secrets
@@ -10,7 +10,7 @@ import sqlite3
 import httpx
 from fastapi import HTTPException
 from .core import Rejected, encode, billable
-from .light_source import collect, anchor, compact, clean, public, timestamp, media
+from .light_source import Incomplete, collect, anchor, compact, clean, public, timestamp, media
 
 
 def setup(db):
@@ -29,9 +29,34 @@ def queue(db, k, body):
     )
 
 
+def capture_bookmarks(client):
+    db=client.db
+    def identity(key):
+        return str(uuid5(UUID(client.lib),"stage5-import:"+client.account+":"+key))
+    for cid,fav,title,url,stamp,creator,platform,name in db.execute("""
+        SELECT c.id,c.favorite,c.title,c.url,c.discovered,a.id,a.platform,a.name
+        FROM contents c JOIN creators a ON a.id=c.creator_id
+        WHERE c.subscription_verified AND c.bookmark_explicit AND NOT c.cloud_member
+        AND NOT EXISTS(SELECT 1 FROM hidden_subscription_posts WHERE content_id=c.id)"""):
+        feed="feed:"+identity("feed:"+cid)
+        creator_id=identity("creator:"+creator)
+        row=db.execute("SELECT coalesce(pending,body),conflict FROM light_docs WHERE k=?",(feed,)).fetchone()
+        if row and (row[1] or not row[0]):continue
+        if not row:
+            if not clean(name,160,True) or not clean(platform,64,True):continue
+            if not db.execute("SELECT 1 FROM light_docs WHERE k=?",("creator:"+creator_id,)).fetchone():
+                queue(db,"creator:"+creator_id,dict(name=clean(name,160,True),platform=clean(platform,64,True)))
+            body=compact(dict(title=clean(title,256,True) or "未命名订阅",url=public(url),createdAt=timestamp(stamp),creatorId=creator_id))
+        else:body=json.loads(row[0])
+        if body.get("favorite")!=bool(fav):
+            queue(db,feed,dict(body,favorite=bool(fav)))
+        db.execute("INSERT OR REPLACE INTO light_alias VALUES(?,?)",(feed,"post:"+cid))
+        db.execute("UPDATE contents SET bookmark_explicit=0 WHERE id=?",(cid,))
+
+
 def capture_new(client, keys):
     # Only newly created account rows. Imported objects have already been
-    # assigned a stable ID; their metadata needs a separate explicit backfill.
+    # assigned a stable ID and are handled by the authorized history pipeline.
     for key in keys:
         row = client.rows[key]
         if not row["local"] or row["recent"] <= 0:
@@ -40,14 +65,17 @@ def capture_new(client, keys):
         body = {"createdAt": timestamp(row["recent"])}
         if row["kind"] == "item":
             item = client.db.execute(
-                "SELECT platform,author,url FROM contents WHERE id=?", (name,)
+                "SELECT platform,author,url,kind,article,published FROM contents WHERE id=?", (name,)
             ).fetchone()
             if item:
+                row["native_detail"]=True
+                client.put(row)
                 body.update(
                     savedAt=timestamp(row["recent"]),
                     platform=clean(item[0], 64, True),
                     author=clean(item[1], 160, True),
-                    url=public(item[2]),
+                    url=public(item[2]),contentKind="article" if item[4] else item[3],
+                    publishedAt=timestamp(item[5]),
                 )
         else:
             native = client.db.execute("SELECT idea_id FROM idea_comments WHERE id=?", (name,)).fetchone()
@@ -63,9 +91,19 @@ def capture_new(client, keys):
             queue(client.db, "meta:" + row["id"], compact(body))
 
 
+def incomplete(db,status):
+    problems={x["id"]:x for x in (status or {}).get("incomplete",[])}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='manuscript_errors'").fetchone():
+        for rid,title,reason in db.execute("SELECT * FROM manuscript_errors"):
+            problems[rid]=dict(id=rid,title=title,reason=reason)
+    return list(problems.values())
+
+
 def capture_manuscripts(client):
     """Queue local text changes once. Remote-only metadata stays in light_docs."""
     db = client.db
+    db.execute("CREATE TABLE IF NOT EXISTS manuscript_errors(id TEXT PRIMARY KEY,title TEXT,reason TEXT)")
+    db.execute("DELETE FROM manuscript_errors")
     for name, raw, edited in db.execute("""
             SELECT c.id,t.segments,p.segments FROM contents c
             LEFT JOIN transcripts t ON t.content_id=c.id AND t.kind='full'
@@ -74,20 +112,24 @@ def capture_manuscripts(client):
         row = client.rows.get("post:" + name)
         if not row or not billable("item", row["local"]):
             continue
-        fields = media(dict(transcript=raw, polished=edited))
-        digest = hashlib.sha256(encode(fields).encode()).hexdigest()
-        if not fields or row.get("manuscript_hash") == digest:
+        try:
+            fields = media(dict(transcript=raw, polished=edited))
+            digest = hashlib.sha256(encode(fields).encode()).hexdigest()
+            if not fields or row.get("manuscript_hash") == digest:
+                continue
+            key = "meta:" + row["id"]
+            prior = db.execute(
+                "SELECT coalesce(pending,body),conflict FROM light_docs WHERE k=?", (key,)
+            ).fetchone()
+            if prior and prior[1]:
+                continue
+            body = (json.loads(prior[0] or "null") if prior else None) or {}
+            if "transcript" in fields:
+                body.pop("cues", None)
+            queue(db, key, compact({**body, **fields}))
+        except Incomplete as exc:
+            db.execute("INSERT OR REPLACE INTO manuscript_errors VALUES(?,?,?)",(row["id"],row["local"].get("title") or "未命名作品",str(exc)))
             continue
-        key = "meta:" + row["id"]
-        prior = db.execute(
-            "SELECT coalesce(pending,body),conflict FROM light_docs WHERE k=?", (key,)
-        ).fetchone()
-        if prior and prior[1]:
-            continue
-        body = (json.loads(prior[0] or "null") if prior else None) or {}
-        if "transcript" in fields:
-            body.pop("cues", None)
-        queue(db, key, compact({**body, **fields}))
         row["manuscript_hash"] = digest
         client.put(row)
 
@@ -104,6 +146,11 @@ def desktop_key(row):
 
 
 def project(client, k, body):
+    if k.startswith("feed:") and body and "favorite" in body:
+        client.db.execute("""UPDATE contents SET favorite=? WHERE NOT cloud_member AND NOT bookmark_explicit
+            AND id=(SELECT substr(v,6) FROM light_alias WHERE k=? AND v LIKE 'post:%')
+            AND NOT EXISTS(SELECT 1 FROM light_docs WHERE k=? AND pending IS NOT NULL)""",
+            (body["favorite"],k,k))
     if not body or not k.startswith("meta:"):
         return
     row = client.rows.get(client.ids.get(k[5:]))
@@ -113,9 +160,12 @@ def project(client, k, body):
     name = row["key"].split(":", 1)[1]
     created = body.get("createdAt")
     if row["kind"] == "item":
+        kind=body.get("contentKind")
+        if kind in ("video","text","article","image"):
+            db.execute("UPDATE contents SET kind=? WHERE id=?", ("text" if kind=="article" else kind,name))
         db.execute(
             """UPDATE contents SET discovered=coalesce(?,discovered),
-              favorited_at=coalesce(?,favorited_at),published=coalesce(?,published),
+              favorited_at=CASE WHEN favorite=1 THEN coalesce(favorited_at,?) ELSE favorited_at END,published=coalesce(?,published),
               author=coalesce(?,author),url=coalesce(?,url),platform=coalesce(?,platform) WHERE id=?""",
             (
                 created,
@@ -225,6 +275,8 @@ def flush(client, api):
                 and api.summary.get("creatorPauseSupported") is not True
             ):
                 continue
+            if kind=="feed" and "favorite" in (json.loads(raw) or {}) and not api.summary.get("feedBookmarkSupported"):
+                continue
             if kind == "meta":
                 obj = client.rows.get(client.ids.get(identity))
                 if not obj or obj["local"] is None:
@@ -319,6 +371,30 @@ def view(client, profile):
             info[kind + "s"].append(dict(id=identity, **obj))
     from .assets import decorate
 
+    from lgk.web_delivery import public_image
+
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='capture_public'").fetchone():
+        captured = {identity: json.loads(body) for identity, body in db.execute(
+            "SELECT id,body FROM capture_public WHERE epoch=? AND json_extract(body,'$.kind')='creator'",
+            (client.epoch,))}
+        for creator in info["creators"]:
+            public = captured.get(creator["id"])
+            if public:
+                creator["publicAvatar"] = public_image(public["avatar"])
+                creator["publicDescription"] = public["description"]
+                if creator["name"] == creator.get("url", "").rsplit("/", 1)[-1]:
+                    creator["name"] = public["author"] or public["title"] or creator["name"]
+                if creator["platform"] == "xiaohongshu":
+                    creator["platform"] = "xhs"
+
+    memberships={(r["local"] or {}).get("feedId"):r for r in client.rows.values()
+                 if r["kind"]=="item" and (r["local"] or {}).get("feedId")}
+    revisions=dict(db.execute("SELECT substr(k,6),rev FROM light_docs WHERE k LIKE 'feed:%'"))
+    for feed in info["feeds"]:
+        feed["revision"]=revisions[feed["id"]]
+        linked=memberships.get(feed["id"])
+        feed["member"]=bool(linked)
+        if linked:feed["favorite"]=linked["local"].get("favorite",False)
     return decorate(client, profile, info)
 
 
@@ -332,6 +408,12 @@ def install(host, data, execute):
         result = host.session()
         if profile and profile is host.active and result.get("accountId") == profile.account:
             with closing(profile.open()) as db:
+                from .history import status
+                from .history_review import display
+                result["reviews"]=display(db)
+                consent=status(db)
+                result["history"]=json.loads(consent[1]) if consent else None
+                result["incomplete"]=incomplete(db,result["history"])
                 pending, issues = db.execute(
                     "SELECT count(*),coalesce(sum(conflict),0) FROM light_docs WHERE pending IS NOT NULL"
                 ).fetchone()
@@ -348,6 +430,47 @@ def install(host, data, execute):
             profile = host.require_profile()
             client = host.Desktop(db, profile.account, profile.library)
             return view(client, profile)
+
+    @host.router.post("/light/feeds/{identity}/action")
+    def feed_action(identity: UUID,body: dict):
+        with host.lock, closing(host.require_profile().open()) as db:
+            profile=host.require_profile()
+            if (body.get("accountId")!=profile.account or not profile.api.summary.get("feedBookmarkSupported")
+                    or body.get("action") not in ("bookmark","add")):
+                raise HTTPException(409,"请核对账户和服务版本")
+            client=host.Desktop(db,profile.account,profile.library)
+            key="feed:"+str(identity)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                doc=db.execute("SELECT rev,coalesce(pending,body),conflict FROM light_docs WHERE k=?",(key,)).fetchone()
+                if not doc or doc[0]!=body.get("revision") or doc[2] or not json.loads(doc[1] or "null"):
+                    raise HTTPException(409,"动态已变化")
+                feed=json.loads(doc[1])
+                linked=next((r for r in client.rows.values() if r["kind"]=="item" and
+                             (r["local"] or {}).get("feedId")==str(identity)),None)
+                if body["action"]=="bookmark":
+                    if type(body.get("favorite")) is not bool:raise HTTPException(422)
+                    if linked:
+                        if linked["error"] or linked["remote"]:raise HTTPException(409,"请处理冲突")
+                        linked["local"]=dict(linked["local"],favorite=body["favorite"])
+                        client.project(linked);client.put(linked)
+                    else:
+                        queue(db,key,dict(feed,favorite=body["favorite"]))
+                elif not linked:
+                    limit=profile.api.summary.get("limit")
+                    if limit is not None and int(profile.api.summary["used"])>=int(limit):
+                        raise HTTPException(409,"额度已满")
+                    if any((r.get("base") or {}).get("feedId")==str(identity) for r in client.rows.values()):
+                        raise HTTPException(409,"请先同步删除")
+                    data=dict(title=feed["title"],text=feed.get("summary") or feed["title"],
+                              feedId=str(identity),origins=["share","monitor"],
+                              favorite=feed.get("favorite",False),ignored=False,readAt=None)
+                    record=client.new("post:"+str(uuid4()),"item")
+                    record["local"]=data
+                    client.project(record);client.put(record)
+                    if feed.get("url"):queue(db,"meta:"+record["id"],{"url":feed["url"]})
+            host.dirty.set()
+            return {"ok":True}
 
     @host.router.get("/light/conflicts")
     def conflicts():
@@ -379,8 +502,10 @@ def install(host, data, execute):
                 client = host.Desktop(db, profile.account, profile.library)
                 with db:
                     if body["choice"] == "remote":
-                        project(client, match["key"], match["remote"])
                         db.execute("UPDATE light_docs SET pending=NULL WHERE k=?", (match["key"],))
+                        project(client, match["key"], match["remote"])
+                    elif match["key"].startswith("feed:") and "favorite" in match["local"]:
+                        queue(db,match["key"],dict(match["remote"],favorite=match["local"]["favorite"]))
                     elif match["key"].startswith("creator:") and "paused" in match["local"]:
                         queue(db, match["key"], {**match["remote"], "paused": match["local"]["paused"]})
                     db.execute("UPDATE light_docs SET conflict=0,flight=NULL WHERE k=?", (match["key"],))

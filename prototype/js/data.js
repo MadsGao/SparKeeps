@@ -120,6 +120,7 @@ async function loadFilteredFeed() {
 let libraryRevision = 0;
 let ideaRevision = 0;
 const deletingHighlights = new Set();
+let overviewStatus="loading";
 async function loadLibrary() {
   const revision = ++libraryRevision;
   const selection = route.name === "today" && !feedState.history ? feedList()[feedState.idx]?.id : null;
@@ -129,7 +130,13 @@ async function loadLibrary() {
     request("/reading/counts"), route.name === "overview" ? loadSavedWorks("saved") : null,
     route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadSavedWorks() : null,
     request("/idea-tags"), loadFilteredFeed(), Light.refresh(),
-  ]);
+  ]).catch(error=>{
+    if (revision===libraryRevision && route.name==="overview") {
+      overviewStatus="error";
+      render(false);
+    }
+    throw error;
+  });
   // A highlight can change while other route requests are still loading.
   let ideas = initialIdeas;
   while (revision === libraryRevision && snapshot !== ideaRevision) {
@@ -139,6 +146,7 @@ async function loadLibrary() {
   if (revision !== libraryRevision) return;
   for (const tag of tags) D.ideaTags.add(tag);
   D.readingCounts = counts;
+  if (recent) overviewStatus="ready";
   if (recent) D.recent = [...new Map(recent.map(row => [row.id, normalize(row)])).values()];
   D.feed = feed.map(normalize);
   if (selection) {
@@ -218,7 +226,7 @@ async function changeRouteData() {
   if (route.name === "creators") {
     const key = route.arg || "";
     await Light.refresh();
-    if (Light.data?.creators?.length) return;
+    if (Light.cloudMode) return;
     await refreshSubscriptionData(key);
     if (route.name !== "creators" || key !== subscriptionFilter) return;
     await Promise.all(subscriptionState(key).rows.filter(row => openPostNotes.has(row.id)).map(row => loadPostNotes(row.id)));
@@ -233,9 +241,9 @@ async function changeRouteData() {
   }
 }
 function liveView() {
-  if (route.name === "overview") return JSON.stringify([D.recent.map(({id,saved_at,title,cover}) => [id,saved_at,title,cover]), D.ideas, D.creators.length, D.approvals.length, Light.data?.creators?.length, Light.data?.review, Light.data?.reviewIds]);
+  if (route.name === "overview") return JSON.stringify([overviewStatus,D.recent.map(({id,saved_at,title,cover}) => [id,saved_at,title,cover]), D.ideas, D.creators.length, D.approvals.length, Light.creatorCount, Light.data?.review, Light.data?.reviewIds]);
   if (route.name === "agent") return JSON.stringify([D.agents, D.approvals, D.runs]);
-  if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators]);
+  if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators, Light.creatorCount]);
   return "";
 }
 async function refreshPage(force = true, beforeRender) {

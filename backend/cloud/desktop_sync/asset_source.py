@@ -59,7 +59,9 @@ def rows(path):
         for key, (paused, urls) in creators.items():
             yield "creator", key, urls, paused
         for cid, url, saved, feed in db.execute("""SELECT id,author_avatar,
-                favorite=1 OR EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share'),
+                (favorite=1 AND creator_id IS NULL AND NOT EXISTS(
+                    SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor'))
+                    OR EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share'),
                 subscription_verified=1 AND creator_id IN (SELECT id FROM creators) AND NOT EXISTS(
                     SELECT 1 FROM hidden_subscription_posts WHERE content_id=contents.id)
                 FROM contents ORDER BY id"""):

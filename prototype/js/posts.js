@@ -739,7 +739,7 @@ function pageSubscriptions() {
   const state = subscriptionState(subscriptionFilter);
   const creator = D.creators.find(c => c.id === subscriptionFilter);
   renderTop('<div class="crumb"><b>博主</b></div>');
-  if (Light.data?.creators?.length) return Light.subscriptions(subscriptionFilter);
+  if (Light.cloudMode) return Light.subscriptions(subscriptionFilter);
   if (!D.creators.length && !state.rows.length) {
     return `<section class="subscription-empty" aria-labelledby="subscription-empty-title">
       ${state.snapshot === null ? '<p class="muted" role="status">正在读取订阅…</p>' : `
@@ -765,7 +765,7 @@ const postsObserver = new IntersectionObserver(entries => {
   if (entries.some(e=>e.isIntersecting && e.target.isConnected)) morePosts();
 }, {rootMargin:"300px"});
 function mountSubscriptions() {
-  if (Light.data?.creators?.length) return;
+  if (Light.cloudMode) return;
   syncSubscriptionNotices();
   positionSubscriptionViewport();
   const boundary = subscriptionState(subscriptionFilter).boundary;

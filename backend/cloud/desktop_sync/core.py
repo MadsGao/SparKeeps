@@ -68,7 +68,13 @@ def safe_change(row, body):
     if body and row["kind"] == "item" and body.get("url") and body["url"] == (row["base"] or {}).get("url"):
         from .light_source import public
         if public(body["url"]) == body["url"]:
-            body = {k:v for k,v in body.items() if k != "url"}
+            # A pending delivery repeats its canonical public URL verbatim
+            # as text. Permit only that exact echo for state-only updates.
+            state = {"favorite","origins","ignored","readAt"}
+            unchanged = {k:v for k,v in body.items() if k not in state} == {
+                k:v for k,v in row["base"].items() if k not in state}
+            echo = unchanged and body.get("text") == body["url"]
+            body = {k:v for k,v in body.items() if k != "url" and not (echo and k=="text")}
     return safe(body)
 
 
@@ -86,6 +92,10 @@ class Desktop:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS sync_card_comments(comment TEXT PRIMARY KEY,card TEXT NOT NULL)"
             )
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='contents'").fetchone():
+                db.execute("""UPDATE contents SET cloud_member=1 WHERE cloud_member=0 AND id IN
+                    (SELECT substr(key,6) FROM sync_objects WHERE key LIKE 'post:%'
+                     AND json_type(data,'$.local')='object' AND json_type(data,'$.local.favorite') IS NULL AND coalesce(json_type(data,'$.remote.body'),'')!='null' AND NOT coalesce(json_extract(data,'$.local.sourceOnly'),0))""")
             owner = db.execute("SELECT account,lib FROM sync_owner").fetchone()
             if owner is None:
                 db.execute("INSERT INTO sync_owner VALUES(?,?,NULL,'0')", (account, library))
@@ -164,11 +174,21 @@ class Desktop:
             # A retained share receipt is not a new save after confirmed deletion.
             if (
                 kind == "post"
-                and not row["favorite"]
                 and key in self.rows
                 and self.rows[key]["local"] is None
             ):
-                continue
+                tomb=self.rows[key]
+                if not (row["creator_id"] and row["shared"] and tomb["rev"]!="0" and tomb["base"] is None
+                        and not any(tomb.get(k) for k in ("remote","flight","error","delete_group"))
+                        and self.db.execute("SELECT 1 FROM sources WHERE content_id=? AND kind='share' AND id NOT IN (SELECT value FROM json_each(?))",
+                            (name,encode(tomb.get("memberShares",[])))).fetchone()):
+                    continue
+                self.db.execute("DELETE FROM sync_objects WHERE key=? AND id=?",(key,tomb["id"]))
+                del self.rows[key]
+                tomb["key"]="post:retired-"+tomb["id"]
+                self.rows[tomb["key"]]=tomb
+                self.ids[tomb["id"]]=tomb["key"]
+                self.put(tomb)
             if kind == "highlight":
                 continue
             parent = row.get("parent")
@@ -184,10 +204,35 @@ class Desktop:
             if kind == "comment" and parent != r["parent"]:
                 raise ValueError("immutable comment parent")
             if kind == "post":
+                if row["creator_id"] and row["shared"]:
+                    shares=[s[0] for s in self.db.execute("SELECT id FROM sources WHERE content_id=? AND kind='share' ORDER BY id",(name,))]
+                    if shares!=r.get("memberShares"):
+                        r["memberShares"]=shares
+                        self.put(r)
                 lines = row["paragraphs"] or [s["text"] for s in row.get("transcripts", []) if s.get("text")]
                 lines = lines or [p for page in row.get("pages", []) for p in page]
                 body = dict(title=row["title"], text=row["body"] or "\n".join(lines) or row["description"])
                 prior = r["source"] or {}
+                body.update(favorite=bool(row["favorite"]), readAt=row["read_at"], ignored=bool(row["ignored"]),
+                            origins=(["share"] if row["shared"] else []) +
+                                    (["monitor"] if row["monitored"] or row["cloud_monitor"] else []))
+                if row["creator_id"]:
+                    body["feedId"]=str(uuid5(UUID(self.lib),"stage5-import:"+self.account+":feed:"+name))
+                # Source kinds describe provenance. Retiring this device's
+                # receipt before pull does not rewrite provenance on the server.
+                if "origins" in prior:
+                    body["origins"] = [v for v in ("share","monitor") if v in prior["origins"] or v in body["origins"]]
+                # Freeze the initial legacy projection as a baseline, never upload
+                # an inferred bookmark or default reading flags as an explicit edit.
+                if r["base"] and not r["base"].get("sourceOnly") and "favorite" not in prior:
+                    for field in ("favorite","ignored","origins","readAt"):
+                        prior.setdefault(field,body[field])
+                    r["source"] = prior
+                    self.put(r)
+                if row["bookmark_explicit"] and "favorite" not in (r["local"] or {}):
+                    prior.pop("favorite",None)
+                if not (r["remote"] and r["remote"].get("body") is None):
+                    self.db.execute("UPDATE contents SET cloud_member=1 WHERE id=? AND cloud_member=0",(name,))
                 if (r["local"] or {}).get("sourceOnly"):
                     # A saved source has become a billable item.
                     body["sourceOnly"] = False
@@ -299,7 +344,13 @@ class Desktop:
             return
         if body is None:
             if r["kind"] == "item":
-                self.db.execute("UPDATE contents SET favorite=0 WHERE id=?", (name,))
+                if r.get("memberShares"):
+                    # Remove only the exact manual receipts captured for this
+                    # membership. Do not touch independent monitor receipts.
+                    for sid in r.get("memberShares",[]):
+                        self.db.execute("DELETE FROM sources WHERE id=? AND content_id=? AND kind='share'",(sid,name))
+                self.db.execute("DELETE FROM sources WHERE content_id=? AND id IN (?,?)",(name,"sync:"+r["id"],"web:"+r["id"]))
+                self.db.execute("UPDATE contents SET cloud_member=0,cloud_monitor=0,favorite=0 WHERE id=?", (name,))
             else:
                 self.db.execute("UPDATE ideas SET deleted=? WHERE id=?", (time.time(), name))
             r["source"] = None
@@ -314,11 +365,23 @@ class Desktop:
                     body.get("url", ""),
                     body.get("title", ""),
                     time.time(),
-                    int(billable("item", body)),
+                    int(body.get("favorite") is True),
                     body["text"],
                 ),
             )
-            r["source"] = dict(title=body.get("title", ""), text=body["text"])
+            member = not body.get("sourceOnly")
+            origins = body.get("origins", [])
+            self.db.execute("""UPDATE contents SET cloud_member=?,cloud_monitor=?,
+                ignored=CASE WHEN ? THEN ? ELSE ignored END,
+                read_at=CASE WHEN ? THEN ? ELSE read_at END WHERE id=?""",
+                (member,"monitor" in origins,"ignored" in body,body.get("ignored",False),
+                 "readAt" in body,body.get("readAt"),name))
+            if "share" in origins:
+                self.db.execute("""INSERT OR IGNORE INTO sources SELECT ?,?,'share',NULL,NULL,discovered
+                    FROM contents WHERE id=? AND NOT EXISTS (SELECT 1 FROM sources WHERE content_id=? AND kind='share')""",
+                    ("sync:"+r["id"],name,name,name))
+            r["source"] = dict(title=body.get("title", ""), text=body["text"],
+                favorite=body.get("favorite",False),origins=origins,ignored=body.get("ignored",False),readAt=body.get("readAt"))
             if "segments" in body:
                 r["source"]["segments"] = body["segments"]
         else:
@@ -382,6 +445,14 @@ class Desktop:
                 break
 
     def reconcile(self, r):
+        # A legacy write was refused. Acknowledgement requires an explicit
+        # version choice, even when the server is still at the same revision.
+        if r.get("legacyPending") and r["local"] is not None:
+            if not r["remote"]:
+                r["remote"]=dict(body=r["base"],rev=r["rev"],image=r.get("image"))
+            r["error"]="conflict" if r["remote"]["body"] else "deleted"
+            self.put(r)
+            return
         c = r["remote"]
         if not c or r["flight"]:
             return
@@ -693,6 +764,12 @@ class Desktop:
             r.update(base=c["body"], rev=c["rev"], remote=None, image=c.get("image"), error=None)
             if choice == "remote":
                 r["local"] = c["body"]
+            elif r.get("legacyPending"):
+                # The old editor cannot intentionally change modern flags.
+                for field in ("favorite","origins","ignored","readAt","feedId"):
+                    if field in c["body"]:r["local"][field]=c["body"][field]
+                    else:r["local"].pop(field,None)
+            r.pop("legacyPending",None)
             self.project(r)
             self.put(r)
 
@@ -701,6 +778,12 @@ class Desktop:
         if me["accountId"] != self.account or self.lib not in me["libraryIds"]:
             raise ValueError("different profile")
         self.save()
+        with self.db:
+            for r in self.rows.values():
+                if (r["kind"]=="item" and r["base"] and r["local"] and not r["flight"]
+                    and r["local"]!=r["base"] and r["error"] in ("upgrade_required","invalid")):
+                    r["legacyPending"]=True
+                    self.put(r)
         try:
             self.pull(api, me["epoch"])
         except Rejected as exc:
@@ -859,6 +942,10 @@ class Desktop:
                     r.pop("before_delete", None)
                     r.pop("delete_group", None)
                 r.update(rev=ack["revision"], base=req["body"], flight=None)
+                if (r["kind"]=="item" and (req["body"] or {}).get("favorite") is True
+                    and self.db.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_resaves'").fetchone()):
+                    # Acknowledged intent predates any subsequent cloud deletion.
+                    self.db.execute("DELETE FROM delivery_resaves WHERE delivery=? AND cid=?",(r["id"],r["key"][5:]))
                 self.put(r)
                 self.reconcile(r)
             if self.progress:

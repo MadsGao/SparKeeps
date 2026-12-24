@@ -16,7 +16,7 @@ from pydantic import BaseModel, SecretStr
 
 from . import db
 
-from cloud.desktop_sync import Desktop, Rejected, install
+from cloud.desktop_sync import Desktop, Rejected, install, profile as options
 
 router = APIRouter(prefix="/api/v1/cloud")
 lock = threading.RLock()
@@ -113,6 +113,8 @@ class Transport:
                                  trust_env=False, follow_redirects=False, timeout=15)
 
     def request(self, method, path, **kw):
+        if method == "POST" and path in ("sync","sync/delete-group","light"):
+            kw["headers"]={"X-Spark-State":"1"}
         response = self.http.request(method, path, **kw)
         if response.status_code in (409, 422, 413):
             try:
@@ -166,6 +168,7 @@ class Profile:
         self.path.with_suffix(".files").mkdir(mode=0o700, exist_ok=True)
         with closing(self.open()) as conn:
             db.migrate(conn)
+            options.setup(conn)
             Desktop(conn, self.account, self.library)
             from .web_delivery import setup
             setup(conn)
@@ -261,6 +264,7 @@ def login(body: Login):
 
 
 class Enable(BaseModel):
+    history: bool = False
     accountId: str
     confirm: bool
 
@@ -274,6 +278,9 @@ def enable(body: Enable):
             raise HTTPException(409, "请重新核对要同步的账户")
         if active is None:
             profile.initialize()
+            if body.history:
+                from cloud.desktop_sync.history import grant
+                grant(profile,db.DATA)
             remember(profile, profile.api.http.headers["Authorization"][7:], True)
             active = profile
             dirty.set()
@@ -312,12 +319,14 @@ def session():
                     remembered=profile.remembered)
     with closing(profile.open()) as conn:
         items = [json.loads(row[0]) for row in conn.execute("SELECT data FROM sync_objects")]
+        detail=options.describe(profile,conn,items)
         pending = [r for r in items if r["flight"] or r["error"] or r["remote"] or r["base"] != r["local"]]
     return dict(accountId=profile.account, email=profile.email, enabled=True, remembered=profile.remembered,
                 offline=profile.offline, pending=len(pending),
+                legacyPending=sum(bool(r.get("legacyPending") or r["error"] in ("upgrade_required","invalid")) for r in pending),
                 deleteConflicts=sum(r["local"] is None and r["error"] == "conflict" for r in pending),
                 issues=sum(bool(r["error"]) for r in pending),
-                **{k: profile.api.summary.get(k) for k in ("used", "limit", "unlimitedUntil")})
+                **detail, **{k: profile.api.summary.get(k) for k in ("used", "limit", "unlimitedUntil","nickname","profileRev")})
 
 
 def require_profile():
@@ -380,10 +389,13 @@ def sync():
                     promoted = publish_resaves(client)
                 if promoted:
                     result = client.sync(profile.api)
+                from cloud.desktop_sync import history
+                result = history.run(profile,client,db.DATA,result)
                 from .web_delivery import restore_sources
                 if getattr(profile.api, 'deliveries_supported',False):
                     restore_sources(client,profile)
                 profile.api.me()
+                options.finished(conn,result)
                 profile.offline = False
                 return {"pending": result}
         except httpx.HTTPStatusError as error:
@@ -443,6 +455,11 @@ def decide(key: str, decision: Decision):
         return {"ok": True}
 
 
+def background(profile,callback):
+    with lock:
+        if profile is active and options.automatic(profile):
+            return callback()
+
 async def pump():
     tick = 0
     while True:
@@ -451,11 +468,12 @@ async def pump():
         if not signed_in and tick % 30 == 0 and marker().is_file():
             await asyncio.to_thread(restore)
         if active and tick % 5 == 0:
-            from .web_delivery import poll
+            from .web_delivery import poll, retry_public
             profile = active
             token = current.set(profile)
             try:
-                await asyncio.to_thread(poll, profile)
+                await asyncio.to_thread(background,profile,lambda:poll(profile))
+                await asyncio.to_thread(retry_public,profile)
             except (httpx.HTTPError, HTTPException, Rejected, ValueError, KeyError, sqlite3.Error) as exc:
                 if not isinstance(exc,httpx.HTTPStatusError) or exc.response.status_code!=404:
                     logging.getLogger(__name__).warning("Delivery poll deferred (%s)", type(exc).__name__)
@@ -466,7 +484,7 @@ async def pump():
         if active and (dirty.is_set() or tick % 30 == 0):
             token = current.set(active)
             try:
-                await asyncio.to_thread(sync)
+                await asyncio.to_thread(background,current.get(),sync)
             except HTTPException:
                 pass  # periodic retry, including after an offline save
             except Exception as exc:

@@ -810,10 +810,7 @@ function stopPlay() {
   if (!playback?.online) return;
   if (playback.online.pause) return playback.online.pause();
   // Official embeds without a pause API must be removed to stop hidden audio.
-  playback.online.destroy();
-  playback.online = null;
-  clearInterval(playback.timer);
-  $(".rp-source").innerHTML = '<button class="rp-load" data-reopen onclick="R.playback.startOnline(true)">重新打开在线播放</button>';
+  playback.resetOnline();
 }
 function seek(t) {
   if (!Number.isFinite(t) || t < 0 || item(route.arg)?.kind !== "video") return;

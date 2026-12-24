@@ -38,11 +38,14 @@ def snapshot(connection, card_parents=None):
             yield dict(zip(keys, row))
 
     records, deleted = {}, set()
-    for row in rows("""SELECT id,favorite,title,author,platform,external_id,kind,body,description,article,
+    for row in rows("""SELECT id,creator_id,favorite,bookmark_explicit,read_at,ignored,cloud_monitor,
+                              EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share') AS shared,
+                              EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor') AS monitored,title,author,platform,external_id,kind,body,description,article,
                               coalesce((SELECT min(stamp) FROM (
                                 SELECT created AS stamp FROM sources WHERE content_id=contents.id AND kind='share'
                                 UNION ALL SELECT favorited_at WHERE favorite=1)),discovered) AS recent
-                       FROM contents WHERE favorite=1 OR EXISTS (
+                       FROM contents WHERE cloud_member=1 OR (favorite=1 AND creator_id IS NULL AND NOT EXISTS(
+        SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor')) OR EXISTS (
                            SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share')"""):
         article = json.loads(row.pop("article") or "{}")
         row["paragraphs"] = [

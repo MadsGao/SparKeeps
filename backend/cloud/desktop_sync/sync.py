@@ -39,6 +39,7 @@ class Desktop(BaseDesktop):
         before = set(self.rows)
         super().capture()
         if self.native():
+            light.capture_bookmarks(self)
             light.capture_new(self, self.rows.keys() - before)
             light.capture_manuscripts(self)
 

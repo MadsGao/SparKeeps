@@ -145,7 +145,7 @@ class Native(unittest.TestCase):
             meta = b.db.execute("SELECT body FROM light_docs").fetchone()
             self.assertEqual(json.loads(meta[0])["polished"], text)
             self.assertNotIn("NO_UPLOAD", str((api.ops, api.events)))
-        self.assertEqual(b.db.execute("SELECT title FROM contents WHERE favorite=1").fetchone()[0], "文章")
+        self.assertEqual(b.db.execute("SELECT title FROM contents WHERE cloud_member=1 AND favorite=0").fetchone()[0], "文章")
         a.remove("post:x", [])
         a.sync(api)
         a.sync(api)

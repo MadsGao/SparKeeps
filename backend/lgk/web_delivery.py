@@ -4,6 +4,7 @@ import json
 import sqlite3
 import logging
 import time
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -26,6 +27,8 @@ def setup(conn):
         conn.execute("""CREATE TABLE IF NOT EXISTS delivery_resaves(
             cid TEXT PRIMARY KEY REFERENCES contents(id) ON DELETE CASCADE,
             delivery TEXT NOT NULL REFERENCES web_delivery(id) ON DELETE CASCADE)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS capture_public(
+            id TEXT PRIMARY KEY, epoch TEXT NOT NULL, body TEXT NOT NULL, attempted REAL)""")
         if not delivery_guard.installed(conn):
             delivery_guard.install(conn)
         delivery_guard.sweep(conn)
@@ -41,7 +44,7 @@ def enrich(client):
         (SELECT json_extract(body,'$.summary') FROM analyses WHERE content_id=c.id AND agent_id IS NULL
          AND kind='full' AND json_valid(body) ORDER BY created DESC LIMIT 1) AS summary
         FROM web_delivery w JOIN contents c ON c.id=w.cid WHERE w.epoch=? AND w.receipt IS NOT NULL
-        AND c.link_pending=0 AND c.favorite=1 AND w.phase!='removed'""", (client.epoch,)):
+        AND c.link_pending=0 AND c.cloud_member=1 AND w.phase!='removed'""", (client.epoch,)):
         row = client.rows.get('post:'+r['id'])
         if not row or not row['local'] or row['error']:
             continue
@@ -184,16 +187,20 @@ def restore_sources(client, profile):
         return
     conn=client.db
     with conn:
+        if 'metadata' in status:
+            restore_public(client, status['metadata'])
         conn.execute("""DELETE FROM sources WHERE id LIKE 'web:%' AND content_id IN
-            (SELECT id FROM contents WHERE favorite=0)""")
+            (SELECT id FROM contents WHERE cloud_member=0)""")
         for identity in status['completed']:
+            if identity in status.get('metadata', {}):
+                continue
             key=client.ids.get(identity)
             if not key or not key.startswith('post:') or not client.rows[key]['local']:
                 continue
             cid=key[5:]
             record=conn.execute("""SELECT c.url,c.discovered,coalesce(d.pending,d.body)
                 FROM contents c LEFT JOIN light_docs d ON d.k='meta:'||c.external_id
-                WHERE c.id=? AND c.external_id=? AND c.favorite=1""",(cid,identity)).fetchone()
+                WHERE c.id=? AND c.external_id=? AND c.cloud_member=1""",(cid,identity)).fetchone()
             if not record:
                 continue
             url,created,raw=record
@@ -204,6 +211,97 @@ def restore_sources(client, profile):
                          ('web:'+identity,cid,meta.get('savedAt') or created))
             conn.execute("""UPDATE contents SET kind=coalesce(?,kind),description=coalesce(?,description)
                             WHERE id=? AND kind IN ('text','video')""",(kind,meta.get('summary'),cid))
+
+
+def public_image(value):
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if parsed.scheme == 'https' and parsed.netloc == parsed.hostname and not any(c.isspace() for c in value):
+        return value
+    return None
+
+
+def project_public(conn, cid, meta, *, old_url=None):
+    current = conn.execute("SELECT url,kind FROM contents WHERE id=? AND cloud_member=1", (cid,)).fetchone()
+    if not current or current['url'] not in {meta['url'], old_url}:
+        return
+    platform = 'xhs' if meta['platform'] == 'xiaohongshu' else meta['platform']
+    is_video = meta['url'].startswith(
+        ('https://www.bilibili.com/video/', 'https://youtu.be/', 'https://www.douyin.com/video/'))
+    conn.execute("""UPDATE contents SET url=?,
+        title=coalesce(nullif(title,''), nullif(?,''),title),
+        author=coalesce(nullif(author,''),nullif(?,''),author),
+        description=coalesce(nullif(description,''),nullif(?,''),description),
+        cover=coalesce(nullif(cover,''),?),
+        author_avatar=coalesce(nullif(author_avatar,''),?),
+        platform=CASE WHEN platform='cloud' AND NOT EXISTS(
+            SELECT 1 FROM contents existing WHERE existing.platform=? AND existing.external_id=contents.external_id
+        ) THEN ? ELSE platform END,
+        kind=CASE WHEN kind='text' AND ? THEN 'video' ELSE kind END
+        WHERE id=?""",
+        (meta['url'], meta['title'], meta['author'], meta['description'], public_image(meta['cover']),
+         public_image(meta['avatar']), platform, platform, is_video, cid))
+    library.reindex(conn, cid)
+
+
+def restore_public(client, metadata):
+    conn = client.db
+    conn.execute("DELETE FROM capture_public WHERE epoch<>?", (client.epoch,))
+    # Pull reconciliation is authoritative. Delete projections for removed or merged IDs.
+    for entity, in conn.execute("SELECT id FROM capture_public").fetchall():
+        if entity not in metadata:
+            conn.execute("DELETE FROM capture_public WHERE id=?", (entity,))
+    for identity, meta in metadata.items():
+        old = conn.execute("SELECT body FROM capture_public WHERE id=?", (identity,)).fetchone()
+        if meta['kind'] == 'item':
+            key = client.ids.get(identity)
+            if not key or not key.startswith('post:') or not client.rows[key]['local']:
+                continue
+            if old and json.loads(old[0]) == meta:
+                continue
+            old_url = json.loads(old[0])['url'] if old else None
+            project_public(conn, key[5:], meta, old_url=old_url)
+        elif not conn.execute("SELECT 1 FROM light_docs WHERE k=? AND body IS NOT NULL",
+                              ('creator:' + identity,)).fetchone():
+            continue
+        payload = db.pack(meta)
+        conn.execute("""INSERT INTO capture_public(id,epoch,body) VALUES(?,?,?)
+            ON CONFLICT(id) DO UPDATE SET body=excluded.body,
+            attempted=CASE WHEN capture_public.body=excluded.body THEN capture_public.attempted END""",
+            (identity, client.epoch, payload))
+
+
+def retry_public(profile, resolver=None):
+    """Use the desktop connection for a bounded fallback without touching paid jobs."""
+    from . import cloud_host as host
+    from .public_meta import resolve
+
+    with host.lock, closing(profile.open()) as conn, conn:
+        if profile is not host.active or not host.options.automatic(profile):
+            return
+        job = conn.execute("""SELECT id,epoch,body FROM capture_public
+            WHERE json_extract(body,'$.metadataStatus')='fallback'
+              AND (attempted IS NULL OR attempted<?)
+            ORDER BY attempted,id LIMIT 1""", (time.time() - 86400,)).fetchone()
+        if not job:
+            return
+        conn.execute("UPDATE capture_public SET attempted=? WHERE id=?", (time.time(), job['id']))
+    original = json.loads(job['body'])
+    try:
+        result = (resolver or resolve)(original['url'])
+    except (ValueError, OSError):
+        return
+    if not any(result[field] for field in ('title', 'author', 'cover', 'avatar', 'description')) and (
+        result['url'],result['kind']) == (original['url'],original['kind']):
+        return
+    with host.lock:
+        if profile is not host.active:
+            return
+        profile.api.request('POST', 'deliveries', json=dict(
+            action='complete', id=job['id'], epoch=job['epoch'], lib=profile.library,
+            url=original['url'], metadata=result), timeout=5)
+        host.dirty.set()
 
 
 def authorize_job(profile,cid,job_id=None):

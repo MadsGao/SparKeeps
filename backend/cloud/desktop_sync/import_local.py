@@ -17,7 +17,8 @@ from .core import Rejected, encode, mapping, safe
 # Same membership and earliest save as desktop library.list_contents(view="saved").
 # Keep the aggregate selector separate so collection audits never select text.
 SAVED_ROWS = """
-    SELECT id, (favorite=1 OR EXISTS(
+    SELECT id, ((favorite=1 AND creator_id IS NULL AND NOT EXISTS(
+        SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor')) OR EXISTS(
         SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share')) AS saved,
         EXISTS(SELECT 1 FROM ideas WHERE content_id=contents.id AND deleted IS NULL) AS linked,
         coalesce((SELECT min(stamp) FROM (
@@ -25,6 +26,10 @@ SAVED_ROWS = """
             UNION ALL SELECT favorited_at WHERE favorite=1)),discovered) AS recent
     FROM contents
 """
+
+
+class FullSnapshot(tuple):
+    """Only produced after exhausting all three queries in a single read transaction."""
 
 
 def source_rows(path):
@@ -40,7 +45,9 @@ def source_rows(path):
             dict(r)
             for r in db.execute(f"""
           WITH scope AS ({SAVED_ROWS})
-          SELECT c.id,c.title,s.saved,s.recent,
+          SELECT c.id,c.title,c.creator_id,c.favorite,c.read_at,c.ignored,
+                 EXISTS(SELECT 1 FROM sources WHERE content_id=c.id AND kind='share') AS shared,
+                 EXISTS(SELECT 1 FROM sources WHERE content_id=c.id AND kind='monitor') AS monitored,s.saved,s.recent,
                  CASE WHEN s.saved THEN coalesce(nullif(c.body,''),c.description,'') ELSE '' END AS text
           FROM contents c JOIN scope s ON c.id=s.id
           WHERE s.saved OR s.linked ORDER BY c.id""")
@@ -57,7 +64,7 @@ def source_rows(path):
             for r in db.execute("""
           SELECT id,idea_id,text,created FROM idea_comments ORDER BY id""")
         ]
-        return sources, ideas, replies
+        return FullSnapshot((sources,ideas,replies))
 
 
 def eligible(body):
@@ -118,6 +125,11 @@ def plan(profile, client, source, me):
         if not title or not eligible(title):
             title = "未命名收藏" if item["saved"] else "关联来源"
         body = dict(title=title, text=text)
+        if item["saved"]:
+            body.update(favorite=bool(item["favorite"]),readAt=item["read_at"],ignored=bool(item["ignored"]),
+                        origins=(["share"] if item["shared"] else []) + (["monitor"] if item["monitored"] else []))
+            if item.get("creator_id"):
+                body["feedId"]=identity("feed:"+item["id"])
         if not item["saved"]:
             body["sourceOnly"] = True
             body["title"] = " ".join(title.split())[:160] if "data:" not in title.lower() else "关联来源"

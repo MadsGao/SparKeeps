@@ -53,3 +53,12 @@ def install(host, data):
     install_import(host, data, execute)
     light.install(host, data, execute)
     assets.install(host, data, execute, data)
+
+    from . import recovery
+    recovery.install(host,data)
+    from . import history
+    history.install(host,data)
+    from . import profile
+    profile.install(host)
+    from . import history_review
+    history_review.install(host,data)

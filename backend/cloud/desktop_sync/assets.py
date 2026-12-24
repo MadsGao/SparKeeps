@@ -154,7 +154,7 @@ def decorate(client, profile, info):
     return info
 
 
-def collect(client, data, root, can_pause):
+def collect(client, data, root, can_pause, *, native_path=None):
     from .codec import encode_asset
 
     db = client.db
@@ -166,10 +166,17 @@ def collect(client, data, root, can_pause):
         )
     }
     pictures, pauses, cache = {}, {}, {}
+    path=native_path or data/"library.sqlite3"
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as source:
+        expected={cid for cid, in source.execute("SELECT id FROM contents WHERE kind='video' OR coalesce(cover,'')!=''")}
     counts = dict(covers=0, authorAvatars=0, creatorAvatars=0, missing=0)
-    for kind, cid, avatars, paused in asset_source.rows(data / "library.sqlite3"):
+    for kind, cid, avatars, paused in asset_source.rows(path):
         source = ("post" if kind == "item" else kind) + ":" + cid
         identity = str(uuid5(UUID(client.lib), "stage5-import:" + client.account + ":" + source))
+        if native_path and kind=="item":
+            obj=client.rows.get(source)
+            if not obj or not obj.get("native_detail"):continue
+            identity=obj["id"]
         key = kind + ":" + identity
         if kind == "item":
             row = client.rows.get(client.ids.get(identity))
@@ -206,7 +213,8 @@ def collect(client, data, root, can_pause):
                     counts[count] += 1
                     break
             else:
-                counts["missing"] += 1
+                if (suffix=="Cover" and cid in expected) or (suffix=="Avatar" and any(keys)):
+                    counts["missing"] += 1
     return pictures, pauses, counts
 
 

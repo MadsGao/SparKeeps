@@ -58,7 +58,7 @@ function renderTodayBar() {
     } else {
       renderTop(`<div class="crumb"><b>内容库</b></div>${reading}${filters}`);
       $("#topbar .top-right").insertAdjacentHTML("afterbegin", `<div class="feed-actions">${layout}
-        <div class="feed-creators"><button class="btn sm" onclick="openCreators()">${ic("users")}博主 <span class="muted"></span></button></div></div>`);
+        <div class="feed-creators"><button class="btn sm" onclick="if (Light.cloudMode) location.hash='#/creators'; else openCreators()">${ic("users")}博主 <span class="muted"></span></button></div></div>`);
     }
   }
   $(".feed-view-switch", host).dataset.view = feedState.history ? "history" : "pending";
@@ -92,7 +92,7 @@ function renderTodayBar() {
   }
   const creators = $(".feed-creators");
   if (creators) {
-    $("span", creators).textContent = D.creators.length;
+    $("span", creators).textContent = Light.creatorCount;
     creators.style.setProperty("--creators-width", $("button", creators).offsetWidth + 8 + "px");
     creators.classList.toggle("collapsed", feedState.history);
     creators.inert = feedState.history;
