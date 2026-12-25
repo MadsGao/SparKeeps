@@ -28,6 +28,9 @@ current = ContextVar("video_transfer", default=None)
 
 
 def setting(conn, key, default):
+    from . import cloud_host
+    if cloud_host.current.get() and key in db.DEVICE_KEYS:
+        return db.setting(key,default)
     row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     return json.loads(row[0]) if row else default
 
@@ -491,6 +494,8 @@ class Transfer:
             raise jobs.JobError("MEDIA_UNAVAILABLE", "平台媒体暂不可访问。") from exc
 
     def checkpoint(self):
+        if self.resumable and jobs.paused():
+            raise jobs.JobError("VIDEO_YIELD", "更新后继续下载")
         row = db.one("SELECT state,payload,error_code FROM jobs WHERE id=?", (self.jid,))
         if not row or row["state"] != "running":
             raise jobs.JobError((row or {}).get("error_code") or "CANCELLED", "下载已停止。")

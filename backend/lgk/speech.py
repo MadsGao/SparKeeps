@@ -288,7 +288,7 @@ async def install(job_id, payload):
             raise jobs.JobError("ASR_RECHECK", "模型文件已变化，请重新检测后确认下载。")
         # Do not let auto-detection adopt newly downloaded weights before the sample passes.
         unverified = db.setting("asr_unverified_models") or []
-        with db.connect(write=True) as connection:
+        with db.device(write=True) as connection:
             db.set_value(connection, "asr_unverified_models", list(dict.fromkeys([*unverified, name])))
         try:
             await asyncio.to_thread(download, name, lambda step: jobs.progress(job_id, step))
@@ -308,10 +308,10 @@ async def install(job_id, payload):
         raise jobs.JobError("ASR_SELF_TEST", "样片未识别出预期关键词，请重试或更换模型。")
     if activate:
         unverified = db.setting("asr_unverified_models") or []
-        with db.connect(write=True) as connection:
+        with db.device(write=True) as connection:
             db.set_value(connection, "asr_model", name)
             db.set_value(connection, "asr_unverified_models", [model for model in unverified if model != name])
-            jobs.wake(connection, "ASR_NOT_CONFIGURED")
+        resume_ready()
     return {"model": name, "segments": segments}
 
 

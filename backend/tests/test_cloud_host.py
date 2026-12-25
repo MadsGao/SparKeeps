@@ -15,6 +15,10 @@ from lgk import app, cloud_host as host, db, jobs
 @pytest.fixture
 def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DATA", tmp_path)
+    monkeypatch.setattr(jobs, "_executing", set())
+    monkeypatch.setattr(jobs, "_claims_in_progress", 0)
+    monkeypatch.setattr(jobs, "_writers", 0)
+    monkeypatch.setattr(jobs, "_update_pause_until", 0)
     monkeypatch.setattr(host, "active", None)
     monkeypatch.setattr(host, "signed_in", None)
     store = {}

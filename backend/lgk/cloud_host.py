@@ -290,15 +290,20 @@ def enable(body: Enable):
 @router.post("/logout")
 def logout():
     global active, signed_in
+    expected = signed_in
     with lock:
+        if expected is not signed_in or (current.get() and current.get() is not active):
+            raise HTTPException(409,"账号已切换，请刷新。")
         profile = signed_in
         active = signed_in = None
         dirty.clear()
         if not profile:
             return {"revoked": False}
         cleared = forget()
+        if profile.api is None:
+            return {"revoked": False,"cleared":cleared}
         try:
-            profile.api.request("POST", "auth/logout")
+            profile.api.request("POST", "auth/logout", timeout=2)
             revoked = True
         except httpx.HTTPStatusError as exc:
             revoked = exc.response.status_code == 401
@@ -373,7 +378,8 @@ def invalidate(error):
 
 @router.post("/sync")
 def sync():
-    with lock:
+    from . import jobs
+    with jobs.transaction(), lock:
         profile = require_profile()
         dirty.clear()
         try:
@@ -402,6 +408,8 @@ def sync():
                 if getattr(profile.api, 'deliveries_supported',False):
                     restore_sources(client,profile)
                 profile.api.me()
+                from .account_cache import repair_missing
+                repair_missing(profile, client, db.DATA)
                 options.finished(conn,result)
                 profile.offline = False
                 return {"pending": result}
@@ -447,6 +455,31 @@ class Decision(BaseModel):
     version: str | None = None
 
 
+class RecoveryConfirmation(BaseModel):
+    accountId: str
+    epoch: str
+    confirm: bool
+
+
+@router.post("/objects/{key}/recover")
+def recover_deleted_object(key: str, body: RecoveryConfirmation):
+    with lock:
+        profile = require_profile()
+        if body.accountId != profile.account or not body.confirm:
+            raise HTTPException(409, "请确认恢复范围及当前账户。")
+        sync()
+        with closing(profile.open()) as conn:
+            client = Desktop(conn, profile.account, profile.library)
+            if client.epoch != body.epoch:
+                raise HTTPException(409, "云端资料范围已变化。")
+            try:
+                identities = client.restore_deleted(key)
+            except ValueError:
+                raise HTTPException(409, "删除尚未确认或关联已变化，恢复凭据仍保留。") from None
+        dirty.set()
+        return {"pending": True, "identities": identities}
+
+
 @router.get("/deletions")
 def deletions():
     with lock, closing(require_profile().open()) as conn:
@@ -478,6 +511,9 @@ async def pump():
     tick = 0
     while True:
         await asyncio.sleep(1)
+        from . import jobs
+        if jobs.paused():
+            continue
         tick += 1
         if not signed_in and tick % 30 == 0 and marker().is_file():
             await asyncio.to_thread(restore)

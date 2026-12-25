@@ -51,7 +51,17 @@ def local_image(folder, key):
 
 
 def local_cover(content_id):
-    return local_image("covers", content_id)
+    image = local_image("covers", content_id)
+    if not image:
+        return None
+    from . import cloud_host, account_cache
+    if cloud_host.current.get() and (slot := account_cache.binding(content_id)):
+        try:
+            if slot["digest"] != sha256(image[0].read_bytes()).hexdigest():
+                return None
+        except OSError:
+            return None
+    return image
 
 
 def avatar_key(url):
@@ -64,6 +74,9 @@ def cached_avatar_url(url):
 
 
 def with_local_images(content):
+    from . import cloud_host, account_cache
+    if cloud_host.current.get() and account_cache.binding(content["id"]):
+        content["cover"] = None
     if local_cover(content["id"]):
         content["cover"] = f"/api/v1/contents/{content['id']}/cover"
     if content["platform"] == "xhs" and content["kind"] == "image":
@@ -128,6 +141,8 @@ async def fetch(job_id, payload):
     content = db.one("SELECT * FROM contents WHERE id=?", (payload["id"],))
     if not content:
         return
+    from . import media_identity, cloud_host
+    content = media_identity.resolve(content)
     key, platform = content["id"], content["platform"]
     if payload.get("avatar"):
         post = await platforms.douyin_page(content["url"], content["external_id"])
@@ -140,6 +155,22 @@ async def fetch(job_id, payload):
         return
     if local_cover(key):
         return
+    if cloud_host.current.get():
+        if payload.get("authorized_missing") and (job := db.one(
+            "SELECT attempts FROM jobs WHERE id=?", (job_id,)
+        )) and job["attempts"] > 3:
+            raise jobs.JobError("COVER_UNAVAILABLE", "已达到封面自动补抓次数。")
+        import asyncio
+        from .account_cache import restore
+        if await asyncio.to_thread(restore,key):
+            return
+        from .account_cache import confirm_missing
+        if not await asyncio.to_thread(confirm_missing, key):
+            if await asyncio.to_thread(restore, key) or local_cover(key):
+                return
+            raise jobs.JobError("COVER_PRIVATE", "封面来源需重新确认。", wait=True)
+        if platform not in platforms.DOMAINS:
+            raise jobs.JobError("COVER_SOURCE","请先核对原帖地址。",wait=True)
     jobs.progress(job_id, "缓存封面")
     domains = {"youtube": "ytimg.com", "bilibili": "hdslb.com", "xhs": "xhscdn.com", "x": "twimg.com"}
     referer = "https://www." + platforms.DOMAINS[platform][0] + "/"

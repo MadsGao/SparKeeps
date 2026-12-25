@@ -74,7 +74,7 @@ def enqueue(connection, kind, payload, dedupe=None):
 
 
 def submit(kind, payload, dedupe=None):
-    with db.connect(write=True) as connection:
+    with db.connect(write=True, enqueue=True) as connection:
         return enqueue(connection, kind, payload, dedupe)
 
 
@@ -114,11 +114,78 @@ _update_pause_until = 0.0
 _restart_ticket = None
 
 
+_draining = False
+_reason = ""
+_writers = 0
+
+
+def paused():
+    return _draining or time.monotonic() < _update_pause_until
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def transaction(*, enqueue=False):
+    global _writers
+    from fastapi import HTTPException
+    with _restart_lock:
+        if not enqueue and time.monotonic() < _update_pause_until:
+            raise HTTPException(409, "正在准备更新，取消更新或等待 30 秒后再保存。")
+        _writers += 1
+    try:
+        yield
+    finally:
+        with _restart_lock:
+            _writers -= 1
+
+
+async def drain():
+    global _draining
+    with _restart_lock:
+        if paused():
+            return dict(ready=False, ticket=None, reason="已有更新检查，取消更新或等待 30 秒后重试。")
+        _draining = True
+    try:
+        for _ in range(6):
+            ticket = await asyncio.to_thread(reserve_desktop_restart)
+            if ticket or _reason not in ("claim", "worker", "writer", "sync"):
+                break
+            await asyncio.sleep(.06)
+        reason = {
+            "claim": "任务领取尚未结束",
+            "worker": "后台任务正在执行，正在等待安全停止点",
+            "writer": "资料正在写入",
+            "sync": "正在保存账户同步进度",
+            "running": "有未结束的任务记录，请重新打开应用恢复任务",
+            "database": "暂时无法检查资料库",
+            "reserved": "上次更新检查仍有效，最多等待 30 秒",
+        }.get(_reason, "暂时无法确认更新状态")
+        return dict(ready=bool(ticket), ticket=ticket, reason=None if ticket else reason + "。任务已恢复，可再次点击「重启并更新」。")
+    finally:
+        _draining = False
+
+
 def reserve_desktop_restart():
+    from . import cloud_host
+    global _reason
+    if not cloud_host.lock.acquire(blocking=False):
+        _reason = "sync"
+        return None
+    try:
+        return _reserve()
+    finally:
+        cloud_host.lock.release()
+
+
+def _reserve():
+    global _reason
     from . import cloud_host
     global _update_pause_until, _restart_ticket
     with _restart_lock:
-        if _claims_in_progress or _executing or time.monotonic() < _update_pause_until:
+        if _claims_in_progress or _executing or _writers or time.monotonic() < _update_pause_until:
+            _reason = "writer" if _writers else "worker" if _executing else "claim" if _claims_in_progress else "reserved"
             return None
         paths = {db.DATA / "library.sqlite3"}
         for profile in (cloud_host.active, cloud_host.current.get()):
@@ -127,11 +194,14 @@ def reserve_desktop_restart():
         paths.update(path for path in _claimed_paths if path.parent == db.DATA)
         try:
             for path in paths:
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
+                with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
                     if conn.execute("SELECT 1 FROM jobs WHERE state='running' LIMIT 1").fetchone():
+                        _reason = "running"
                         return None
                 _claimed_paths.discard(path)
-        except sqlite3.Error:
+        except sqlite3.Error as error:
+            _reason = "writer" if getattr(error, "sqlite_errorcode", 0) & 255 in (5,6) else "database"
             return None
         _restart_ticket = db.uid()
         _update_pause_until = time.monotonic() + 30
@@ -158,7 +228,7 @@ def claim(kinds, *, worker=None):
     profile = cloud_host.current.get()
     # Never hold the gate while waiting on a cloud lock or a write transaction.
     with _restart_lock:
-        if time.monotonic() < _update_pause_until:
+        if paused():
             return None
         _claims_in_progress += 1
     try:
@@ -180,12 +250,20 @@ def _claim(kinds):
     if set(kinds) == {"video"}:
         order = "coalesce(json_extract(payload,'$.manual'),1) DESC,due,created"
     placeholders = ','.join('?' for _ in kinds)
+    # An idle worker does not need a writer lock. Recheck inside the atomic
+    # UPDATE so concurrent claims still have a single winner.
+    args = (time.time(), *kinds)
+    with db.connect() as connection:
+        if not connection.execute(
+            f"SELECT 1 FROM jobs WHERE state='queued' AND due<=? AND kind IN ({placeholders}) LIMIT 1", args
+        ).fetchone():
+            return None
     with db.connect(write=True) as connection:
         row = connection.execute(
             f"""UPDATE jobs SET state='running',attempts=attempts+1,error=NULL,error_code=NULL,step=NULL
                WHERE id=(SELECT id FROM jobs WHERE state='queued' AND due<=?
                    AND kind IN ({placeholders}) ORDER BY {order},rowid LIMIT 1)
-               RETURNING *""", (time.time(), *kinds)
+               RETURNING *""", args
         ).fetchone()
     return dict(row) if row else None
 
@@ -235,15 +313,17 @@ async def work(handlers, schedule=None, *, stop=None):
     worker = object()
     next_schedule = 0
     while (stop is None or not stop.is_set()) and (not profile or profile is cloud_host.active):
+        if paused():
+            await asyncio.sleep(.2)
+            continue
         if schedule and time.monotonic() >= next_schedule:
             try:
-                schedule()
+                await asyncio.to_thread(schedule)
             except Exception as exc:
                 logger.error("Scheduling failed (%s)", type(exc).__name__)
             next_schedule = time.monotonic() + 15
         # Do not block the event loop waiting for an in-flight cloud request.
-        job = (await asyncio.to_thread(claim, handlers, worker=worker)
-               if profile else claim(handlers, worker=worker))
+        job = await asyncio.to_thread(claim, handlers, worker=worker)
         if job is None:
             await asyncio.sleep(0.5)
             continue
@@ -277,6 +357,8 @@ async def _execute(handlers, job):
             await asyncio.to_thread(authorize_job,cloud_host.current.get(),payload['id'],job['id'])
         if cloud_host.current.get() and cloud_host.current.get() is not cloud_host.active:
             return
+        if paused() and job["kind"] in ("cover","gallery","monitor_detail"):
+            raise JobError("UPDATE_PAUSE","更新后继续")
         result = await handlers[job["kind"]](job["id"], payload)
     except JobError as exc:
         error_code, error = exc.code, exc.message
@@ -291,7 +373,7 @@ async def _execute(handlers, job):
                 state = "waiting"
         if exc.code == "DELIVERY_OFFLINE":
             state, delay = "queued", 10
-        if exc.code == "VIDEO_YIELD":
+        if exc.code in ("VIDEO_YIELD","UPDATE_PAUSE"):
             state = "queued"
         if exc.retry and job["attempts"] < 3:
             state, delay = "queued", 5 * 2 ** job["attempts"]
@@ -310,7 +392,7 @@ async def _execute(handlers, job):
                       attempts=CASE WHEN ? THEN attempts-1 ELSE attempts END
                WHERE id=? AND state='running'""",
             (state, error_code, error, db.pack(result), retry_due(connection, job, error_code, delay), account,
-             state == "waiting" or error_code in ("VIDEO_YIELD","DELIVERY_OFFLINE"), job["id"]),
+             state == "waiting" or error_code in ("VIDEO_YIELD","DELIVERY_OFFLINE","UPDATE_PAUSE"), job["id"]),
         )
         if state == "done" and cloud_host.current.get() and job["kind"] in {"analyze","brief","work_document"}:
             connection.execute("DELETE FROM delivery_calls WHERE job=?", (job["id"],))
@@ -327,6 +409,8 @@ def reset_interrupted():
             FROM monitor_runs r WHERE jobs.kind='monitor' AND jobs.state='running'
                 AND jobs.id=r.id AND r.error IS NULL""")
         connection.execute(
-            "UPDATE jobs SET state='queued',due=?,attempts=max(attempts-1,0) WHERE state='running'",
+            """UPDATE jobs SET state='queued',due=?,attempts=CASE
+                     WHEN kind='cover' AND json_extract(payload,'$.authorized_missing')=1
+                     THEN attempts ELSE max(attempts-1,0) END WHERE state='running'""",
             (time.time(),),
         )

@@ -197,7 +197,7 @@ async def tick():
     while True:
         if panels:
             try:
-                schedule()
+                await asyncio.to_thread(schedule)
             except Exception:
                 logging.getLogger(__name__).exception("Iris routine scheduling failed")
         await asyncio.sleep(5)

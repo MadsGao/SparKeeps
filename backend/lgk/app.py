@@ -4,7 +4,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -157,7 +157,14 @@ async def local_access(request: Request, call_next):
             return JSONResponse({"detail": "账户已切换，请刷新页面。", "code": "PROFILE_CHANGED"}, 409)
         token = cloud_host.current.set(profile)
         try:
-            response = await call_next(request)
+            if request.method not in ("GET","HEAD") and not path.startswith("/api/v1/desktop/"):
+                try:
+                    with jobs.transaction():
+                        response = await call_next(request)
+                except HTTPException as error:
+                    return JSONResponse({"detail":error.detail},error.status_code)
+            else:
+                response = await call_next(request)
         finally:
             cloud_host.current.reset(token)
         response.headers["Cache-Control"] = "no-store"

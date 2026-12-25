@@ -431,7 +431,8 @@ def get(content_id):
     row = db.one("SELECT * FROM contents WHERE id=?", (content_id,))
     if row is None:
         raise jobs.JobError("NOT_FOUND", "找不到这条素材。")
-    return row
+    from .media_identity import resolve
+    return resolve(row)
 
 
 def capture_status(content_id, receipt=None):
@@ -1018,7 +1019,10 @@ def repair_covers(limit=10):
 
 
 def schedule():
-    repair_covers()
+    from . import cloud_host
+    account = cloud_host.current.get()
+    if account is None:
+        repair_covers()
     now = time.time()
     with db.connect(write=True) as connection:
         for row in connection.execute(
@@ -1027,16 +1031,20 @@ def schedule():
                ORDER BY discovered DESC LIMIT 10"""
         ).fetchall():
             enqueue_content(connection, "gallery", row["id"])
+        # Account projections receive images via the scoped asset bridge.
+        # Never cascade platform requests while history is in transit.
+        cover_scope = """AND NOT EXISTS (SELECT 1 FROM sync_objects s WHERE s.key='post:'||contents.id
+            AND coalesce(json_extract(s.data,'$.native_detail'),0)=0)""" if account else ""
         for row in connection.execute(
-            """SELECT id FROM contents WHERE (kind='video' OR cover IS NOT NULL) AND historical=0 AND card_only=0
-               AND ignored=0 AND NOT EXISTS(SELECT 1 FROM jobs WHERE dedupe='cover:' || contents.id)
+            f"""SELECT id FROM contents WHERE (kind='video' OR cover IS NOT NULL) AND historical=0 AND card_only=0
+               AND ignored=0 {cover_scope} AND NOT EXISTS(SELECT 1 FROM jobs WHERE dedupe='cover:' || contents.id)
                ORDER BY discovered DESC LIMIT 25"""
         ).fetchall():
             enqueue_content(connection, "cover", row["id"])
         for row in connection.execute(
-            """SELECT contents.id FROM contents JOIN jobs ON jobs.dedupe='cover:' || contents.id
+            f"""SELECT contents.id FROM contents JOIN jobs ON jobs.dedupe='cover:' || contents.id
                WHERE platform='douyin' AND contents.kind='video' AND historical=0 AND ignored=0 AND card_only=0
-               AND author_avatar IS NULL AND jobs.state='done'
+               AND author_avatar IS NULL AND jobs.state='done' {cover_scope}
                AND NOT EXISTS(SELECT 1 FROM jobs AS a WHERE a.dedupe='avatar:' || contents.id)
                ORDER BY discovered DESC LIMIT 10"""
         ).fetchall():

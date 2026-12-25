@@ -196,6 +196,10 @@ function taskGroups() {
     if (job.state === "running" || job.state === "queued") groups[job.state].push(job);
     else if (prefs[job.id] !== "remove") {
       const ignored = prefs[job.id] === "ignore";
+      if (job.kind === "cover" && !ignored) {
+        groups.automatic.push(job);
+        continue;
+      }
       if (job.content_id && ["analyze","work_document"].includes(job.kind) && job.error_code?.startsWith("LLM_")) {
         const key = [job.content_id, job.error_code, ignored].join("/");
         const existing = ai.get(key);
@@ -239,7 +243,7 @@ function paintActiveJobs() {
   const empty = !count && !pending && !groups.automatic.length ? `<p class="task-empty">${groups.ignored.length ? "当前没有需要处理的任务" : groups.done.length ? "所有任务已完成" : "暂无任务"}</p>` : "";
   const html = empty + taskSection("attention","需要处理",groups.attention) +
     taskSection("running","正在处理",groups.running) + taskSection("queued","等待处理",groups.queued) +
-    taskSection("automatic","自动整理未完成",groups.automatic,true) +
+    taskSection("automatic","封面与自动整理未完成",groups.automatic,true) +
     taskSection("done","最近完成",groups.done,true) + taskSection("ignored","已忽略",groups.ignored,true);
   if (taskList.rendered === html) return;
   // Keep the moving rows mounted until the current disclosure settles.

@@ -230,7 +230,7 @@ async function prepareDesktopUpdate(attempt) {
   const started = Date.now();
   if (hasUnsavedDesktopUpdateNotes()) return desktopUpdateNoteWarning;
   try {
-    const { ready, ticket } = await request("/desktop/prepare-restart", "POST");
+    const { ready, ticket, reason } = await request("/desktop/prepare-restart", "POST");
     if (ready && ticket) desktopRestartTickets.set(attempt, ticket);
     if (Date.now() - started >= 15000) {
       await cancelDesktopUpdate(attempt);
@@ -241,9 +241,10 @@ async function prepareDesktopUpdate(attempt) {
       return desktopUpdateNoteWarning;
     }
     if (ready && !ticket) return "无法确认后台任务状态，请重试。";
-    if (!ready) return "后台任务正在执行。完成后请再次点击「重启并更新」。";
+    if (!ready) return reason || "后台任务正在执行。完成后请再次点击「重启并更新」。";
     return null;
-  } catch {
+  } catch (error) {
+    if (error.status === 401) return "请先登录灵感库，再重启并更新。";
     return "无法确认后台任务状态，请稍后重试。";
   }
 }

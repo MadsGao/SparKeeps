@@ -32,10 +32,11 @@ def pack(value):
 
 
 @contextmanager
-def connect(*, write=False):
+def connect(*, write=False, enqueue=False):
     from . import cloud_host
     profile = cloud_host.current.get()
-    with cloud_host.lock if profile and write else nullcontext():
+    from . import jobs
+    with (jobs.transaction(enqueue=enqueue) if write else nullcontext()), (cloud_host.lock if profile and write else nullcontext()):
         if profile:
             cloud_host.require_profile()
         connection = sqlite3.connect(profile.path if profile else DATA / "library.sqlite3", timeout=15)
@@ -63,6 +64,24 @@ def connect(*, write=False):
             connection.close()
 
 
+DEVICE_KEYS = frozenset(("playback_mode","auto_download","auto_transcribe",
+    "video_cache_days","clear_read_videos","cache_days","auto_transcribe_monitored",
+    "asr_model","asr_unverified_models"))
+
+
+@contextmanager
+def device(*,write=False):
+    # Device preferences live in the original settings table. Never change
+    # context for credentials or account data outside this explicit allowlist.
+    from . import cloud_host
+    token = cloud_host.current.set(None)
+    try:
+        with connect(write=write) as conn:
+            yield conn
+    finally:
+        cloud_host.current.reset(token)
+
+
 def initialize():
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     with connect() as connection:
@@ -72,11 +91,35 @@ def initialize():
     iris_index.refresh()
 
 
+def snapshot_before_upgrade(connection):
+    import tempfile
+    path = Path(connection.execute("PRAGMA database_list").fetchone()[2])
+    if not path.is_file() or not connection.execute("SELECT 1 FROM migrations LIMIT 1").fetchone():
+        return
+    folder = path.parent/"backups"
+    folder.mkdir(mode=0o700,exist_ok=True)
+    target = folder/(path.name+".before-036")
+    if target.exists():
+        with closing(sqlite3.connect(target.as_uri()+"?mode=ro",uri=True)) as check:
+            if check.execute("PRAGMA quick_check").fetchone()[0]!="ok" or not check.execute("SELECT 1 FROM migrations LIMIT 1").fetchone():
+                raise RuntimeError("升级备份不可用")
+        return
+    with tempfile.NamedTemporaryFile(dir=folder,delete_on_close=False) as temp:
+        temp.close()
+        with closing(sqlite3.connect(temp.name)) as copy:
+            connection.backup(copy)
+            if copy.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
+                raise RuntimeError("升级备份未通过校验")
+        os.link(temp.name,target)
+
+
 def migrate(connection):
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute(
         "CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)"
     )
+    if not connection.execute("SELECT 1 FROM migrations WHERE name='036_recovery.sql'").fetchone():
+        snapshot_before_upgrade(connection)
     for migration in sorted(Path(__file__).with_name("migrations").glob("*.sql")):
         if connection.execute(
             "SELECT 1 FROM migrations WHERE name=?", (migration.name,)
@@ -111,7 +154,11 @@ def one(sql, parameters=()):
 
 
 def setting(key, default=None):
-    row = one("SELECT value FROM settings WHERE key=?", (key,))
+    if key in DEVICE_KEYS:
+        with device() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    else:
+        row = one("SELECT value FROM settings WHERE key=?", (key,))
     return json.loads(row["value"]) if row else default
 
 

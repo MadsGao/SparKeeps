@@ -5,6 +5,7 @@ import json
 
 import re
 import time
+from contextlib import nullcontext
 from uuid import uuid4, uuid5, UUID
 
 
@@ -310,6 +311,11 @@ class Desktop:
     def _remove(self, key, confirmed):
         if sorted(confirmed) != self.dependents(key):
             raise ValueError("confirm dependents")
+        self.db.execute("CREATE TABLE IF NOT EXISTS sync_recovery(root TEXT PRIMARY KEY, epoch TEXT, payload TEXT)")
+        members = [self.rows[k] for k in [*confirmed, key]]
+        if self.epoch and all(row["base"] is not None and not row["flight"] and not row["remote"]
+                              and not row["error"] for row in members):
+            self.db.execute("INSERT OR REPLACE INTO sync_recovery VALUES(?,?,?)", (key, self.epoch, encode(members)))
         for k in [*confirmed, key]:
             r = self.rows[k]
             r["delete_group"] = key
@@ -317,6 +323,58 @@ class Desktop:
             r["local"] = None
             self.project(r)
             self.put(r)
+
+    def restore_deleted(self, key, *, project=True):
+        """Explicitly copy a confirmed deletion with fresh cloud identities."""
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_recovery'").fetchone():
+            raise ValueError("missing recovery receipt")
+        saved = self.db.execute("SELECT epoch,payload FROM sync_recovery WHERE root=?", (key,)).fetchone()
+        if not saved or saved[0] != self.epoch:
+            raise ValueError("recovery scope changed")
+        records = json.loads(saved[1])
+        keys = {row["key"] for row in records}
+        for previous in records:
+            row = self.rows.get(previous["key"])
+            if (not row or row["id"] != previous["id"] or row["rev"] == "0"
+                    or row["local"] is not None or row["base"] is not None
+                    or any(row.get(field) for field in ("flight", "remote", "error", "delete_group"))
+                    or previous["local"] is None or not safe(previous["local"])):
+                raise ValueError("deletion is not confirmed")
+            for field in ("parent", "target"):
+                parent = previous[field]
+                if parent and parent not in keys and not (self.rows.get(parent) or {}).get("local"):
+                    raise ValueError("association changed")
+            if any(other["local"] is not None and other["key"] not in keys
+                   and row["key"] in (other["parent"], other["target"]) for other in self.rows.values()):
+                raise ValueError("association changed")
+        with (nullcontext() if self.db.in_transaction else self.db):
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            for previous in records:
+                old = self.rows.pop(previous["key"])
+                self.db.execute("DELETE FROM sync_objects WHERE key=?", (old["key"],))
+                old["key"] = "retired:" + old["id"]
+                self.rows[old["key"]] = old
+                self.ids[old["id"]] = old["key"]
+                self.put(old)
+            for previous in records:
+                restored = self.new(previous["key"], previous["kind"], parent=previous["parent"], target=previous["target"])
+                restored.update(local=previous["local"], recent=previous["recent"])
+                for field in ("quote", "anchor", "native_detail", "import_link"):
+                    if field in previous:
+                        restored[field] = previous[field]
+                self.put(restored)
+            if project:
+                for previous in sorted(records, key=lambda row: row["kind"] != "item"):
+                    self.project(self.rows[previous["key"]])
+                    self.put(self.rows[previous["key"]])
+            identities = {previous["id"]: self.rows[previous["key"]]["id"] for previous in records}
+            self.restore_extensions(identities)
+            self.db.execute("DELETE FROM sync_recovery WHERE root=?", (key,))
+        return identities
+
+    def restore_extensions(self, identities):
+        """Extension-aware clients restore their own records in the same transaction."""
 
     def anchor_link(self, r):
         parent = self.rows[r["parent"]]

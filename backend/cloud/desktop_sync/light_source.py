@@ -134,10 +134,12 @@ def compact(data):
     return out
 
 
-def collect(client, path, *, native=False, problems=None):
+def collect(client, path, *, native=False, problems=None, selection=None):
     if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
         raise ValueError("invalid snapshot")
     docs, aliases, replies = {}, {}, {}
+    if selection is not None and not any(selection.values()):
+        return docs, aliases, replies
 
     def uid(key):
         return str(uuid5(UUID(client.lib), "stage5-import:" + client.account + ":" + key))
@@ -156,7 +158,17 @@ def collect(client, path, *, native=False, problems=None):
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        for row in db.execute("SELECT id,platform,name,url FROM creators ORDER BY id"):
+        def selected(kind, column):
+            if selection is None:
+                return "", ()
+            keys = sorted(selection[kind])
+            return " AND " + column + " IN (" + ",".join("?" for _ in keys) + ")", keys
+
+        creator_filter, creator_keys = selected("creator", "id")
+        work_filter, work_keys = selected("work", "c.id")
+        idea_filter, idea_keys = selected("idea", "id")
+        reply_filter, reply_keys = selected("reply", "c.id")
+        for row in db.execute("SELECT id,platform,name,url FROM creators WHERE 1=1" + creator_filter + " ORDER BY id", creator_keys):
             creator = compact(
                 dict(
                     platform=clean(row["platform"], 64, True),
@@ -175,7 +187,7 @@ def collect(client, path, *, native=False, problems=None):
                  FROM analyses WHERE content_id=c.id AND agent_id IS NULL AND kind='full' ORDER BY created DESC LIMIT 1) AS analysis,
              (SELECT segments FROM transcripts WHERE content_id=c.id AND kind='full') AS transcript,
              (SELECT segments FROM polished WHERE content_id=c.id) AS polished
-            FROM contents c JOIN scope s ON c.id=s.id WHERE s.saved OR s.linked OR c.creator_id IS NOT NULL ORDER BY c.id"""):
+            FROM contents c JOIN scope s ON c.id=s.id WHERE (s.saved OR s.linked OR c.creator_id IS NOT NULL) {work_filter} ORDER BY c.id""", work_keys):
             cid = r["id"]
             analysis = json.loads(r["analysis"] or "{}")
             summary = analysis.get("summary") if isinstance(analysis.get("summary"), str) else r["brief"]
@@ -189,7 +201,9 @@ def collect(client, path, *, native=False, problems=None):
             creator = uid("creator:" + str(r["creator_id"]))
             if (
                 r["subscription_verified"]
-                and "creator:" + creator in docs
+                and ("creator:" + creator in docs or client.db.execute(
+                    "SELECT 1 FROM light_docs WHERE k=? AND body IS NOT NULL AND body!='null'",
+                    ("creator:"+creator,)).fetchone())
                 and not db.execute(
                     "SELECT 1 FROM hidden_subscription_posts WHERE content_id=?", (cid,)
                 ).fetchone()
@@ -223,7 +237,7 @@ def collect(client, path, *, native=False, problems=None):
                     problems.append(dict(id=obj["id"],title=clean(r["title"],256,True) or "未命名作品",reason=str(exc)))
         if native:
             return docs,{},{}
-        for r in db.execute("SELECT id,created,anchor FROM ideas WHERE deleted IS NULL ORDER BY id"):
+        for r in db.execute("SELECT id,created,anchor FROM ideas WHERE deleted IS NULL" + idea_filter + " ORDER BY id", idea_keys):
             for prefix in ("card:", "comment:", "link:"):
                 obj = find(prefix + r["id"])
                 if not obj:
@@ -234,7 +248,7 @@ def collect(client, path, *, native=False, problems=None):
                 if prefix == "card:":
                     aliases["ideas:" + r["id"]] = "ideas:" + obj["key"][5:]
         for r in db.execute("""SELECT c.id,c.idea_id,c.created,c.text,i.kind FROM idea_comments c
-                JOIN ideas i ON i.id=c.idea_id WHERE i.deleted IS NULL ORDER BY c.id"""):
+                JOIN ideas i ON i.id=c.idea_id WHERE i.deleted IS NULL""" + reply_filter + " ORDER BY c.id", reply_keys):
             rid = uid("reply:" + r["id"])
             meta = dict(createdAt=timestamp(r["created"]))
             if r["kind"] == "highlight":

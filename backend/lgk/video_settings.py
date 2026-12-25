@@ -25,7 +25,7 @@ class VideoSettings(BaseModel):
 
 
 def preferences(changes: VideoSettings | None = None):
-    with db.connect(write=changes is not None) as connection:
+    with db.device(write=changes is not None) as connection:
         keys = (*VideoSettings.model_fields, "cache_days")
         values = {key: json.loads(value) for key, value in connection.execute(
             f"SELECT key,value FROM settings WHERE key IN ({','.join('?' for _ in keys)})", keys

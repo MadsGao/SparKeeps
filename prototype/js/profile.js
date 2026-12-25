@@ -132,7 +132,14 @@ window.SparkProfile=(()=>{
   if(key==='resolve'&&current.reviews?.length){index=0;details();$('.detail').scrollIntoView({block:'nearest'});($('[data-act=keep]')||$('[data-act=next]')||$('.resolve')).focus();return}
   if((key==='compare'||key==='resolve')&&current.issues&&adapter.review){close();return adapter.review()}
   if(key==='help'){$('.help').hidden=!$('.help').hidden;$('.help').scrollIntoView({block:'nearest'});return}
-  if(key==='logout'){if(current.pending&&!confirm('仍有未上传的修改，确定退出此账户？'))return;close();return adapter.logout()}
+  if(key==='logout'){
+   if(!confirm(current.pending?'有修改尚未上传。退出后会保留在这台设备，重新登录同一账户可继续同步。确定退出？':'退出当前账户？本机仍会保留此账户的资料。'))return;
+   busy=true;message('正在退出，等待当前写入完成…');
+   try{await adapter.logout();busy=false;close()}
+   catch{message('退出未完成，请稍后重试。')}
+   finally{busy=false}
+   return
+  }
   busy=true;message('');const op=crypto.randomUUID();
   try{
    if(key==='save'){

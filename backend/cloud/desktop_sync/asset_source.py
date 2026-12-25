@@ -42,18 +42,24 @@ def avatar(url):
     return sha256(url.encode()).hexdigest() if url else ""
 
 
-def rows(path):
+def rows(path, selection=None):
+    if selection is not None and not (selection["work"] or selection["creator"]):
+        return
     if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError("snapshot unavailable")
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
+        works = tuple(selection["work"]) if selection is not None else ()
+        authors = tuple(selection["creator"]) if selection is not None else ()
+        work_sql = "" if selection is None else " WHERE id IN (" + ",".join("?" for _ in works) + ")"
+        author_sql = "" if selection is None else " WHERE id IN (" + ",".join("?" for _ in authors) + ")"
         creators = {}
-        for identity, paused, url in db.execute("SELECT id,paused,profile_avatar FROM creators"):
+        for identity, paused, url in db.execute("SELECT id,paused,profile_avatar FROM creators" + author_sql, authors):
             creators[identity] = (paused, [avatar(url)] if url else [])
         for cid, url in db.execute("""SELECT creator_id,author_avatar FROM contents
                 WHERE subscription_verified=1 AND creator_id IS NOT NULL AND author_avatar!=''
-                ORDER BY discovered DESC"""):
+                AND creator_id IN (SELECT id FROM creators """ + author_sql + ") ORDER BY discovered DESC", authors):
             if cid in creators and avatar(url) not in creators[cid][1]:
                 creators[cid][1].append(avatar(url))
         for key, (paused, urls) in creators.items():
@@ -64,7 +70,7 @@ def rows(path):
                     OR EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share'),
                 subscription_verified=1 AND creator_id IN (SELECT id FROM creators) AND NOT EXISTS(
                     SELECT 1 FROM hidden_subscription_posts WHERE content_id=contents.id)
-                FROM contents ORDER BY id"""):
+                FROM contents""" + work_sql + " ORDER BY id", works):
             if saved:
                 yield "item", cid, [avatar(url)], None
             if feed:

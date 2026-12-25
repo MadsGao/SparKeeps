@@ -166,7 +166,13 @@ window.CloudAccount = (() => {
         ok.onclick=async()=>{ok.disabled=true;try{await send('/restore',{token:plan.token,source:'original-library',confirm:true});await send('/sync');await refresh();box.textContent='已按选择处理'}catch{box.textContent='版本已变化，请重新核对'}};
       },
       review:()=>{show('compare');act('review')},
-      logout:async()=>{await api('/logout',{});Light.clearImages?.();location.reload()}
+      logout:async()=>{
+        const result=await api('/logout',{});
+        if(!result.revoked||!result.cleared){
+          try{sessionStorage.setItem('cloud-logout-warning','已退出本机，未上传的修改已保留。请稍后核对云端会话。')}catch{}
+        }
+        Light.clearImages?.();location.reload()
+      }
     },entry)
   }
   function show(next) {

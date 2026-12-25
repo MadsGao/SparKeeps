@@ -154,7 +154,7 @@ def decorate(client, profile, info):
     return info
 
 
-def collect(client, data, root, can_pause, *, native_path=None):
+def collect(client, data, root, can_pause, *, native_path=None, selection=None):
     from .codec import encode_asset
 
     db = client.db
@@ -168,9 +168,12 @@ def collect(client, data, root, can_pause, *, native_path=None):
     pictures, pauses, cache = {}, {}, {}
     path=native_path or data/"library.sqlite3"
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as source:
-        expected={cid for cid, in source.execute("SELECT id FROM contents WHERE kind='video' OR coalesce(cover,'')!=''")}
+        ids = tuple(selection["work"]) if selection is not None else ()
+        clause = "" if selection is None else " AND id IN (" + ",".join("?" for _ in ids) + ")"
+        expected = {cid for cid, in source.execute(
+            "SELECT id FROM contents WHERE (kind='video' OR coalesce(cover,'')!='')" + clause, ids)}
     counts = dict(covers=0, authorAvatars=0, creatorAvatars=0, missing=0)
-    for kind, cid, avatars, paused in asset_source.rows(path):
+    for kind, cid, avatars, paused in asset_source.rows(path, selection):
         source = ("post" if kind == "item" else kind) + ":" + cid
         identity = str(uuid5(UUID(client.lib), "stage5-import:" + client.account + ":" + source))
         if native_path and kind=="item":
@@ -343,8 +346,19 @@ def install(host, data, execute, root):
                 raise HTTPException(404)
         except (ImportError, httpx.HTTPError, ValueError, RuntimeError):
             raise HTTPException(404) from None
-        if host.require_profile() is not profile:
-            raise HTTPException(404)
+        with host.lock:
+            if host.require_profile() is not profile:
+                raise HTTPException(404)
+            with closing(profile.open()) as db:
+                if not db.execute("SELECT 1 FROM asset_docs WHERE k=? AND digest=?", (row[0], digest)).fetchone():
+                    raise HTTPException(404)
+            if row[0].startswith("itemCover:"):
+                from lgk.account_cache import store_received
+
+                try:
+                    store_received(profile, digest, response.content)
+                except (OSError, sqlite3.Error):
+                    pass  # a read-only cache must not hide the cloud image
         return Response(
             response.content, media_type="image/webp", headers={"X-Content-Type-Options": "nosniff"}
         )

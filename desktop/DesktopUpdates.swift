@@ -269,6 +269,11 @@ final class DesktopUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        if let issue = error as NSError? {
+            NSLog("SparKeeps update cycle: %@ (%ld)", issue.domain, issue.code)
+        } else if applying != nil {
+            NSLog("SparKeeps update cycle finished without error")
+        }
         if applying != nil {
             if cancellingInstallation {
                 cancellationCycleEnded = true

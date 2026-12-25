@@ -115,16 +115,63 @@ class Native(unittest.TestCase):
         )
         self.assertTrue(b.execute("SELECT 1 FROM idea_comments WHERE text='原评论'").fetchone())
         self.assertIn("原稿", b.execute("SELECT body FROM light_docs WHERE body LIKE '%原稿%'").fetchone()[0])
+        first = engine(a)
+        item = next(row for row in first.rows.values() if row["kind"] == "item")
+        digest = a.execute("SELECT digest FROM asset_docs WHERE k=?", ("itemCover:" + item["id"],)).fetchone()[0]
+        raw = api.blobs[digest]
+        self.assertEqual(validate_asset(raw, "itemCover")["digest"], digest)
         engine(b).save(lambda db: db.execute("UPDATE ideas SET text='另一端' WHERE text='card'"))
         api.drop = True
         with self.assertRaises(TimeoutError):
             engine(b).sync(api)
         b.close()
-        engine(self.open("b")).sync(api)
+        b = self.open("b")
+        engine(b).sync(api)
         engine(a).sync(api)
         self.assertTrue(a.execute("SELECT 1 FROM ideas WHERE text='另一端'").fetchone())
+        first = engine(a)
+        item_key = first.ids[item["id"]]
+        account_covers = (root / "copy.files" / "covers")
+        account_covers.mkdir(parents=True)
+        (account_covers / (item_key[5:] + ".webp")).write_bytes(raw)
+        first.remove(item_key, first.dependents(item_key))
+        first.sync(api)
+        engine(b).sync(api)
+        identities = first.restore_deleted(item_key)
+        first.sync(api)
+        second = engine(b)
+        second.sync(api)
+        restored = identities[item["id"]]
+        metadata = b.execute("SELECT body FROM light_docs WHERE k=?", ("meta:" + restored,)).fetchone()
+        self.assertEqual(json.loads(metadata[0])["polished"], "整理稿")
+        cover = b.execute("SELECT digest FROM asset_docs WHERE k=?", ("itemCover:" + restored,)).fetchone()
+        self.assertEqual(cover, (digest,))
+        self.assertEqual(api.blobs[cover[0]], raw)
+        self.assertTrue(any(row["kind"] == "link" and row["local"] is not None
+                            and row["parent"] == second.ids[restored] for row in second.rows.values()))
         for secret in ("SECRET", "/private/file.mp4"):
             self.assertNotIn(secret, str((api.ops, api.events)))
+
+    def test_history_delta_includes_both_ends_of_moved_idea(self):
+        from cloud.desktop_sync.history import changed_entities
+        from cloud.desktop_sync.import_local import FullSnapshot
+
+        works = [{"id": key} for key in ("old", "new", "unrelated")]
+        idea = {"id": "idea", "content_id": "old"}
+        reply = {"id": "reply", "idea_id": "idea"}
+        original = FullSnapshot((works, [idea], [reply]))
+        db = self.db
+        selected, digests, _ = changed_entities(db, original, "scope", False)
+        self.assertIs(selected, original)
+        db.executemany("INSERT INTO history_entity_checkpoint VALUES('scope',?,?,?)",
+                       ((kind, key, digest) for (kind, key), digest in digests.items()))
+        changed = FullSnapshot((works, [{**idea, "content_id": "new"}], [reply]))
+        selected, _, _ = changed_entities(db, changed, "scope", False)
+        self.assertEqual([row["id"] for row in selected[0]], ["old", "new"])
+        self.assertEqual(selected[2], [reply])
+        removed = FullSnapshot((works, [], []))
+        self.assertIs(changed_entities(db, removed, "scope", False)[0], removed)
+        self.assertIs(changed_entities(db, changed, "different", False)[0], changed)
 
     def test_native_share_and_manuscript_update(self):
         api = Cloud()

@@ -5,6 +5,22 @@ import WebKit
 @MainActor
 final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private let testBuild = Bundle.main.object(forInfoDictionaryKey: "SparKeepsUpdateTest") as? Bool == true
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        guard frame.isMainFrame, let url = frame.request.url, url.host == panelURL.host,
+              url.port == panelURL.port, url.scheme == panelURL.scheme else {
+            completionHandler(false)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "确认")
+        alert.beginSheetModal(for: window) { response in
+            completionHandler(response == .alertSecondButtonReturn)
+        }
+    }
+
     private var defaultPort: Int { testBuild ? 18765 : 8765 }
     private var panelPort: Int?
     private var panelURL: URL { localURL(port: panelPort ?? defaultPort) }
@@ -88,8 +104,12 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             _ = self.launchctl(["kill", "SIGTERM", self.serviceTarget])
         }
         showStatus("正在打开灵感库…")
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if testBuild {
+            window.orderBack(nil)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         if !testBuild && !UserDefaults.standard.bool(forKey: "configuredBackgroundService") {
             UserDefaults.standard.set(true, forKey: "configuredBackgroundService")
@@ -365,7 +385,8 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
         if navigationAction.shouldPerformDownload && (isPanel(url) || url.scheme == "blob") {
             decisionHandler(.download)
-        } else if isPanel(url) || url.scheme == "about" {
+        } else if isPanel(url) || url.scheme == "about" ||
+                    (navigationAction.targetFrame?.isMainFrame == false && isOfficialPlayer(url)) {
             decisionHandler(.allow)
         } else {
             if ["https", "http"].contains(url.scheme ?? ""), navigationAction.targetFrame?.isMainFrame != false {
@@ -373,6 +394,13 @@ final class Lingganku: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             }
             decisionHandler(.cancel)
         }
+    }
+
+    private func isOfficialPlayer(_ url: URL) -> Bool {
+        guard url.scheme == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443 else { return false }
+        return (url.host == "open.douyin.com" && url.path == "/player/video") ||
+               (url.host == "player.bilibili.com" && url.path == "/player.html")
     }
 
     private func isPanel(_ url: URL) -> Bool {

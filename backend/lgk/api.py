@@ -188,14 +188,31 @@ def _delete_material(connection, content_id):
 
 
 @router.delete("/contents/{content_id}")
-def delete_article(content_id: str):
+def delete_article(content_id: str, undo: bool = False):
+    from . import material_recovery
+
     with db.connect(write=True) as connection:
-        row = connection.execute("SELECT kind,article,creator_id,subscription_verified FROM contents WHERE id=?", (content_id,)).fetchone()
+        row = connection.execute("SELECT * FROM contents WHERE id=?", (content_id,)).fetchone()
         if not row or (row["kind"] != "video" and not row["article"]) or (row["creator_id"] and row["subscription_verified"]):
             raise HTTPException(404, "找不到这条作品。")
+        snapshot = material_recovery.capture(connection, row) if undo else None
         _delete_material(connection, content_id)
+        if snapshot:
+            token = connection.execute(
+                "SELECT token FROM local_recovery WHERE json_extract(content,'$.id')=? ORDER BY rowid DESC LIMIT 1",
+                (content_id,),
+            ).fetchone()[0]
+            connection.execute("UPDATE local_recovery SET content=?,sources=? WHERE token=?", (*snapshot, token))
     video_downloads.reclaim_removed(content_id)
-    return {"ok": True}
+    return {"ok": True, "undo": token} if undo else {"ok": True}
+
+
+@router.post("/library/recover/{token}")
+def recover_work(token: str):
+    from . import material_recovery
+
+    with db.connect(write=True) as connection:
+        return material_recovery.restore(connection, token)
 
 
 @router.delete("/subscriptions/posts/{content_id}")
@@ -761,8 +778,7 @@ def cancel_queued_job(job_id: str):
 
 @router.post("/desktop/prepare-restart")
 async def prepare_desktop_restart():
-    ticket = jobs.reserve_desktop_restart()
-    return {"ready": ticket is not None, "ticket": ticket}
+    return await jobs.drain()
 
 
 @router.post("/desktop/cancel-restart")
@@ -891,7 +907,7 @@ class ASRPreferences(BaseModel):
 
 @router.put("/settings/asr")
 def asr_preferences(body: ASRPreferences):
-    with db.connect(write=True) as connection:
+    with db.device(write=True) as connection:
         db.set_value(connection, "auto_transcribe_monitored", body.auto_transcribe_monitored)
     return body.model_dump()
 

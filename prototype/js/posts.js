@@ -342,7 +342,8 @@ function confirmPostRemoval(trigger) {
     const error = $(".post-delete-error", dialog);
     error.hidden = true;
     try {
-      await request(path, "DELETE");
+      const receipt=await request(path.startsWith("/contents/") ? path+"?undo=true" : path, "DELETE");
+      dialog.undo=receipt?.undo;
     } catch (failure) {
       error.textContent = `删除失败。${failure instanceof SyntaxError ? "请稍后重试。" : failure.message}`;
       error.hidden = false;
@@ -354,7 +355,7 @@ function confirmPostRemoval(trigger) {
     forgetDeletedContent(id);
     dialog.close();
     try {
-      await finishPostRemoval(id, row);
+      await finishPostRemoval(id, row, dialog.undo);
     } finally {
       removingPosts.delete(id);
     }
@@ -362,7 +363,7 @@ function confirmPostRemoval(trigger) {
   dialog.showModal();
 }
 
-async function finishPostRemoval(id, row) {
+async function finishPostRemoval(id, row, undo) {
   const origin = location.hash;
   if (!row.isConnected) row = $(`.stream-post[data-feed-id="${CSS.escape(id)}"]`);
   const nextId = (row?.nextElementSibling || row?.previousElementSibling)?.dataset.feedId;
@@ -384,7 +385,10 @@ async function finishPostRemoval(id, row) {
       target?.focus({ preventScroll: true });
     }
   }
-  toast("已删除原素材");
+  toast("已删除原素材", undo ? {label:"恢复作品",run:()=>run(async()=>{
+    await request("/library/recover/"+encodeURIComponent(undo),"POST");
+    await refreshPage();
+  })} : undefined);
 }
 function postQueue(from) {
   const rows = from === "creators" ? subscriptionState(subscriptionFilter).rows : from === "favorites" ? favoriteWorks() : todayFeed();

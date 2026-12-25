@@ -85,6 +85,32 @@ class Server:
 
 
 class Tests(unittest.TestCase):
+    def test_confirmed_deletion_recovery_retains_two_client_associations(self):
+        self.d.save(self.seed)
+        self.d.sync(self.api)
+        other = self.client(self.open("recovery-other"))
+        other.sync(self.api)
+        root = "card:c"
+        dependents = self.d.dependents(root)
+        originals = {key: self.d.rows[key]["id"] for key in [root, *dependents]}
+        self.d.remove(root, dependents)
+        with self.assertRaises(ValueError):
+            self.d.restore_deleted(root)
+        self.d.sync(self.api)
+        other.sync(self.api)
+        self.assertIsNone(other.rows[other.ids[originals[root]]]["local"])
+        identities = self.d.restore_deleted(root)
+        self.assertEqual(set(identities), set(originals.values()))
+        self.assertTrue(all(before != after for before, after in identities.items()))
+        self.assertFalse(self.d.sync(self.api))
+        self.assertFalse(other.sync(self.api))
+        card = other.rows[other.ids[identities[originals[root]]]]
+        self.assertEqual(card["local"]["text"], "card")
+        restored = [other.rows[other.ids[identities[old]]] for key, old in originals.items() if key != root]
+        self.assertTrue(restored)
+        self.assertTrue(all(card["key"] in (row["parent"], row["target"]) for row in restored))
+        self.assertTrue(all(self.api.state[old]["body"] is None for old in originals.values()))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

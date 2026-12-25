@@ -1,9 +1,11 @@
 """Native desktop projection and auxiliary sync queues."""
 
 import json
+from pathlib import Path
 import time
+from uuid import uuid4
 from .core import Desktop as BaseDesktop, Rejected as Rejected, mapping
-from . import light, assets
+from . import light, assets, asset_source, codec
 from .progress import current
 
 PREFIX = "SKH1:"
@@ -34,6 +36,44 @@ class Desktop(BaseDesktop):
         result.update(light.flush(self, api))
         result.update(assets.flush(self, api))
         return result
+
+    def restore_extensions(self, identities):
+        for original, restored in identities.items():
+            row = self.db.execute(
+                "SELECT body FROM light_docs WHERE k=? AND pending IS NULL AND flight IS NULL AND NOT conflict",
+                ("meta:" + original,),
+            ).fetchone()
+            if not row or not (body := json.loads(row[0] or "null")):
+                continue
+            highlight = body.get("highlightId")
+            if highlight in identities:
+                body["highlightId"] = identities[highlight]
+            light.queue(self.db, "meta:" + restored, body)
+        self.restore_cached_covers(identities)
+
+    def restore_cached_covers(self, identities):
+        path = next(path for _, name, path in self.db.execute("PRAGMA database_list") if name == "main")
+        if not path:
+            return
+        root = Path(path).with_suffix(".files")
+        for original, restored in identities.items():
+            key = self.ids[restored]
+            if not key.startswith("post:"):
+                continue
+            entry = self.db.execute("SELECT digest FROM asset_docs WHERE k=? AND pending IS NULL",
+                                    ("itemCover:" + original,)).fetchone()
+            if not entry or not entry[0]:
+                continue
+            raw = asset_source.cached(root, "covers", key[5:])
+            if not raw:
+                continue
+            try:
+                if codec.validate_asset(raw, "itemCover")["digest"] != entry[0]:
+                    continue
+            except ValueError:
+                continue
+            self.db.execute("INSERT OR IGNORE INTO asset_docs(k,rev,op,pending) VALUES(?,'0',?,?)",
+                            ("itemCover:" + restored, str(uuid4()), raw))
 
     def capture(self):
         before = set(self.rows)
