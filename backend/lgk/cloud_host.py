@@ -278,6 +278,8 @@ def login(body: Login):
             api.http.close()
             raise HTTPException(502, "账号服务返回异常，请稍后重试") from None
         marker().unlink(missing_ok=True)
+        from . import cli_pairing
+        cli_pairing.invalidate()
         remember(profile, result["token"], False)
         signed_in = profile
         return {"accountId": profile.account, "expiresAt": result.get("expiresAt")}
@@ -301,6 +303,8 @@ def enable(body: Enable):
             if body.history:
                 from cloud.desktop_sync.history import grant
                 grant(profile,db.DATA)
+            from . import cli_pairing
+            cli_pairing.invalidate()
             remember(profile, profile.api.http.headers["Authorization"][7:], True)
             active = profile
         return {"accountId": profile.account}
@@ -314,6 +318,8 @@ def logout():
         if expected is not signed_in or (current.get() and current.get() is not active):
             raise HTTPException(409,"账号已切换，请刷新。")
         profile = signed_in
+        from . import cli_pairing
+        cli_pairing.invalidate()
         active = signed_in = None
         if not profile:
             return {"revoked": False}
@@ -388,6 +394,8 @@ def invalidate(error):
     if error.response.status_code == 401:
         forget()
         active.api.http.close()
+        from . import cli_pairing
+        cli_pairing.invalidate()
         active = signed_in = None
         raise HTTPException(401, "云会话已过期") from None
     raise HTTPException(503, "稍后重试同步") from None

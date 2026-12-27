@@ -400,7 +400,12 @@ def require_browser(platform, role, *, login=False):
     if sys.platform == "darwin":
         from playwright._impl._driver import compute_driver_executable
         try:
-            node, cli = map(Path, compute_driver_executable())
+            try:
+                node, cli = map(Path, compute_driver_executable())
+            except BrowserError as exc:
+                if "does not include Node.js" in str(exc):
+                    raise jobs.JobError("COMPONENT_MISSING", "缺少浏览器驱动，请补齐采集组件后重试。") from exc
+                raise
             driver = cli.parent.parent
             if node != driver / "node" or (components.manifest and driver != components.runtime("driver") / "driver"):
                 raise ValueError("unexpected driver")
@@ -411,6 +416,14 @@ def require_browser(platform, role, *, login=False):
                 verify_signature(x_chrome_path().parents[2], "com.google.Chrome", "EQHXZ8M8AV")
             else:
                 root = Path(os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines")))
+                # Only an absent or empty runtime is missing. Broken links, partial
+                # trees and unreadable paths still fail the normal integrity checks.
+                try:
+                    root.lstat()
+                except FileNotFoundError as exc:
+                    raise jobs.JobError("COMPONENT_MISSING", "缺少采集浏览器，请补齐组件后重试。") from exc
+                if not root.is_symlink() and root.is_dir() and not any(root.iterdir()):
+                    raise jobs.JobError("COMPONENT_MISSING", "缺少采集浏览器，请补齐组件后重试。")
                 components.trusted_binary("browser", root, version, driver, installed_browser=True)
         except (BrowserError, OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
             raise jobs.JobError("COMPONENT_SIGNATURE", "浏览器或驱动校验失败，请更新应用和组件。") from exc

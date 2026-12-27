@@ -91,7 +91,6 @@
 /* Personal library */
 .main:has(> #view > .ov) > #topbar { display:none; }
 .page.ov { max-width:1160px; margin-inline:auto; grid-template-columns:minmax(0,1fr); padding-block:26px 96px; gap:24px; }
-body:has(#iris-launch:not([hidden])) .page.ov { padding-right:max(84px,var(--gutter)); }
 .ov-history { min-width:0; }
 .ov-totals { display:flex; align-items:center; gap:26px; padding-bottom:16px; border-bottom:1px solid var(--hairline); margin-bottom:16px; }
 .ov-totals > * { display:flex; gap:9px; align-items:center; color:var(--text-2); font-size:14px; }
@@ -307,7 +306,7 @@ body:has(#iris-launch:not([hidden])) .page.ov { padding-right:max(84px,var(--gut
 #overlay.ov-dialog > :is(.sheet,.scrim) { animation:none; }
 #overlay.ov-dialog[inert] { pointer-events:none; }
 html:has(#overlay.ov-dialog.on:not([inert])) { overflow:hidden; }
-#overlay.ov-instant :is(.comment-reveal,.comment-clip .iris-composer,.idea-detail-actions .ibtn svg) { transition:none; transform:none; }
+#overlay.ov-instant :is(.comment-reveal,.comment-clip .note-composer,.idea-detail-actions .ibtn svg) { transition:none; transform:none; }
 
 .page.ov { position:relative; }
 .ov-refresh-status:empty { display:none; }

@@ -34,13 +34,22 @@ function pageSettings() {
     </div></div>
     <div class="settings-group"><h2 class="serif">账号连接</h2><div class="settings-surface">
     <section class="sgroup" id="account-connections"><h3>平台账号</h3>
-      <p class="sdesc">「账号登录」用于监测作品，建议使用小号登录。「创作者中心」用于读取自己的创作数据。两个入口独立保存登录状态。</p>
-      <div class="acc panel" role="region" aria-label="账号连接表格" tabindex="0"><div class="acc-row acc-head"><span>平台</span><span>账号登录</span><span></span><span>创作者中心</span><span></span></div>
+      <p class="sdesc">「博主订阅」用于查看订阅博主的新作品，建议使用小号登录。「创作者中心」用于读取自己的创作数据。两个入口独立保存登录状态。</p>
+      <div class="acc panel" role="region" aria-label="账号连接表格" tabindex="0"><div class="acc-row acc-head"><span>平台</span><span>博主订阅</span><span></span><span>创作者中心</span><span></span></div>
         ${PFS.map((id) => id === "x" ? xAccountRow() : `<div class="acc-row"><span class="acc-pf">${pfIcon(PLATFORM[id])}${PLATFORM[id]}</span>
           ${["scout", "owner"].map((role) => accountCell(accounts, id, role)).join("")}</div>`).join("")}</div>
       ${!accounts.youtube_oauth ? '<p class="muted">YouTube 创作者中心需要先配置 Google 桌面 OAuth 应用。</p>' : ""}
       <div id="account-progress" aria-live="polite"></div>
     </section>
+    </div>
+    <div class="settings-surface douyin-favorites">
+      <section class="sgroup" aria-labelledby="douyin-favorites-title">
+        <div>
+          <h3 id="douyin-favorites-title">同步抖音收藏</h3>
+          <p class="sdesc">通过抖音官方 CLI 扫码授权并开启同步后，新增收藏的视频会自动收录到灵感库，不导入历史收藏。</p>
+        </div>
+        <button class="btn sm" id="douyin-cli" aria-label="管理同步抖音收藏" onclick="run(openDouyinAuth)">管理同步</button>
+      </section>
     </div></div>
     <section class="settings-group component-settings" id="local-transcription" aria-labelledby="component-title">
       <header class="component-settings-head">
@@ -106,38 +115,47 @@ function pageSettings() {
     </section>
 
     </div></div>
-    <div class="settings-group"><h2 class="serif">AI 与助理</h2><div class="settings-surface">
+    <div class="settings-group"><h2 class="serif">AI 内容处理</h2><div class="settings-surface">
     <section class="sgroup" id="model-settings"><h3>默认 AI 模型</h3>
-      <p class="sdesc">写简介、整理文稿、翻译、生成摘要和提炼观点默认使用此模型。Iris 对话也会跟随设置，可在对话框中单独切换。</p>
+      <p class="sdesc">写简介、整理文稿、翻译、生成摘要和提炼观点默认使用此模型。</p>
 
       <datalist id="llm-models"></datalist>
       ${llm.source === "desktop" ? row("来自桌面版设置", "在桌面版修改 API 连接，下次调用时生效。", esc(llm.model || "尚未配置")) : `
       <details class="api-connection" ${llm.base && llm.model ? "" : "open"}>
         <summary><span>API 连接</span><small>${esc(llm.model || "待配置")}</small></summary>
         ${row("服务", "", '<select class="btn" aria-label="API 服务" onchange="chooseApiPreset(this)"><option value="deepseek"' + (deepseek ? ' selected' : '') + '>DeepSeek</option><option value="custom"' + (!deepseek ? ' selected' : '') + '>其他兼容 API</option></select>')}
-        ${row("接口地址", "支持兼容 OpenAI 的接口。", settingInput("llm-base", llm.base || "https://api.deepseek.com/v1", "https://…/v1"))}
+        ${row("接口地址", "兼容 OpenAI 接口。测试连接可能产生费用。", settingInput("llm-base", llm.base || "https://api.deepseek.com/v1", "https://…/v1"))}
         ${row("API 密钥", "密钥保存在本机钥匙串。", settingInput("llm-key", "", "输入密钥，留空沿用已存密钥", "password"))}
-        ${row("默认模型", "提问和处理任务所需的素材片段会发送到所选服务。", modelPicker(llm.model) + '<button class="btn" onclick="gateway(&quot;models&quot;)">获取模型</button><small id="llm-model-result" role="status" aria-live="polite"></small>')}
+        ${row("默认模型", "处理任务所需的素材片段会发送到所选服务。", modelPicker(llm.model) + '<button class="btn" onclick="gateway(&quot;models&quot;)">获取模型</button><small id="llm-model-result" role="status" aria-live="polite"></small>')}
         <div class="model-actions"><button class="btn" onclick="gateway('test')">测试连接</button><button class="btn primary" onclick="gateway('save')">保存连接</button></div>
       </details>`}
       <details class="advanced-models" ontoggle="if(this.open) run(inspectModelTools)">
-        <summary>高阶设置<small>按用途选择模型</small></summary>
-        <p class="sdesc">可为每项用途指定 API 模型，或使用已安装并登录的 CLI。更改只影响之后的任务。</p>
-        <div id="advanced-model-rows"></div><div class="model-detection"><span id="model-detection" role="status">正在检测本机工具…</span><button class="btn sm" onclick="irisTools.models.clear();run(inspectModelTools)">重新检测</button></div>
+        <summary>按用途选择模型<small>API 或本机 CLI</small></summary>
+        <p class="sdesc">可为每项用途指定 API 模型，或使用已安装并登录的 CLI。更改只影响之后的任务。测试连接可能产生费用。</p>
+        <div id="advanced-model-rows"></div><div class="model-detection"><span id="model-detection" role="status">正在检测本机工具…</span><button class="btn sm" onclick="modelTools.models.clear();run(inspectModelTools)">重新检测</button></div>
         <details class="cli-help"><summary>如何使用本机工具</summary><p>安装并登录 Codex CLI、Claude Code 或 Grok Build 后，点击「重新检测」。只安装桌面应用时，命令行工具可能尚不可用。</p></details>
       </details>
     </section>
-    <section class="sgroup"><h3>助理形象</h3>
-      ${row('<span data-iris-name>' + esc(irisProfile.name) + '</span>', "名字、形象与动作实验室", '<button class="btn" onclick="run(editIrisLook)">编辑形象</button>')}</section>
+    <section class="sgroup"><h3>自动处理</h3>
+      <p class="sdesc">仅处理开启后新增的内容。模型调用可能产生费用。</p>
+      <div id="auto-documents" aria-live="polite">正在读取设置…</div>
+    </section>
 
     </div></div>
-    <div class="settings-group"><h2 class="serif">高级接入</h2><div class="settings-surface">
-    <section class="sgroup" id="douyin-cli"><header class="agent-section-head"><h3>抖音 CLI 授权</h3>
-      <button class="btn sm" onclick="run(openDouyinAuth)">管理授权</button></header>
-      <p class="sdesc">让 Iris 把你今天在抖音点赞或收藏的视频收进灵感库。自动收录可在 Iris 的「例行任务」中开启。</p></section>
+    <div class="settings-group" id="cli-settings"><h2 class="serif">Agent 接入</h2><div class="settings-surface">
+    <section class="sgroup">
+      <div class="agent-pair">
+        <div><h3>让本机助手查资料、整理笔记和更新粉丝数</h3>
+          <p class="sdesc">复制即授权。请只粘贴给能在这台电脑上运行工具的可信助手。</p>
+          <p class="sdesc">助手可读取资料，投递作品链接并查看自己的回执，管理收藏、笔记、高亮、评论和标签，查询和刷新粉丝数。</p>
+        </div>
+        <button id="pair-copy" class="btn primary" onclick="copyPairingInstructions()">复制接入说明</button>
+      </div>
+      <p class="sdesc" id="pair-status" role="status"></p>
+    </section>
     <section class="sgroup" id="agent-connections">
-      <header class="agent-section-head"><h3>外部 Agent 接入</h3><button class="btn sm" onclick="openAgentSetup()">＋ 接入</button></header>
-      <div class="panel">${connectedAgentRows()}</div>
+      <h3>已连接助手</h3>
+      <div class="panel" id="pair-list">${connectedAgentRows()}${agentCallHistory()}</div>
     </section>
     </div></div>
   </div>`;
@@ -183,7 +201,7 @@ function accountCell(settings, platform, role) {
   const status = { ok: "可读取", attention: "需要检查", signed_in: "已登录，待取数" }[account?.state];
   return `<span class="account-cell-status" title="${esc(account?.error || dateText(account?.last_success))}">
     ${account?.name ? `<b>${esc(account.name)}</b>` : ""}<span class="state ${account?.error ? "down" : ""}">${status || "待连接"}</span></span>
-    <button class="btn sm${account && !account.error ? "" : " primary"}" onclick="startLogin('${platform}','${role}')" aria-label="${PLATFORM[platform]} ${role === "owner" ? "创作者中心" : "账号登录"}">${platform === "youtube" ? "授权" : account ? "打开" : "登录"}</button>`;
+    <button class="btn sm${account && !account.error ? "" : " primary"}" onclick="startLogin('${platform}','${role}')" aria-label="${PLATFORM[platform]} ${role === "owner" ? "创作者中心" : "博主订阅"}">${platform === "youtube" ? "授权" : account ? "打开" : "登录"}</button>`;
 }
 function startLogin(platform, role) {
   run(async () => {
@@ -243,8 +261,9 @@ function paintComponentProgress(id, task, items = [], result = "") {
 
 function componentDetail(key, item) {
   const state = item?.state || "ready";
-  return `<div><dt>${componentLabels[key]} <small>必备</small></dt>
-    <dd data-ready="${state === "ready"}">${esc(componentStates[state] || "待检测")}</dd></div>`;
+  const label = item?.bundled && state === "missing" ? "缺失" : componentStates[state];
+  return `<div><dt>${componentLabels[key]} <small>${item?.bundled ? "随应用提供" : "必备"}</small></dt>
+    <dd data-ready="${state === "ready"}">${esc(label || "待检测")}</dd></div>`;
 }
 
 function featureStatus(id, issue) {
@@ -261,8 +280,8 @@ function paintDiagnostics(runtimes, asr) {
     ...asr.models.map(model => [speechModelLabels[model.name][0], "Whisper " + model.name, model]),
   ];
   $("#component-diagnostics").innerHTML = rows.map(([label, name, item]) => {
-    const info = [name, item?.version, item ? componentStates[item.state] : "由当前环境提供",
-      item?.reused && "已复用本机文件", item?.needs_verification && "待验证"].filter(Boolean);
+    const info = [name, item?.version, item?.bundled && item.state === "missing" ? "缺失" : item ? componentStates[item.state] : "由当前环境提供",
+      item?.bundled && "随应用提供", item?.reused && "已复用本机文件", item?.needs_verification && "待验证"].filter(Boolean);
     return `<div><dt>${label}</dt><dd>${esc(info.join(" · "))}</dd></div>`;
   }).join("");
 }
@@ -291,7 +310,7 @@ function paintCaptureSettings(runtimes, task) {
 
 function paintSpeechSettings(runtimes, tasks, asr) {
   const runtime = runtimes.asr;
-  const canPrepare = asr.supported && asr.ffmpeg && (asr.engine || (runtime && runtime.state !== "incompatible"));
+  const canPrepare = asr.supported && asr.ffmpeg && (asr.engine || (runtime && !runtime.bundled && runtime.state !== "incompatible"));
   const modelTask = asr.models.map(model => tasks[model.name]).find(pendingComponent);
   const selected = asr.models.find(model => model.name === speechModelDraft) ||
     asr.models.find(model => model.name === asr.ready) ||
@@ -312,12 +331,12 @@ function paintSpeechSettings(runtimes, tasks, asr) {
   $("#speech-engine-details").innerHTML = componentDetail("asr", runtime || {state: asr.engine ? "ready" : "unavailable"}) +
     componentDetail("ffmpeg", {state: asr.ffmpeg ? "ready" : "unavailable"});
   $(".component-file").hidden = !asr.ready;
-  const dependencies = [runtime, selected].filter(Boolean);
+  const dependencies = [runtime?.bundled ? null : runtime, selected].filter(Boolean);
   const complete = dependencies.every(item => item.installed);
   const bytes = componentDownloadSize(dependencies);
   const action = $("#speech-model-action");
   const busy = startingComponents.has("model") || Boolean(modelTask);
-  action.hidden = selected.name === asr.ready && !busy;
+  action.hidden = !busy && (selected.name === asr.ready || (runtime?.bundled && !asr.engine));
   action.disabled = !canPrepare || busy || selected.name === asr.ready || selected.state === "incompatible";
   const install = !asr.engine ? selected.installed ? "安装引擎并使用" : "安装引擎和模型" : "下载并使用";
   action.textContent = busy ? "正在处理…" : selected.name === asr.ready ? "正在使用" :
@@ -336,6 +355,9 @@ function paintSpeechSettings(runtimes, tasks, asr) {
   featureStatus("#transcription-status", asr.ready ? "" : busy ? "处理中" : canPrepare ? "需配置" : "暂不可用");
   if (asr.ready) return "";
   if (busy) return "正在配置音视频转文字";
+  if (asr.supported && runtime?.bundled && !asr.engine) {
+    return "随应用提供的语音识别引擎" + (runtime.state === "missing" ? "缺失" : "不可用") + "，请重新安装灵感库";
+  }
   if (!missing.length) return "请为音视频转文字选择一款模型并确认使用";
   return "音视频转文字需要" + missing.join(missing.length === 2 ? "和" : "、");
 }
@@ -511,7 +533,6 @@ function gateway(action) {
         D.settings.llm = {...D.settings.llm, base:body.base, model:body.model};
         $(".api-connection summary small").textContent = body.model;
         await loadModelRoutes();
-        updateEnginePicker();
         paintAdvancedModels();
       }
       toast(action === "test" ? "连接可用" : "已保存");
@@ -529,21 +550,51 @@ function exportContent(format) {
   link.click();
 }
 
-async function openDouyinAuth() {
-  const state = await request("/douyin-cli/status");
-  openOverlay(`<div class="intake"><h3 class="serif">抖音 CLI 授权</h3>
-    <p>${state.connected ? "抖音已连接。可以回到 Iris，发送「把我今天在抖音点赞和收藏的视频收进灵感库」。" : "连接后，Iris 可以按你的要求收录抖音点赞和收藏。抖音会请求此版本的默认权限。"}</p>
+async function openDouyinAuth(source = null) {
+  const origin = location.hash;
+  const state = await request("/douyin-cli/favorites");
+  if (location.hash !== origin || (source && (!source.isConnected || $("#overlay").inert))) return;
+  const action = (id, label, primary = false) =>
+    `<button class="btn${primary ? " primary" : ""}" onclick="run(() => changeDouyinSync(this,'${id}','${id === "enable" ? state.binding : ""}'))">${label}</button>`;
+  const retryStatus = state.installed && !state.connected && !state.needs_auth;
+  const status = state.changed ? "抖音账号已变化，请换回原账号或先断开同步。" :
+    !state.connected ? esc(state.auth_error || (state.bound ? "请安装官方 CLI 并重新授权。" : "尚未授权")) :
+    state.enabled ? "同步已开启" : state.bound ? "同步已暂停" : "已授权，尚未开启同步";
+  openOverlay(`<div class="intake douyin-sync"><h3 class="serif">同步抖音收藏</h3>
+    <p>使用抖音官方 CLI 扫码授权。抖音可能同时请求其他权限，具体以抖音确认页为准。无需向灵感库提供密码。此授权与创作者中心登录相互独立。</p>
+    <p>SparKeeps 会读取你的抖音收藏，把开启后新增的视频收录到当前资料库。首次开启不导入历史收藏，取消收藏也不会删除已收录的视频。</p>
+    <div class="panel" role="status"><strong>${status}</strong>
+      <div class="muted">启动时补查，运行期间每 30 分钟检查一次。</div>
+      ${state.last ? `<div class="muted">上次同步 ${new Date(state.last * 1000).toLocaleString("zh-CN")} · 新增 ${state.added} 条</div>` : ""}
+      ${state.error && state.connected && !state.changed ? `<div>${esc(state.error)}</div>` : ""}
+    </div>
+    ${state.bound ? '<div class="muted">断开后清除本库同步进度，保留本机 CLI 授权和已收录的视频。</div>' : ""}
     <div class="ik-foot"><button class="btn" onclick="closeOverlay()">关闭</button>
-    <button class="btn primary" onclick="run(() => beginDouyinAuth(this,${!state.installed}))">${state.installed ? "扫码授权" : "安装官方 CLI 并授权"}</button></div></div>`, "intake-sheet");
+    ${state.bound ? action("disconnect","断开同步") : ""}
+    ${state.enabled ? action("pause","暂停") : ""}
+    ${state.changed ? "" : retryStatus ? '<button class="btn primary" onclick="run(() => openDouyinAuth(this))">重试检查</button>' :
+      !state.connected ? `<button class="btn primary" onclick="run(() => beginDouyinAuth(this,${!state.installed}))">${!state.installed ? "安装官方 CLI 并扫码授权" : state.bound ? "重新扫码授权" : "扫码授权"}</button>` :
+      state.enabled ? action("sync",state.error ? "重试同步" : "立即同步",true) : action("enable",state.bound ? "恢复同步" : "开启同步",true)}
+    </div></div>`, "intake-sheet");
+}
+
+async function changeDouyinSync(button, action, binding) {
+  button.disabled = true;
+  try {
+    await request("/douyin-cli/favorites/" + action + (binding ? "?binding=" + binding : ""), "POST");
+  } finally {
+    button.disabled = false;
+    if (button.isConnected && !$("#overlay").inert) await openDouyinAuth(button);
+  }
 }
 
 async function beginDouyinAuth(button, install) {
   button.disabled = true;
   try {
     if (install) await request("/douyin-cli/install", "POST");
-    const data = await request("/douyin-cli/auth/begin", "POST");
+    const data = await request("/douyin-cli/auth/begin?force=true", "POST");
     if (!button.isConnected) return;
-    if (data.status === "success") { closeOverlay(); toast("抖音已授权"); return; }
+    if (data.status === "success") { await openDouyinAuth(button); toast("抖音已授权"); return; }
     openOverlay(`<div class="intake"><h3 class="serif">用抖音扫一扫</h3>
       <img style="width:220px;max-width:100%;margin:auto" src="${esc(data.qr)}" alt="本次抖音授权二维码">
       <p>请在抖音内确认授权。<a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener">CLI 使用说明</a></p>
@@ -558,7 +609,7 @@ async function completeDouyinAuth(button) {
     const data = await request("/douyin-cli/auth/complete", "POST");
     if (!button.isConnected) return;
     if (data.status === "pending") { toast("仍在等待手机确认"); return; }
-    closeOverlay(); toast("抖音已授权");
+    await openDouyinAuth(button); toast("抖音已授权");
   } finally { button.disabled = false; }
 }
 

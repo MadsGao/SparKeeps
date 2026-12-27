@@ -448,6 +448,13 @@ async def x_works(user_id, token):
 
 
 async def refresh(job_id, payload):
+    if any(key.startswith("cli_") for key in payload):
+        if not payload.get("cli_account") or not all(
+            key in payload for key in ("cli_agent", "cli_scope", "cli_profile", "platform")
+        ):
+            raise jobs.JobError("ACCOUNT_CHANGED", "CLI 刷新缺少账号绑定，请重新发起。")
+        from .cli_followers import refresh_bound
+        return await refresh_bound(job_id, payload)
     platform = payload["platform"]
     if platform == "x":
         async with x_settings_lock:

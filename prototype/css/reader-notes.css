@@ -11,7 +11,7 @@
 .research:has(#notes-launch) { min-height: 100dvh; --split-width: clamp(306px, 31vw, 400px); }
 .research:has(#notes-launch) .reader { padding-top: 60px; }
 #notes-launch {
-  position: fixed; right: 28px; bottom: calc(var(--iris-float-bottom, 18px) + 68px);
+  position: fixed; right: 28px; bottom: calc(var(--notes-bottom, 18px));
   height: 40px; width: 40px; z-index: 46; display: flex; align-items: center;
   border-radius: 24px; background: var(--surface-1); color: var(--text-1);
   box-shadow: inset 0 0 0 1px var(--hairline-strong), 0 3px 12px #0001;
@@ -66,8 +66,7 @@
     visibility: visible; transform: none; opacity: 1; transition-delay: 0s;
   }
   #research:has(#notes-launch) .drawer { height: 100%; min-height: 0; }
-  body:has(#notes-launch) #iris-launch { bottom: max(76px, var(--iris-float-bottom, 18px)); }
-  #notes-launch { bottom: calc(max(76px, var(--iris-float-bottom, 18px)) + 68px); }
+  #notes-launch { bottom: calc(max(76px, var(--notes-bottom, 18px))); }
 }
 @media (prefers-reduced-motion: reduce) {
   #research:has(#notes-launch) .research-side, #research, #drawer, #notes-launch, #notes-launch * { transition: none; }
@@ -76,4 +75,20 @@
 .research:has(#notes-launch) .dock-pinned .work-dock-bar { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 400px) {
   .research .dock-pinned.open:has(.dock-delete.confirm-armed) .work-dock-bar { transform: translateX(-50%); }
+}
+.drawer-head { margin-bottom:10px; }
+.note-count:empty { display:none; }
+.note-count { color:var(--text-3); font:normal 12px var(--sans); }
+.note-context { display:grid; gap:4px; }
+.quoted-chip { display:flex; align-items:center; gap:5px; min-width:0; }
+@media (max-width:600px) {
+  .main:has(.research.drawer-open), .research.drawer-open { z-index:35; }
+  .research.drawer-open .research-side { position:fixed; z-index:45; margin:0; top:auto; right:8px; left:8px; bottom:8px; height:calc(100dvh - var(--split-top) - 8px); }
+  .research.drawer-open .drawer { height:100%; min-height:0; }
+  .research.drawer-open:has(.x-article, .x-post, .video-stage) .research-side {
+    position: static; height: auto; margin: 20px 8px 32px;
+  }
+  .research.drawer-open:has(.x-article, .x-post, .video-stage) .drawer {
+    height: calc(100dvh - var(--split-top) - 18px); min-height: 260px;
+  }
 }

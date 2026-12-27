@@ -163,6 +163,13 @@ def setting(key, default=None):
 
 
 def set_value(connection, key, value):
+    if key == "x-profile" or key.startswith("metrics:"):
+        from .cli_followers import observe
+        try:
+            observe(connection, key, value)
+        except (sqlite3.Error, TypeError, ValueError, AttributeError, OverflowError):
+            # Optional local history must not prevent a metrics cache update.
+            pass
     connection.execute(
         "INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (key, pack(value)),

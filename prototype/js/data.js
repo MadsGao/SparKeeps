@@ -316,11 +316,11 @@ function normalizeIdea(entry) {
 async function loadAgent() {
   const [state, jobs] = await Promise.all([request("/agents"), request("/jobs")]);
   setConnectedAgents(state);
-  D.calls = state.calls;
   D.approvals = state.approvals.filter((approval) => approval.state === "pending");
   D.runs = jobs;
 }
 function setConnectedAgents(state) {
+  D.calls = state.calls || [];
   D.agents = state.agents.filter((agent) => !agent.revoked);
 }
 async function loadSettings() {
@@ -396,7 +396,7 @@ async function changeRouteData() {
   }
 }
 function liveView() {
-  if (route.name === "agent") return JSON.stringify([D.agents, D.approvals, D.runs]);
+  if (route.name === "agent") return JSON.stringify([D.agents, D.approvals, D.runs, D.calls]);
   if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators, Light.creatorCount]);
   return "";
 }

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import db, douyin_cli, iris_cli, iris_douyin, jobs, llm, work_ai
+from . import db, douyin_cli, model_cli, iris_douyin, jobs, llm, work_chat
 
 router = APIRouter(prefix="/api/v1/iris/routines")
 panels: set[asyncio.Event] = set()
@@ -232,10 +232,10 @@ async def execute(job_id, payload):
     choice = llm.routes(config)["iris"]
     source = choice["source"]
     payload["model"] = choice.get("model") or config.get("model")
-    payload["engine"] = source if source in iris_cli.NAMES else ("api" if config.get("base") and payload["model"] else None)
+    payload["engine"] = source if source in model_cli.NAMES else ("api" if config.get("base") and payload["model"] else None)
     with db.connect(write=True) as conn:
         conn.execute("""INSERT INTO iris_chats VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
                      title=excluded.title,updated=excluded.updated""", (payload["chat_id"], row["name"], time.time()))
     if row["legacy_plan"]:
         payload["douyin_plan"] = json.loads(row["legacy_plan"])
-    return await work_ai.answer(job_id, payload)
+    return await work_chat.answer(job_id, payload)

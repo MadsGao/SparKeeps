@@ -52,13 +52,18 @@ def read_token(agent_id):
     return {"token": token if token and secrets.compare_digest(digest(token), agent["token_hash"]) else None}
 
 
-def issue(name, scopes):
+def issue(name, scopes, *, pairing_id=None):
     token = "lgk_" + secrets.token_urlsafe(32)
-    agent_id = db.uid()
+    agent_id = pairing_id or db.uid()
     with db.connect(write=True) as connection:
-        connection.execute("INSERT INTO agents(id,name,token_hash,scopes,created,token_saved) VALUES(?,?,?,?,?,1)",
-                           (agent_id, name, digest(token), db.pack(scopes), time.time()))
-        store_token(agent_id, token)
+        connection.execute("INSERT INTO agents(id,name,token_hash,scopes,created,token_saved) VALUES(?,?,?,?,?,?)",
+                           (agent_id, name, digest(token), db.pack(scopes), time.time(), pairing_id is None))
+        if pairing_id is None:
+            store_token(agent_id, token)
+        else:
+            # Only the receiving CLI stores the secret. The desktop keeps its digest.
+            connection.execute("INSERT INTO agent_calls VALUES(?,?,?,?)",
+                               (db.uid(), agent_id, "cli.pair.ok", time.time()))
     return {"id": agent_id, "token": token}
 
 
@@ -91,7 +96,7 @@ def access(ctx, tool, scope):
     token = request.headers.get("authorization", "").removeprefix("Bearer ")
     agent = find(token)
     scopes = json.loads(agent["scopes"]) if agent else []
-    if scope not in scopes:
+    if not scopes or (scope is not None and scope not in scopes):
         raise ValueError("此令牌没有执行该操作的权限。")
     with db.connect(write=True) as connection:
         connection.execute("INSERT INTO agent_calls VALUES(?,?,?,?)", (db.uid(), agent["id"], tool, time.time()))
@@ -101,7 +106,7 @@ def access(ctx, tool, scope):
 @server.tool()
 def lgk_ping(ctx: Context) -> dict:
     """验证本机灵感库连接。"""
-    agent = access(ctx, "lgk_ping", "submit")
+    agent = access(ctx, "lgk_ping", None)
     return {"ok": True, "agent": agent["name"]}
 
 

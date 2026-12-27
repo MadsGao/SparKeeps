@@ -53,3 +53,5 @@ async def recognize(job_id, payload):
             raise jobs.JobError("OCR_IMAGES_CHANGED", "图集已更新，请重新识别。")
         connection.execute("INSERT OR REPLACE INTO image_transcripts VALUES (?,?)", (content["id"], db.pack(pages)))
         library.reindex(connection, content["id"])
+        from . import work_ai
+        work_ai.enqueue_automatic(connection, content["id"])

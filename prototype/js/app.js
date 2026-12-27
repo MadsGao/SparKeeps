@@ -138,7 +138,6 @@ function renderRoute(n, arg, changed, load, retainedDock) {
     view.tabIndex = -1;
     view.focus({ preventScroll: true });
   }
-  if (n !== "research" && irisOrigin?.hash === location.hash) { irisOrigin = null; showIris(); }
   if (load && changed) run(refreshPage).then(focusAfterArticleDelete);
 }
 const AFTER = {
@@ -151,6 +150,8 @@ const AFTER = {
   data: () => { countUp(); drawLines(); },
   settings: () => {
     refreshVideoCache();
+    loadProcessingSettings();
+    watchAgentConnections();
     paintComponentSettings();
     scrollToSettingsSection();
   },
@@ -158,7 +159,7 @@ const AFTER = {
 
 function scrollToSettingsSection() {
   const section = new URLSearchParams(location.hash.split("?")[1]).get("section");
-  const target = { video: "#video-settings", accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", components: "#local-transcription", models: "#model-settings" }[section];
+  const target = { video: "#video-settings", accounts: "#account-connections", xapi: "#x-account", asr: "#local-transcription", components: "#local-transcription", models: "#model-settings", agent: "#cli-settings" }[section];
   if (!target) return;
   const sectionElement = $(target);
   if (!sectionElement) return;
@@ -200,7 +201,7 @@ document.addEventListener("keydown", (e) => {
     openDrawer();
     return;
   }
-  if (e.target.closest(".drawer, #iris-launch")) return;
+  if (e.target.closest(".drawer")) return;
   if (route.name === "today") feedKeys(e);
   if ($("#view .idea-reader") && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.target.closest("a, summary")) {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
@@ -291,7 +292,7 @@ function navigate(event) {
     R.floatDismissed = false;
     R.draggingFloat = false;
     stopReading();
-    document.documentElement.style.removeProperty("--iris-float-bottom");
+    document.documentElement.style.removeProperty("--notes-bottom");
     closeDrawer(false);
     drawerState.id = null;
     pending = { fid: null, quote: null, t: null };
@@ -335,13 +336,7 @@ function navigate(event) {
   fadeInPage();
 }
 window.addEventListener("hashchange", navigate);
-let routinePresence;
-function connectRoutinePanel() {
-  if (!routinePresence) routinePresence = new EventSource("/api/v1/iris/routines/presence");
-}
 window.addEventListener("pagehide", () => {
-  routinePresence?.close();
-  routinePresence = null;
   if (route.name === "today") ++libraryRevision;
   if (route.name === "overview" || route.name === "today") {
     const panel = $("#view");
@@ -367,7 +362,7 @@ async function startPanel() {
   panelAuthenticated = session.authenticated;
   desktopProfile = session.profile || "";
   if (session.authenticated) {
-    applyColors(); render(); connectRoutinePanel(); startTaskMonitor(); await startIris();
+    applyColors(); render(); startTaskMonitor();
     return;
   }
   renderTop('<div class="crumb"><b>灵感库</b></div>');

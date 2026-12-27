@@ -517,6 +517,7 @@ def test_blocked_caption_read_does_not_hold_next_work(monkeypatch):
 @pytest.mark.parametrize("waiting", [True, False])
 def test_video_text_is_committed_before_ai_and_remains_readable(monkeypatch, waiting):
     from lgk import llm, work_ai
+    api.set_auto_documents(api.AutoDocuments(edited=False, overview=True, translation=False))
 
     with db.connect(write=True) as conn:
         cid, _ = library.insert_content(conn, platforms.Content("douyin", "123", URL, "作品", "作者", "video"))

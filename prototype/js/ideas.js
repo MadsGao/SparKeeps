@@ -62,8 +62,8 @@ function ideaCommentButton(idea, from) {
 
 function ideaCommentThread(idea) {
   return `<section class="idea-thread" aria-label="我的留言">
-    <div class="comment-reveal" inert><div class="comment-clip"><form class="iris-composer" onsubmit="event.preventDefault(); sendIdeaComment(this)">
-      <div class="iris-input"><textarea rows="1" maxlength="30000" placeholder="写下你的想法…" aria-label="写留言" oninput="updateCommentInput(this)"></textarea>
+    <div class="comment-reveal" inert><div class="comment-clip"><form class="note-composer" onsubmit="event.preventDefault(); sendIdeaComment(this)">
+      <div class="note-input"><textarea rows="1" maxlength="30000" placeholder="写下你的想法…" aria-label="写留言" oninput="updateCommentInput(this)"></textarea>
       <button type="submit" disabled title="发送留言" aria-label="发送留言">${ic("right")}</button></div>
     </form></div></div><div class="idea-comments" aria-live="polite">${ideaComments(idea).map(ideaCommentRow).join("")}</div></section>`;
 }

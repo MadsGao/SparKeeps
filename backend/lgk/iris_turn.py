@@ -2,7 +2,7 @@
 import asyncio
 from dataclasses import replace
 
-from . import db, douyin_cli, iris_cli, iris_douyin, iris_search as search, jobs, llm
+from . import db, douyin_cli, model_cli, iris_douyin, iris_search as search, jobs, llm
 
 
 INSTRUCTIONS = (
@@ -38,7 +38,7 @@ _api_calls = {}
 
 
 def stop(job_id):
-    iris_cli.stop(job_id)
+    model_cli.stop(job_id)
     if task := _api_calls.get(job_id):
         task.cancel()
 
@@ -103,7 +103,7 @@ async def run(job_id, payload, material, cards, prior, update):
             if engine == "api":
                 model, raw = await api_reply(job_id, instruction, material, payload.get("model"), update)
             else:
-                model, raw = await iris_cli.complete(job_id, engine, payload.get("model"), instruction + "\n" + db.pack(material), update)
+                model, raw = await model_cli.complete(job_id, engine, payload.get("model"), instruction + "\n" + db.pack(material), update)
         except jobs.JobError as exc:
             if not shown or exc.code == "CANCELLED":
                 raise

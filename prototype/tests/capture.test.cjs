@@ -57,7 +57,8 @@ test("信息已获取时，封面和文稿分别反映真实状态，原片按�
 
 test("平台拒绝、限流与组件校验单独说明", () => {
   for (const [error_code, label] of [["PLATFORM_DENIED", "平台拒绝读取"],
-    ["PLATFORM_RATE_LIMIT", "访问过于频繁"], ["COMPONENT_SIGNATURE", "组件未通过安全校验"]]) {
+    ["PLATFORM_RATE_LIMIT", "访问过于频繁"], ["COMPONENT_MISSING", "缺少采集浏览器或驱动"],
+    ["COMPONENT_CAPTURE_DAMAGED", "采集组件需要重新安装"], ["COMPONENT_SIGNATURE", "组件未通过安全校验"]]) {
     assert.equal(ui.taskLabel({error_code}), label);
   }
 });
@@ -97,4 +98,14 @@ test("详情使用转写阶段，不把缺失或 AI 任务当作运行中", () =
     id:"job",error_code:"PLATFORM_DENIED",error:"平台返回 HTTP 403"}}});
   assert.match(denied, /前往任务中心/);
   assert.match(denied, /平台暂时拒绝读取/);
+});
+
+test("缺失、完整性损坏、签名失败和正常下载等待分别提示", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../js/task-center.js"), "utf8");
+  vm.runInContext(src.slice(src.indexOf("function taskFailure"),src.indexOf("\n}",src.indexOf("function taskFailure"))+2),ui);
+  const reason = (error_code, state="failed") => ui.taskFailure({error_code,state,kind:"submit"})[0];
+  assert.match(reason("COMPONENT_MISSING"), /缺少/);
+  assert.match(reason("COMPONENT_SIGNATURE"), /安全校验/);
+  assert.match(reason("COMPONENT_CAPTURE_DAMAGED","waiting"), /完整性校验/);
+  assert.match(reason("COMPONENT_CAPTURE","waiting"), /安装后会自动继续/);
 });

@@ -494,7 +494,6 @@ html[data-theme=light] .new-posts { background: #161616; color: white; }
   text-underline-offset: .18em;
 }
 @media (max-width: 900px) {
-  body:has(#iris-launch:not([hidden])) .post-fold { bottom: calc(var(--iris-float-bottom, 18px) + 68px); }
 }
 @media (max-width: 640px) {
   .library-posts .stream-post footer, .stream-post.text-post > .avatar + .post-content footer {

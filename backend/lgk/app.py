@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_host, routines, douyin_cli, components, article_video, agents, api, covers, db, image_text, jobs, library, metrics, platforms, releases, speech, video_downloads, work_ai
+from . import douyin_sync, cloud_host, routines, douyin_cli, components, article_video, agents, api, cli_bridge, cli_pairing, covers, db, image_text, jobs, library, metrics, platforms, releases, speech, video_downloads, work_ai, work_chat
 
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(db.DATA / "browser-engines"))
 os.environ.setdefault("HF_HOME", str(db.DATA / "hf"))
@@ -38,6 +38,7 @@ def worker_pool(stop=None):
         return jobs.work(handlers, schedule, stop=stop)
 
     return [
+        asyncio.create_task(douyin_sync.watch(stop)),
         asyncio.create_task(worker({
             "monitor": library.monitor, "monitor_detail": library.monitor_detail, "brief": library.brief,
             "gallery": covers.gallery, "analyze": library.analyze,
@@ -50,7 +51,7 @@ def worker_pool(stop=None):
         *(asyncio.create_task(worker({"video": library.video})) for _ in range(3)),
         asyncio.create_task(worker({"image_text": image_text.recognize, "article_video": article_video.transcribe})),
         *(asyncio.create_task(worker({"work_document": work_ai.generate})) for _ in range(3)),
-        asyncio.create_task(worker({"work_chat": work_ai.answer})),
+        asyncio.create_task(worker({"work_chat": work_chat.answer})),
         asyncio.create_task(worker({
             "login": browser_login, "youtube_login": metrics.youtube_login,
         })),
@@ -131,9 +132,12 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(api.router)
+app.include_router(cli_bridge.router)
+app.include_router(cli_pairing.router)
 app.include_router(cloud_host.router)
 app.include_router(routines.router)
 app.include_router(douyin_cli.router)
+app.include_router(douyin_sync.router)
 mcp_app = agents.server.streamable_http_app()
 
 

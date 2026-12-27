@@ -65,7 +65,7 @@ function desktopFixture() {
     },
     ideaLibrary: { draft: "", saving: false },
     drawerState: { id: "current" },
-    irisScroll: new Map(),
+    noteDrafts: new Map(),
     noteSaving: new Set(),
     postDrafts: new Map(),
     pendingNoteWrites: 0,
@@ -125,10 +125,10 @@ test("empty or folded quick notes pass, typed and off-page notes are protected",
   context.ideaLibrary.draft = "未保存";
   assert.match(await context.prepareDesktopUpdate(), /未保存/);
   context.ideaLibrary.draft = "";
-  context.irisScroll.set("previous", { draft: "上一个页面的笔记" });
+  context.noteDrafts.set("previous", { draft: "上一个页面的笔记" });
   assert.match(await context.prepareDesktopUpdate(), /未保存/);
-  context.irisScroll.delete("previous");
-  context.irisScroll.set("current", { draft: "已清空的旧值" });
+  context.noteDrafts.delete("previous");
+  context.noteDrafts.set("current", { draft: "已清空的旧值" });
   elements.set("#panelText", { value: "" });
   assert.equal(await context.prepareDesktopUpdate(), null);
   assert.equal(calls, 3);

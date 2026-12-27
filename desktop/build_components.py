@@ -1,5 +1,6 @@
 """Build the public runtime and its independently installable archives."""
 import hashlib
+import importlib.metadata
 import json
 import plistlib
 import shutil
@@ -12,7 +13,8 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path("backend").resolve()))
-from capture_components import archive, build_capture
+from capture_components import build_capture
+from lgk.runtime_integrity import tree_hash
 
 resources = Path(sys.argv[1]).resolve()
 with Path("desktop/Info.plist").open("rb") as stream:
@@ -38,23 +40,42 @@ with tempfile.TemporaryDirectory() as tmp:
     for config in site.parent.glob("_sysconfigdata*.py"):
         config.write_text(config.read_text().replace(sys.base_prefix, "/usr/local"))
     manifest = build_capture(site, root, output, version)
-    asr = root / "asr"
+    asr = resources / "asr-engine"
     asr.mkdir()
     lock = {p["name"]:p for p in tomllib.loads(Path("uv.lock").read_text())["package"]}
-    for name in ["mlx-whisper","tiktoken","regex","more-itertools"]:
+    base = {dist.metadata["Name"].lower().replace("_", "-"): dist.version
+            for dist in importlib.metadata.distributions(path=[str(site)])}
+    for name in ["mlx-whisper", "tiktoken", "regex", "more-itertools"]:
+        if name in base:
+            if name == "mlx-whisper" or base[name] != lock[name]["version"]:
+                raise RuntimeError(f"Unexpected bundled dependency: {name} {base[name]}")
+            continue
         package = lock[name]
         req = root / (name + ".txt")
         req.write_text(name+"=="+package["version"]+" "+" ".join("--hash="+w["hash"] for w in package["wheels"]))
         subprocess.run(["uv","pip","install","--target",asr,"--python",sys.executable,"--require-hashes","--no-deps","-r",req],check=True)
     for item in json.loads(Path("desktop/compat-wheels.json").read_text()):
+        name = item["filename"].split("-", 1)[0].replace("_", "-")
+        if name in base:
+            raise RuntimeError(f"ASR compatibility wheel overlaps the base runtime: {name}")
         wheel = root / item["filename"]
         urllib.request.urlretrieve(item["url"], wheel)
         with wheel.open("rb") as f:
-            assert hashlib.file_digest(f,"sha256").hexdigest() == item["sha256"]
+            if hashlib.file_digest(f, "sha256").hexdigest() != item["sha256"]:
+                raise ValueError(f"ASR wheel checksum mismatch: {wheel.name}")
         with zipfile.ZipFile(wheel) as z:
             z.extractall(asr)
     from whisper_timing import prepare_timing
     prepare_timing(asr / "mlx_whisper/timing.py")
-    shutil.rmtree(asr / "bin", ignore_errors=True)
-    manifest["asr"] = archive("asr", asr, build, output, version)
+    for generated in ("bin", "build", ".lock"):
+        entry = asr / generated
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink(missing_ok=True)
+    manifest["asr"] = {
+        "bundled": True, "version": lock["mlx-whisper"]["version"],
+        "arch": "arm64", "minimum": "13.5", "tree": tree_hash(asr),
+        "bytes": sum(path.stat().st_size for path in asr.rglob("*") if path.is_file()),
+    }
 (resources / "components.json").write_text(json.dumps(manifest,indent=2))

@@ -211,7 +211,7 @@ function hasUnsavedDesktopUpdateNotes() {
   return Boolean(
     ideaLibrary.saving || ideaLibrary.draft.trim() || pendingNoteWrites ||
     panelText?.value.trim() || noteSaving.size ||
-    [...irisScroll].some(([id, entry]) => (id !== drawerState.id || !panelText) && entry.draft?.trim()) ||
+    [...noteDrafts].some(([id, entry]) => (id !== drawerState.id || !panelText) && entry.draft?.trim()) ||
     [...postDrafts.values()].some(text => text.trim()) ||
     $("#overlay:not([inert]) .idea-thread textarea")?.value.trim() ||
     (edit && edit.value !== edit.defaultValue) ||

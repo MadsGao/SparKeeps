@@ -11,7 +11,7 @@ from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 from .capture_topics import fields as caption_fields
-from . import article_video, covers, db, jobs, llm, platforms, reading, speech, video_downloads
+from . import article_video, cloud_host, covers, db, jobs, llm, platforms, reading, speech, video_downloads
 
 
 PENDING = "ignored=0 AND read_at IS NULL AND (historical=0 OR queued_at IS NOT NULL) AND coalesce(queued_at,discovered)>=?"
@@ -883,6 +883,11 @@ async def monitor_detail(job_id, payload):
                 return
             if not full_text(content["id"], connection):
                 enqueue_content(connection, "process", content["id"])
+    elif content:
+        from . import work_ai
+        with db.connect(write=True) as connection:
+            if not automatic or detail_active(connection, content["id"], job_id):
+                work_ai.enqueue_automatic(connection, content["id"])
 
 
 async def brief(job_id, payload):
@@ -993,27 +998,21 @@ async def process(job_id, payload):
                     jobs.progress(job_id, "本地转写")
                     segments = await speech.transcribe(media_file, name, terms=speech.title_terms(content.get("title")))
                     store_transcript(content_id, "mlx-whisper", name, segments)
-    # The transcript transaction has committed. AI work keeps its own job state.
+    # Keep legacy light correction separate from edition and overview jobs.
     with db.connect(write=True) as connection:
         enqueue_content(connection, "analyze", content_id)
+        from . import work_ai
+        if not cloud_host.current.get() or not connection.execute("SELECT 1 FROM delivery_jobs WHERE job=?", (job_id,)).fetchone():
+            work_ai.enqueue_automatic(connection, content_id)
     return {"content_id": content_id}
 
 
 async def analyze(job_id, payload):
-    from . import work_ai
-
-    content = get(payload["id"])
-    content_id = content["id"]
+    content_id = get(payload["id"])["id"]
     raw = full_text(content_id)
     segments = raw["segments"] if raw else []
-    source_kind, blocks = work_ai.source(content, {"segments": segments} if segments else None)
-    from . import cloud_host
-    guarded = cloud_host.current.get() and db.one("SELECT 1 FROM delivery_jobs WHERE job=?", (job_id,))
-    if blocks and not guarded:
-        with db.connect(write=True) as connection:
-            work_ai.enqueue_document(connection, content_id, source_kind, blocks, "overview")
     if segments and not db.one("SELECT 1 FROM polished WHERE content_id=?", (content_id,)):
-        jobs.progress(job_id, "整理文稿")
+        jobs.progress(job_id, "轻校订原稿")
         polished = []
         needs_review = False
         for start in range(0, len(segments), 30):
@@ -1039,10 +1038,11 @@ async def analyze(job_id, payload):
             connection.execute("INSERT OR IGNORE INTO polished VALUES (?,?,?,?,?)",
                                (content_id, db.pack(polished), needs_review, name, time.time()))
             reindex(connection, content_id)
-    if blocks and guarded:
+    if cloud_host.current.get() and db.one("SELECT 1 FROM delivery_jobs WHERE job=?", (job_id,)):
+        from . import work_ai
         # Never start a second paid step while the first is uncertain.
         with db.connect(write=True) as connection:
-            work_ai.enqueue_document(connection, content_id, source_kind, blocks, "overview")
+            work_ai.enqueue_automatic(connection, content_id)
 
 
 _cover_cursor = ""

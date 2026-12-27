@@ -572,3 +572,59 @@ def test_cache_removed_before_worker_after_denial_never_uses_network(monkeypatch
     monkeypatch.setattr(speech, "verified_model", lambda: "small")
     with pytest.raises(jobs.JobError, match="MEDIA_UNAVAILABLE"):
         asyncio.run(library.process(retry, {"id": cid, "local_only": True}))
+
+
+def test_capture_missing_damaged_and_retry(tmp_path,monkeypatch):
+    from playwright._impl import _driver
+    root=tmp_path/"browser-engines"
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH",str(root))
+    monkeypatch.setattr(platforms.sys,"platform","darwin")
+    driver=tmp_path/"driver"
+    monkeypatch.setattr(_driver,"compute_driver_executable",lambda:(driver/"node",driver/"package/cli.js"))
+    monkeypatch.setattr(components,"driver_revision",lambda _:("mock","mock"))
+    checks=[]
+    def verify(kind,*args,**kwargs):
+        checks.append(kind)
+        if kind=="browser":
+            raise ValueError("invalid tree")
+    async def fail(*args):
+        raise jobs.JobError("PLATFORM_FETCH","offline")
+    monkeypatch.setattr(components,"verify_runtime",verify)
+    monkeypatch.setattr(platforms,"ytdlp",fail)
+    monkeypatch.setattr(platforms,"async_playwright",lambda:pytest.fail("unverified runtime executed"))
+    receipt=library.submit_url(link(372))
+    asyncio.run(drain())
+    assert library.receipt_job(receipt)["error_code"]=="COMPONENT_MISSING"
+    assert checks==["driver"]
+    root.mkdir()
+    (root/"partial").touch()
+    api.job_retry(receipt)
+    asyncio.run(drain())
+    assert library.receipt_job(receipt)["error_code"]=="COMPONENT_SIGNATURE"
+    assert checks==["driver","driver","browser"]
+    async def recovered(url,key):
+        return platforms.Content("douyin",key,url,"恢复成功","作者","video")
+    monkeypatch.setattr(platforms,"douyin_page",recovered)
+    api.job_retry(receipt)
+    asyncio.run(drain())
+    assert library.receipt_job(receipt)["state"]=="done"
+    assert len(db.rows("SELECT id FROM contents"))==1
+
+
+def test_capture_manifest_damage_resumes_only_after_repair(monkeypatch):
+    monkeypatch.setattr(components,"manifest",{"browser":{},"driver":{}})
+    monkeypatch.setattr(components,"check_pair",lambda:None)
+    monkeypatch.setattr(components,"compatible",lambda _:True)
+    receipt=library.submit_url(link(373))
+    for state,code in [("missing","COMPONENT_CAPTURE"),("damaged","COMPONENT_CAPTURE_DAMAGED")]:
+        monkeypatch.setattr(components,"inspect",lambda _,s=state:(None,s))
+        with pytest.raises(jobs.JobError) as exc:
+            components.require("capture")
+        assert exc.value.code==code and exc.value.wait
+        with db.connect(write=True) as c:
+            c.execute("UPDATE jobs SET state='waiting',error_code=? WHERE id=?",(code,receipt))
+        components.resume_ready("capture")
+        assert library.receipt_job(receipt)["state"]=="waiting"
+        monkeypatch.setattr(components,"inspect",lambda _:(Path("mock"),"ready"))
+        components.resume_ready("capture")
+        assert library.receipt_job(receipt)["state"]=="queued"

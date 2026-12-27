@@ -11,10 +11,10 @@ img { display: block; max-width: 100%; }
 :root { --focus-fill: color-mix(in srgb, var(--ai) 34%, var(--surface-1)); }
 :root[data-pointer-focus] :focus-visible { outline: none; }
 :root:not([data-pointer-focus]) {
-  :focus-visible:not(.sw, .sw input, .post-fold, .input input, .feed-search input, .iris-composer textarea),
+  :focus-visible:not(.sw, .sw input, .post-fold, .input input, .feed-search input, .note-composer textarea),
   & label:has(> input[type=checkbox]:focus-visible),
   .post-play:focus-visible span,
-  :is(.input, .feed-search, .iris-composer):has(:is(input, textarea):focus-visible),
+  :is(.input, .feed-search, .note-composer):has(:is(input, textarea):focus-visible),
   .look-choices input:focus-visible + span,
   :is(.transcript-cue, .edited-paragraph [data-t]):has(+ .transcript-cue-key:focus-visible),
   .post-fold:focus-visible::before {
@@ -22,7 +22,7 @@ img { display: block; max-width: 100%; }
     background-color: var(--focus-fill) !important;
     color: var(--text-1) !important;
   }
-  :is(.input input, .feed-search input, .iris-composer textarea, .post-fold):focus-visible { outline: none; }
+  :is(.input input, .feed-search input, .note-composer textarea, .post-fold):focus-visible { outline: none; }
   :is(button, a, summary, [role=button]):focus-visible:not(.post-link),
   .look-choices input:focus-visible + span,
   .post-link:focus-visible h3 {

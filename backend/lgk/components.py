@@ -70,6 +70,16 @@ def inspect(name):
     if not compatible(name):
         return None, "incompatible"
     entry = manifest[name]
+    if name == "asr" and entry.get("bundled"):
+        folder = Path(manifest_path).parent / "asr-engine"
+        try:
+            if not folder.exists() and not folder.is_symlink():
+                return None, "missing"
+            if entry.get("tree") and tree_hash(folder) == entry["tree"]:
+                return folder, "ready"
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return None, "damaged"
     expected = entry.get("tree") or (_verified.get(path(name)) if name == "asr" else None)
     if name == "browser" and expected != CFT_TREE:
         return None, "incompatible"
@@ -118,7 +128,10 @@ def require(group):
     for name in groups[group]:
         if not compatible(name):
             raise jobs.JobError("COMPONENT_SYSTEM", "此组件不支持当前的 macOS 版本或芯片。")
-        if not ready(name):
+        folder, state = inspect(name)
+        if folder is None:
+            if group != "asr" and state == "damaged":
+                raise jobs.JobError("COMPONENT_CAPTURE_DAMAGED", "采集组件完整性校验失败，等待重新安装。", wait=True)
             raise jobs.JobError("COMPONENT_" + group.upper(), "等待下载浏览器组件" if group != "asr" else "等待安装转写组件", wait=True)
 
 
@@ -135,8 +148,10 @@ def status():
         folder, state = inspect(name) if name == "asr" or capture_compatible else (None, "incompatible")
         result[name] = {
             "bytes": entry["bytes"], "installed": state == "ready", "version": entry["version"],
-            "downloaded": entry["bytes"] if folder else min(entry["bytes"], partial_size(name)),
-            "state": state, "reused": bool(folder and folder != path(name)),
+            "downloaded": entry["bytes"] if folder else (
+                0 if entry.get("bundled") else min(entry["bytes"], partial_size(name))),
+            "bundled": bool(entry.get("bundled")),
+            "state": state, "reused": bool(folder and not entry.get("bundled") and folder != path(name)),
             "minimum": entry["minimum"], "arch": entry.get("arch"),
         }
     return result
@@ -166,6 +181,8 @@ def install_one(name, report):
         return
     if not compatible(name):
         raise jobs.JobError("COMPONENT_SYSTEM", "此组件不支持当前的 macOS 版本或芯片。")
+    if manifest[name].get("bundled"):
+        raise jobs.JobError("ASR_BUNDLE", "随应用提供的语音识别引擎缺失或损坏，请重新安装灵感库。")
     target = path(name)
     target.parent.mkdir(parents=True, exist_ok=True)
     lock = target.parent / ".install.lock"
@@ -275,12 +292,12 @@ def resume_ready(group=None):
                 continue
         if not all(ready(n) for n in groups[key]):
             continue
-        codes = ("COMPONENT_CAPTURE","COMPONENT_DRIVER") if key == "capture" else ("COMPONENT_ASR","COMPONENT_ASR")
+        codes = ("COMPONENT_CAPTURE","COMPONENT_DRIVER","COMPONENT_CAPTURE_DAMAGED") if key == "capture" else ("COMPONENT_ASR",)
         with db.connect(write=True) as connection:
             if key == "capture":
                 jobs.finish_inactive_details(connection)
-            connection.execute("""UPDATE jobs SET state='queued',due=0,error_code=NULL,error=NULL
-                WHERE state='waiting' AND error_code IN (?,?)
+            connection.execute(f"""UPDATE jobs SET state='queued',due=0,error_code=NULL,error=NULL
+                WHERE state='waiting' AND error_code IN ({",".join("?" for _ in codes)})
                 AND (kind!='submit' OR EXISTS(SELECT 1 FROM submissions WHERE job_id=jobs.id))
                 AND (kind!='monitor' OR EXISTS(SELECT 1 FROM creators WHERE id=json_extract(jobs.payload,'$.id') AND paused=0))
                 AND (kind!='login' OR ?)

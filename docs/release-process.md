@@ -11,7 +11,7 @@
 - 此版本浏览器只有链接器临时签名，接受依据是预先审查的官方包和目录摘要，不表示 Google 签名或 Apple 公证。发行签名必须严格通过，Node 始终单独验证。升级时先独立复核上游来源、原包、目录、身份和驱动锁，再评审固定值变更。不得从待发布的目录反推白名单。发布前复测安装、跨归档复用、损坏拒绝、隔离启动以及实际系统安全提示。
 - 从 Sparkle 官方 Release 取 2.10.1 的 Sparkle-2.10.1.tar.xz，解到 dist/sparkle-2.10.1。
 - 用 Sparkle generate_keys 的 --account com.madsgao.lingganku 建立专用签名身份。通过 Keychain 保管私钥，将独立恢复备份保存在受保护的位置。
-- 执行 `SPARKEEPS_PUBLIC_BUILD=1 sh desktop/build.sh`。公开包使用 CPython 3.12、锁定的基础依赖和独立构建的 FFmpeg。三个功能归档输出至 dist/light-构建号。将同一次构建的归档、DMG 和校验文件一起上传至对应版本，应用内清单绑定其 SHA-256。测试源可以在隔离服务中用 LGK_COMPONENT_MANIFEST 和 LGK_COMPONENT_ROOT 指定不同清单及安装目录。基础包及组件最低 macOS 13.5。
+- 执行 `SPARKEEPS_PUBLIC_BUILD=1 sh desktop/build.sh`。公开包使用 CPython 3.12、锁定的基础依赖和独立构建的 FFmpeg。Whisper 识别引擎随应用安装并通过应用内清单校验，模型继续按需下载或复用。浏览器和驱动归档输出至 dist/light-构建号。将同一次构建的归档、DMG 和校验文件一起上传至对应版本，应用内清单绑定其 SHA-256。测试源可以在隔离服务中用 LGK_COMPONENT_MANIFEST 和 LGK_COMPONENT_ROOT 指定不同清单及安装目录。基础包及组件最低 macOS 13.5。
 - 用 `sh release-tools/package_dmg.sh APP DMG` 生成并校验映像。公开资产包括 DMG、校验文件、FFmpeg 对应源码归档，以及含实际编译命令的 desktop/build_release_ffmpeg.sh。
 - 发 Release 时，先将对应桌面源码提交到公开仓库，并用同一提交创建版本标签。上传前核查第三方版权、应用素材及 FFmpeg 对应源码。私钥、本地数据、浏览器账号、模型缓存和开发历史留在开发环境。
 

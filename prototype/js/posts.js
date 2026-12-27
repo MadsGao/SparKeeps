@@ -51,8 +51,8 @@ async function loadPostNotes(id) {
 function postCommentThread(id, notes) {
   const draft = postDrafts.get(id) || "";
   const rows = [...notes].sort((a, b) => b.created - a.created);
-  return `<form class="iris-composer" onsubmit="event.preventDefault();savePostComment('${id}',this)">
-    <div class="iris-input">
+  return `<form class="note-composer" onsubmit="event.preventDefault();savePostComment('${id}',this)">
+    <div class="note-input">
       <textarea rows="1" aria-label="我的评论" placeholder="写下你的想法…" name="text" required maxlength="30000" oninput="postDrafts.set('${id}',this.value);updateCommentInput(this)">${esc(draft)}</textarea>
       <button type="submit" title="发送评论" aria-label="发送评论" ${draft.trim() ? "" : "disabled"}>${ic("right")}</button>
     </div>
@@ -591,13 +591,13 @@ function savePostComment(id, form) {
       await refreshPage();
       if (post) {
         if (restoreFocus && origin === location.hash && document.activeElement === document.body) {
-          $(`#view .text-post[data-feed-id="${CSS.escape(id)}"] .iris-composer textarea`)?.focus({preventScroll:true});
+          $(`#view .text-post[data-feed-id="${CSS.escape(id)}"] .note-composer textarea`)?.focus({preventScroll:true});
         }
         toast("已发送评论");
       }
     } finally {
       input.readOnly = false;
-      if (form.classList.contains("iris-composer")) updateCommentInput(input);
+      if (form.classList.contains("note-composer")) updateCommentInput(input);
       else button.disabled = false;
     }
   });

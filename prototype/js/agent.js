@@ -13,53 +13,71 @@ function pageAgent() {
         <div class="appr-acts"><button class="btn" onclick="decide('${approval.id}', false)">拒绝</button><button class="btn primary" onclick="decide('${approval.id}', true)">批准</button></div>
       </article>`).join("")}</section>` : ""}
     <div class="ag-grid">
-      <section class="panel"><header class="ph"><h2>执行记录</h2>${active ? '<span class="live">运行中</span>' : ""}</header>
+      <section class="panel">${agentCallHistory()}<header class="ph"><h2>执行记录</h2>${active ? '<span class="live">运行中</span>' : ""}</header>
         ${D.runs.length ? D.runs.map(agentJob).join("") : '<p class="tools muted">投递和转写任务会显示在这里。</p>'}
       </section>
-      <section class="panel"><header class="ph"><h2>Agent 连接</h2><button class="btn sm" onclick="openAgentSetup()">＋ 接入</button></header>
+      <section class="panel"><header class="ph"><h2>Agent 连接</h2><a class="btn sm" href="#/settings?section=agent">接入助手</a></header>
         ${connectedAgentRows()}
-        <div class="tools"><h4>开放给 Agent 的工具</h4><p>${["提交内容", "查询任务", "搜索灵感库", "读取文稿", "写入 AI 分析", "查询整体数据"].map((tool) => `<span class="tag">${tool}</span>`).join("")}</p>
-          <p class="muted">登录状态只保存在本机。Agent 可以建议一条灵感，由你决定是否采纳。</p></div>
       </section>
     </div>
   </div>`;
 }
+const agentOperations = new Map(Object.entries({
+  pair: "授权助手", ping: "检查连接", saved: "查询收藏", works: "查询作品", search: "搜索灵感库",
+  content: "读取作品", transcript: "读取文稿", summary: "读取摘要", ideas: "查询灵感",
+  notes: "查询笔记", highlights: "查询高亮", tags: "查询标签", creators: "查询博主",
+  tasks: "查询任务", "stats followers": "查询粉丝数据", overview: "查询数据概览",
+  favorite: "修改收藏", idea: "添加灵感", highlight: "添加高亮", comment: "添加评论",
+  tag: "添加标签", "set-tags": "修改标签", refresh: "刷新粉丝数据", process: "提交处理任务",
+  document: "提交文稿任务", submit: "投递链接", receipt: "查询回执", analysis: "写入分析",
+  approval: "查询审批", lgk_ping: "检查连接", submit_content: "投递链接",
+  get_job_status: "查询任务", search_inspirations: "搜索灵感库", get_content: "读取作品",
+  get_own_overview: "查询数据概览", add_agent_analysis: "写入分析", get_approval_status: "查询审批"
+}));
+const agentResults = new Map(Object.entries({
+  ok: "成功", denied: "已拒绝", failed: "失败", preview: "已预览，等待确认"
+}));
+function agentCallLabel(tool) {
+  const cli = /^cli\.(.+)\.([a-z_]+)$/.exec(tool);
+  if (!cli) return agentOperations.get(tool) || "其他工具调用";
+  const [, action, state] = cli;
+  return (agentOperations.get(action) || "其他操作") + " · " + (agentResults.get(state) || "结果未知");
+}
+
+function agentCallHistory() {
+  const calls = D.calls || [];
+  return `<details class="agent-calls"><summary>最近调用记录（${calls.length}）</summary>
+    ${calls.length ? calls.map(call => `<div><b>${esc(call.name)}</b><span>${esc(agentCallLabel(call.tool))}</span><time>${dateText(call.created)}</time></div>`).join("") : "<p>暂无调用记录。</p>"}
+  </details>`;
+}
+
+const agentScopeLabels = {
+  read: "读取文稿、灵感和整体数据",
+  submit: "投递链接与查询回执",
+  cli_submit: "通过 CLI 投递链接并查看自己的回执",
+  analysis: "写入 AI 分析",
+  cli_write: "管理收藏、笔记、高亮、评论和标签",
+  cli_refresh: "刷新粉丝数据",
+  cli_process: "触发内容处理（可能产生费用）"
+};
 function connectedAgentRows() {
-  const labels = { submit: "投递内容", read: "读取资料", analysis: "写入分析" };
-  if (!D.agents.length) return '<p class="tools muted">还没有接入 Agent。</p>';
+  if (!D.agents.length) return '<p class="tools muted">还没有连接助手。</p>';
   return D.agents.map(agent => {
     const scopes = Array.isArray(agent.scopes) ? agent.scopes : JSON.parse(agent.scopes || "[]");
-    const permissions = scopes.map(scope => labels[scope]).filter(Boolean).join("、");
+    const waiting = D.calls?.some(c => c.agent_id === agent.id && c.tool === "cli.pair.ok") &&
+      !D.calls.some(c => c.agent_id === agent.id && c.tool === "cli.ping.ok");
+    const permissions = scopes.map(scope => Object.hasOwn(agentScopeLabels, scope) ? agentScopeLabels[scope] : esc(scope)).join(" · ") || "未授予权限";
     return `<div class="agent-row"><span class="ag-av" aria-hidden="true">${esc(agent.name.slice(0, 1))}</span>
-      <div><b>${esc(agent.name)}</b><small class="muted">${permissions} · <time>${dateText(agent.created)} 接入</time></small></div>
-      <details class="agent-menu" name="agent-actions" data-id="${esc(agent.id)}"><summary class="ibtn" aria-label="${esc(agent.name)} 的连接操作">${ic("more")}</summary>
-        <div class="agent-menu-items">${agent.token_saved ? '<button data-action="view">查看令牌</button>' : ""}
-          <button data-action="rotate">重新生成令牌</button><button class="down" data-action="remove">移除连接</button></div>
-      </details></div>`;
+      <div><b>${esc(agent.name)}</b><small class="muted">${permissions} · <time>${dateText(agent.created)} ${waiting ? "已授权，等待验证" : "接入"}</time></small></div>
+      <button class="btn sm" data-disconnect="${esc(agent.id)}" aria-label="断开与${esc(agent.name)}的连接">断开</button></div>`;
   }).join("");
 }
 document.addEventListener("click", event => {
-  const menu = document.querySelector(".agent-menu[open]");
-  if (!menu) return;
-  const action = event.target.closest("[data-action]");
-  if (menu.contains(event.target) && !action) return;
-  menu.open = false;
-  if (!action || !menu.contains(action)) return;
-  menu.querySelector("summary").focus({ preventScroll:true });
-  const agent = D.agents.find(entry => entry.id === menu.dataset.id);
-  if (!agent) return;
-  if (action.dataset.action === "remove") confirmAgentRemoval(agent);
-  if (action.dataset.action === "rotate") confirmAgentToken(agent);
-  if (action.dataset.action === "view") openAgentToken(agent.id);
+  const button = event.target.closest("[data-disconnect]");
+  if (!button) return;
+  const agent = D.agents.find(entry => entry.id === button.dataset.disconnect);
+  if (agent) confirmAgentRemoval(agent);
 });
-document.addEventListener("keydown", event => {
-  const menu = event.target.closest(".agent-menu[open]");
-  if (menu && event.key === "Escape") {
-    menu.open = false;
-    menu.querySelector("summary").focus();
-    event.stopPropagation();
-  }
-}, true);
 function agentJob(job) {
   if (job.kind === "submit" && job.state === "done") job = { ...job, step: "链接已保存", error: "作品信息已获取" };
   const style = { done: "done", running: "run", failed: "fail" }[job.state] || "";
@@ -71,87 +89,150 @@ function decide(id, approve) {
   run(async () => { await request("/approvals/" + id, "POST", { approve }); await refreshPage(); });
 }
 function confirmAgentRemoval(agent) {
-  const sheet = openOverlay(`<div class="intake"><h3>移除「${esc(agent.name)}」的连接？</h3>
-    <p class="muted">${dateText(agent.created)} 接入。移除后令牌立即失效，已投递的内容会保留。</p>
+  const sheet = openOverlay(`<div class="intake"><h3>断开与「${esc(agent.name)}」的连接？</h3>
+    <p class="muted">${dateText(agent.created)} 接入。断开后助手将失去访问权限，已保存的资料会保留。</p>
     <div class="ik-foot"><button class="btn ghost" onclick="closeOverlay()">取消</button>
-    <button class="btn primary" data-remove>移除连接</button></div></div>`, "intake-sheet");
+    <button class="btn primary" data-remove>断开连接</button></div></div>`, "intake-sheet");
   const button = sheet.querySelector("[data-remove]");
   button.onclick = () => run(async () => {
     button.disabled = true;
     try {
       await request("/agents/" + encodeURIComponent(agent.id), "DELETE");
+      if (pendingPair?.id === agent.id) pendingPair = null;
+      if (verifiedAgent === agent.id) verifiedAgent = null;
+      if (!pendingPair && !verifiedAgent) pairMessage = "";
       if (sheet.isConnected) closeOverlay();
       await refreshPage();
-      toast("已移除连接");
+      toast("已断开连接");
     } finally { button.disabled = false; }
   });
 }
-function openAgentSetup() {
-  openOverlay(`<form class="intake" onsubmit="event.preventDefault(); createAgent(this)">
-    <h3 class="serif">接入新的 Agent</h3>
-    <label class="input"><input name="name" required maxlength="80" placeholder="Agent 名称" aria-label="Agent 名称"></label>
-    <label class="ik-local"><input type="checkbox" name="read"> 允许读取文稿、灵感和整体数据</label>
-    <label class="ik-local"><input type="checkbox" name="analysis"> 允许写入 AI 分析</label>
-    <p class="muted">Agent 只需投递链接，视频会按自动转写设置处理。</p>
-    <div class="ik-foot"><button type="button" class="btn ghost" onclick="closeOverlay()">取消</button><button class="btn primary">生成投递令牌</button></div>
-  </form>`, "intake-sheet");
-  $(".sheet input[name='name']")?.focus();
-}
-function createAgent(form) {
-  run(async () => {
-    const data = new FormData(form);
-    const scopes = ["read", "analysis"].filter((scope) => data.has(scope));
-    const result = await request("/agents", "POST", { name: data.get("name"), scopes });
-    showAgentToken(data.get("name"), result.token, true);
-    await refreshPage();
-  });
+
+// Only the short-lived request identifier is needed after copying.
+let pendingPair = null;
+let verifiedAgent = null;
+let pairMessage = "";
+let pairBusy = false;
+let pairTimer;
+let pairRevision = 0;
+
+function paintPairing() {
+  const button = $("#pair-copy");
+  if (!button) return;
+  button.disabled = pairBusy;
+  button.textContent = pairBusy ? "正在复制…" : "复制接入说明";
+  const status = $("#pair-status");
+  if (status.textContent !== pairMessage) status.textContent = pairMessage;
 }
 
-function openAgentToken(id) {
-  const agent = D.agents.find((entry) => entry.id === id);
-  if (!agent) return;
-  if (!agent.token_saved) return confirmAgentToken(agent);
-  const page = route.name;
-  run(async () => {
-    const { token } = await request("/agents/" + id + "/token");
-    if (route.name !== page) return;
-    if (token) showAgentToken(agent.name, token);
-    else confirmAgentToken(agent);
-  });
+async function cancelPair(id) {
+  const result = await request("/cli/pairing/" + encodeURIComponent(id), "DELETE");
+  if (!result?.ok) throw new Error("取消失败");
 }
 
-function confirmAgentToken(agent) {
-  const sheet = openOverlay(`<div class="intake"><h3 class="serif">重新生成 ${esc(agent.name)} 的令牌？</h3>
-    <p>旧令牌会立即失效，请把新令牌更新到 Agent 里。</p>
-    <div class="ik-foot"><button class="btn ghost" onclick="closeOverlay()">取消</button>
-      <button class="btn primary" data-rotate>重新生成</button></div></div>`, "intake-sheet");
-  $("[data-rotate]", sheet).onclick = (event) => {
-    const button = event.currentTarget;
-    button.disabled = true;
-    run(async () => {
-      try {
-        const { token } = await request("/agents/" + agent.id + "/token", "POST");
-        if (sheet.isConnected) showAgentToken(agent.name, token);
-        await refreshPage();
-      } finally {
-        button.disabled = false;
+async function copyPairingInstructions() {
+  if (pairBusy) return;
+  pairBusy = true;
+  verifiedAgent = null;
+  pairMessage = "";
+  paintPairing();
+  let id;
+  try {
+    // The server invalidates its previous ticket atomically on issuance.
+    pendingPair = null;
+    let expires;
+    const instructions = request("/cli/pairing", "POST", {}).then(data => {
+      id = data.pairing_id;
+      expires = Number(data.expires_at) * 1000;
+      if (!id || !Number.isFinite(expires) || expires <= Date.now() ||
+          typeof data.instructions !== "string" || !data.instructions.trim() || /lgk_[A-Za-z0-9_-]{43}/.test(data.instructions)) {
+        throw new Error("无效的接入说明");
       }
+      return data.instructions;
     });
-  };
+    // WebKit requires the clipboard write itself to begin in the click handler.
+    try {
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        const text = instructions.then(value => new Blob([value], {type:"text/plain"}));
+        text.catch(() => {}); // Permission denial can precede the server response.
+        await navigator.clipboard.write([new ClipboardItem({"text/plain": text})]);
+      } else await navigator.clipboard.writeText(await instructions);
+    } finally {
+      await instructions; // Obtain the cancellation ID even if permission was denied immediately.
+    }
+    pendingPair = {id, expires};
+    pairMessage = "已复制，请在 " + new Date(expires).toLocaleTimeString("zh-CN") + " 前粘贴给可信的本机助手。";
+  } catch {
+    if (!id) pairMessage = "未能生成接入说明，请稍后重试。";
+    else {
+      try {
+        await cancelPair(id);
+        pairMessage = "复制失败，本次授权已撤销。请检查剪贴板权限后重试。";
+      } catch {
+        pairMessage = "复制失败，未能确认撤销。请勿使用本次说明，等待授权过期。";
+      }
+    }
+  } finally {
+    pairBusy = false;
+    paintPairing();
+    watchAgentConnections();
+  }
 }
 
-function showAgentToken(name, token, includeSetup = false) {
-  const sheet = openOverlay(`<div class="intake">
-    <h3 class="serif">${esc(name)}的投递令牌</h3>
-    <label class="input"><input id="agent-token" aria-label="投递令牌" type="text" readonly spellcheck="false" autocomplete="off"></label>
-    <div class="ik-foot">
-      ${includeSetup ? '<button class="btn" data-copy-setup>复制接入说明</button>' : ""}
-      <button class="btn primary" data-copy-token>复制令牌</button>
-    </div></div>`, "intake-sheet");
-  const field = $("#agent-token", sheet);
-  field.value = token;
-  const copy = (text) => run(async () => { await navigator.clipboard.writeText(text); toast("已复制"); });
-  $("[data-copy-token]", sheet).onclick = () => copy(field.value);
-  const setup = $("[data-copy-setup]", sheet);
-  if (setup) setup.onclick = () => copy(`请阅读 ${location.origin}/agent/setup.md 并接入灵感库。专属令牌是 ${field.value}，请调用 lgk_ping 验证连接。`);
+function checkPairing(state) {
+  if (pairBusy) return;
+  if (verifiedAgent && !state.agents.some(entry => entry.id === verifiedAgent && !entry.revoked)) {
+    verifiedAgent = null;
+    pairMessage = "已断开连接。";
+  }
+  if (!pendingPair) return;
+  const {id, expires} = pendingPair;
+  const agent = state.agents.find(entry => entry.id === id);
+  if (agent?.revoked) {
+    pairMessage = "已断开连接。";
+    pendingPair = null;
+  } else if (agent) {
+    if (state.calls?.some(call => call.agent_id === id && call.tool === "cli.ping.ok")) {
+      verifiedAgent = id;
+      pairMessage = "已连接「" + agent.name + "」。";
+      pendingPair = null;
+    } else pairMessage = "已授权，等待助手验证连接。";
+  } else if (Date.now() >= expires) {
+    pendingPair = null;
+    pairMessage = "接入说明已过期，请重新复制。";
+  }
+}
+
+function watchAgentConnections() {
+  clearTimeout(pairTimer);
+  const panel = $("#pair-list");
+  const revision = ++pairRevision;
+  if (!panel) return;
+  paintPairing();
+  async function poll() {
+    if (!panel.isConnected || revision !== pairRevision) return;
+    try {
+      const state = await request("/agents");
+      if (!panel.isConnected || revision !== pairRevision) return;
+      checkPairing(state);
+      const before = JSON.stringify([D.agents,D.calls]);
+      setConnectedAgents(state);
+      if (before !== JSON.stringify([D.agents,D.calls])) {
+        const open = panel.querySelector("details")?.open;
+        const focus = panel.contains(document.activeElement) && document.activeElement;
+        panel.innerHTML = connectedAgentRows() + agentCallHistory();
+        panel.querySelector("details").open = open;
+        if (focus) {
+          const target = focus.dataset.disconnect;
+          (target ? panel.querySelector('[data-disconnect="' + CSS.escape(target) + '"]') : panel.querySelector("summary"))?.focus({preventScroll:true});
+        }
+      }
+    } catch {
+      if (pendingPair && revision === pairRevision) pairMessage = "暂时无法确认连接，正在重新检测。";
+    }
+    if (!panel.isConnected || revision !== pairRevision) return;
+    paintPairing();
+    pairTimer = setTimeout(poll, pendingPair ? 1800 : 10000);
+  }
+  pairTimer = setTimeout(poll, pendingPair ? 900 : 10000);
 }

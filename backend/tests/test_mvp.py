@@ -287,7 +287,7 @@ def test_rest_and_mcp_same_submission(database, monkeypatch):
         assert client.post("/api/v1/session", json={"password": "example-test-password"},
                            headers={"Origin": "https://other.invalid"}).status_code == 403
         assert client.post("/api/v1/session", json={"password": "example-test-password"}).status_code == 200
-        created = client.post("/api/v1/agents", json={"name": "test agent", "scopes": ["read", "analysis"]}).json()
+        created = client.post("/api/v1/agents", json={"name": "test agent", "scopes": ["submit", "read", "analysis"]}).json()
         token_path = "/api/v1/agents/" + created["id"] + "/token"
         revealed = client.get(token_path)
         assert revealed.json() == {"token": created["token"]}
@@ -344,6 +344,28 @@ def test_rest_and_mcp_same_submission(database, monkeypatch):
         assert call("lgk_ping")["ok"]
         assert client.delete("/api/v1/agents/" + created["id"]).status_code == 200
         assert client.get(token_path).status_code == 404
+        assert client.post("/mcp", headers=headers, json={}).status_code == 401
+        for empty in ({}, {"scopes": []}):
+            assert client.post("/api/v1/agents", json={"name":"empty", **empty}).status_code == 422
+        reader = client.post("/api/v1/agents", json={"name":"reader","scopes":["read"]}).json()
+        assert json.loads(agents.find(reader["token"])["scopes"]) == ["read"]
+        headers["Authorization"] = "Bearer " + reader["token"]
+        assert call("lgk_ping")["ok"]
+        assert call("get_content", {"content_id":content_id})["id"] == content_id
+        for name, args in (("submit_content", {"url":url}),
+                           ("add_agent_analysis", {"content_id":content_id,"body":"forbidden"})):
+            denied = client.post("/mcp", headers=headers, json={
+                "jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name,"arguments":args}
+            }).json()["result"]
+            assert denied["isError"] and "权限" in denied["content"][0]["text"]
+        def cli(command, **options):
+            return client.post("/cli/v1/run", headers=headers, json={"command":command, **options})
+        assert cli("tasks").status_code == 200
+        for command in ("submit","favorite","idea","analysis","process","document"):
+            assert cli(command,id=content_id).status_code == 403
+        assert cli("stats followers",refresh=True).status_code == 403
+        assert client.delete("/api/v1/agents/" + reader["id"]).status_code == 200
+        assert cli("tasks").status_code == 401
         assert client.post("/mcp", headers=headers, json={}).status_code == 401
         client.cookies.clear()
         assert client.get(token_path).status_code == 401

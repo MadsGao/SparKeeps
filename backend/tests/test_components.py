@@ -31,6 +31,33 @@ def release(tmp_path, monkeypatch):
     return data
 
 
+def test_bundled_asr_never_downloads_or_falls_back_to_old_engine(tmp_path, monkeypatch):
+    resources = tmp_path / "Resources"
+    engine = resources / "asr-engine"
+    engine.mkdir(parents=True)
+    module = engine / "engine.py"
+    module.write_text("trusted")
+    entry = dict(bundled=True, tree=components.tree_hash(engine), bytes=7,
+                 minimum="13.5", version="0.4.3", arch="arm64")
+    monkeypatch.setattr(components, "manifest", {"asr": entry})
+    monkeypatch.setattr(components, "manifest_path", str(resources / "components.json"))
+    monkeypatch.setattr(components.platform, "mac_ver", lambda: ("13.5", (), "arm64"))
+    monkeypatch.setattr(components.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(components, "candidates", lambda name: pytest.fail("searched legacy runtime"))
+    monkeypatch.setattr(components, "install_archive", lambda *args: pytest.fail("downloaded runtime"))
+
+    assert components.runtime("asr") == engine
+    assert components.status()["asr"]["bundled"]
+    components.install_one("asr", lambda _: None)
+    module.write_text("changed")
+    assert components.status()["asr"]["state"] == "damaged"
+    with pytest.raises(jobs.JobError) as err:
+        components.install_one("asr", lambda _: None)
+    assert err.value.code == "ASR_BUNDLE"
+    engine.rename(resources / "absent")
+    assert components.inspect("asr") == (None, "missing")
+
+
 def test_resume_verified_and_reuse(release, monkeypatch):
     partial = components.path("driver").with_suffix(".part")
     partial.parent.mkdir(parents=True)

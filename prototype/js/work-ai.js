@@ -17,6 +17,9 @@ function busyWorkDocument(ai, task) {
 }
 
 function workDocumentControl(ai, task, label, ready = Boolean(ai.documents?.[task]), compact = false) {
+  if (ai.jobs?.[task]?.error_code === "DOCUMENT_PROTECTED") {
+    return '<span class="muted" role="status">已有标注或配套译文，已保留现有文稿。</span>';
+  }
   if (ai.restored && ready) return "";
   if (ai?.jobs?.[task]?.error_code === "MODEL_CONFIRM") return '<span role="status">AI 请求结果未知，请在任务中心确认是否重新请求。</span>';
   const job = workDocumentJob(ai, task);

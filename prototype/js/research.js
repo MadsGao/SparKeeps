@@ -1222,7 +1222,7 @@ function dock(travel = false) {
   if (!player || !R.floated) return;
   R.floated = false;
   movePlayer(player, () => {
-    document.documentElement.style.removeProperty("--iris-float-bottom");
+    document.documentElement.style.removeProperty("--notes-bottom");
     player.classList.remove("floating", "glass");
     player.removeAttribute("style");
   }, travel);
@@ -1248,8 +1248,7 @@ function placeFloating(player, left, top, width) {
   const { x, y, height } = rect;
   Object.assign(player.style, { left: x + "px", top: y + "px", width: rect.width + "px", height: height + "px" });
   if (rect.button) Object.assign(button.style, { left: rect.button.x + "px", top: rect.button.y + "px" });
-  const nearLauncher = x + rect.width > innerWidth - 176 && y + height > innerHeight - 145;
-  document.documentElement.style.setProperty("--iris-float-bottom", nearLauncher ? (innerHeight - y + 8) + "px" : "18px");
+  document.documentElement.style.setProperty("--notes-bottom", x + rect.width > innerWidth - 176 && y + height > innerHeight - 145 ? (innerHeight - y + 8) + "px" : "18px");
 }
 
 function restoreFloatingPosition() {
@@ -1381,19 +1380,7 @@ function researchMounted(id) {
       $("[data-i='" + Number(note.anchor.paragraph) + "']")?.scrollIntoView({ block: "center" });
     }
   }
-  if (irisOrigin?.from === id) {
-    irisOrigin = null;
-    openDrawer("ai", false, "", false);
-  } else if (irisOrigin?.to === id && !$("#iris-return")) {
-    const back = document.createElement("button");
-    back.id = "iris-return";
-    back.className = "btn sm";
-    back.textContent = "返回 " + irisProfile.name + " 对话";
-    back.onclick = () => history.back();
-    $(".research-main")?.prepend(back);
-    if (note && !note.quote) openDrawer("notes", false, "", false).then(open => { if (open) showIdeaCard(note.id); });
-  }
-  if (irisPendingSource?.content_id === id) followIrisCitation();
+  if (note && !note.quote) openDrawer("notes", false, false).then(open => { if (open) showIdeaCard(note.id); });
   $("#ambient").classList.add("top-only");
   if (readerMotion?.opening) {
     const cover = $("#reader .x-cover");

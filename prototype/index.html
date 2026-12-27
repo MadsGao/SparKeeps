@@ -31,7 +31,6 @@
   <link rel="stylesheet" href="css/agent.css?v=sidebar-theme-1">
   <link rel="stylesheet" href="css/overlays.css?v=097a16ae09">
   <link rel="stylesheet" href="css/immersive-player.css?v=stage-light-36">
-  <link rel="stylesheet" href="css/iris.css?v=detail-020">
   <link rel="stylesheet" href="css/scroll-overlay.css?v=b3">
   <link rel="stylesheet" href="css/reader-notes.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/version-c.css?v=reader-motion-2">
@@ -74,10 +73,6 @@
           <p>灵感库桌面版免费使用，本地保存的素材数量不受限制。打开「早期支持」，可以了解早期支持者权益。</p>
         </div>
       </article>
-      <article data-update="2026-11-25-iris" hidden>
-        <time datetime="2026-11-25">2026.11.25</time>
-        <div><h3>阅读时和 Iris 聊两句</h3><p>选中一段文字就能问 Iris。切换素材后，仍可以接着之前的对话聊。</p></div>
-      </article>
       </div>
     </section>
     <section id="offer-panel" class="support-offer" role="tabpanel" aria-labelledby="offer-tab" tabindex="0" inert>
@@ -104,7 +99,7 @@
     </section>
   </dialog>
   <div class="sel-bar glass" id="selBar" role="group" aria-label="选中文字" hidden>
-    <button class="mine" onclick="selAction('hl')">高亮</button><button onclick="selAction('note')">记一笔</button><button class="ai" onclick="selAction('ai')">问 Iris</button>
+    <button class="mine" onclick="selAction('hl')">高亮</button><button onclick="selAction('note')">记一笔</button>
   </div>
   <form id="selection-note" class="anchored-note" aria-label="选区速记" hidden>
     <div class="note-capsule">
@@ -131,8 +126,6 @@
     <div class="highlight-quote"></div><div class="highlight-notes"></div>
     <div class="highlight-actions"><button type="button" onclick="noteFromHighlight()">记一笔</button><button type="button" onclick="editIdea(activeMarkId)">编辑灵感</button><button type="button" class="confirm-control" aria-label="删除" aria-expanded="false" onclick="confirmHighlightDelete(event,this)"><span>删除</span><span class="confirm-word">确认删除</span></button></div>
   </div>
-  <button id="iris-launch" onclick="showIris()" hidden></button>
-  <aside id="iris-global" class="drawer glass" aria-label="助理对话" hidden></aside>
   <section popover="auto" id="task-center" role="dialog" aria-labelledby="task-heading">
     <header><h2 id="task-heading">任务中心</h2>
       <button class="ibtn" type="button" aria-label="关闭任务中心" popovertarget="task-center" popovertargetaction="hide" autofocus>×</button>
@@ -157,10 +150,7 @@
   <script src="js/feed.js?v=feed-3cac06"></script>
   <script src="js/immersive-player.js?v=stage-light-36"></script>
   <script src="js/research.js?v=reader-1226d2"></script>
-  <script type="module" src="js/iris-appearance.js?v=feab3d99a0"></script>
-  <script src="js/iris-profile.js?v=e4ad1363f9"></script>
-  <script src="js/iris-chat.js?v=detail-020"></script>
-  <script src="js/iris.js?v=field-focus-3"></script>
+  <script src="js/model-settings.js"></script>
   <script src="js/work-ai.js?v=reader-1226d2"></script>
   <script src="js/reading.js?v=feed-3cac06"></script>
   <script src="js/subscription-notices.js?v=article-cards-5"></script>

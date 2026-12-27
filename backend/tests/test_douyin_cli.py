@@ -85,3 +85,41 @@ def test_iris_cli_confirmation_and_discovery(monkeypatch):
         assert calls[-1] == ("user","follower-count")
 
     asyncio.run(check())
+
+
+def test_favorites_1012_identity_and_cursor(monkeypatch):
+    import pytest
+
+    def detail(key):
+        return {"ItemInfo": {"BaseInfo": {"Id": key, "ItemTitle": str(key)}, "VideoInfo": {}},
+                "RelatedUserInfo": {}}
+
+    def parse(**kwargs):
+        return [(post.external_id, post.title) for post in cli.page_posts(cli.normalize(kwargs))]
+
+    assert parse(ItemIds=[11, 22], Items=[detail(22)]) == [("11", "抖音作品 11"), ("22", "22")]
+    assert parse(ItemIds=[11, 22], Items=[detail(22), detail(11)]) == [("11", "11"), ("22", "22")]
+    assert parse(Items=[detail(11)]) == [("11", "11")]
+    assert parse(ItemIds=[11]) == parse(ItemIds=[11], Items=[]) == [("11", "抖音作品 11")]
+    for bad in (dict(ItemIds=[11], Items=[detail(22)]), dict(ItemIds=[True]), dict(ItemIds=[0]),
+                dict(ItemIds=[11], Items=[{}]), dict(Items=[dict(detail(11), ItemId=22)])):
+        with pytest.raises(cli.jobs.JobError):
+            parse(**bad)
+
+    pages = []
+    async def call(*args):
+        pages.append(int(args[-1]))
+        if len(pages) == 1:
+            return {"err_no": 0, "data": {"ItemIds": [11], "Items": [], "HasMore": True, "Cursor": 1500000}}
+        return {"data": {"ItemIds": [22, 11], "Items": [detail(22)], "HasMore": False}}
+
+    monkeypatch.setattr(cli, "call", call)
+    posts = asyncio.run(cli.collect("favorites", 1, 2))
+    assert pages == [2000000, 1500001]
+    assert list(posts) == ["11", "22"]
+    for invalid in ({"err_no": 1}, {"HasMore": True, "Cursor": 1999999}, {"HasMore": "unknown"}):
+        async def broken(*args):
+            return {"ItemIds": [11], "HasMore": False, **invalid}
+        monkeypatch.setattr(cli, "call", broken)
+        with pytest.raises(cli.jobs.JobError):
+            asyncio.run(cli.collect("favorites", 1, 2))

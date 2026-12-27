@@ -16,7 +16,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, Response, Up
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import components, article_video, agents, covers, db, iris_cli, iris_search, iris_turn, jobs, library, llm, markdown_export, metrics, work_reports, platforms, reading, speech, work_ai, video_downloads
+from . import components, article_video, agents, covers, db, model_cli, iris_search, iris_turn, jobs, library, llm, markdown_export, metrics, work_reports, platforms, reading, speech, work_ai, video_downloads
 
 from . import video_settings
 
@@ -64,6 +64,8 @@ def login(body: Password, response: Response):
             salt = secrets.token_hex(16)
             auth = {"salt": salt, "password": password_hash(body.password, salt), "secret": secrets.token_hex(32)}
             db.set_value(connection, "auth", auth)
+    from . import cli_pairing
+    cli_pairing.invalidate()
     age = 30 * 86400
     expiration = str(int(time.time()) + age)
     response.set_cookie(SESSION, expiration + "." + signature(auth["secret"], expiration),
@@ -341,7 +343,7 @@ class WorkDocument(BaseModel):
 def generate_work_document(content_id: str, body: WorkDocument):
     with db.connect(write=True) as connection:
         kind, blocks = work_ai.current_source(content_id, connection)
-        if body.task == "edited" and body.version is not None and body.version != work_ai.version_of(kind, blocks):
+        if body.task in ("edited", "overview") and body.version is not None and body.version != work_ai.version_of(kind, blocks):
             raise HTTPException(409, "本机原稿已变化，请重新打开作品。")
         if body.task in ("translation", "edited_zh"):
             try:
@@ -363,14 +365,50 @@ def generate_work_document(content_id: str, body: WorkDocument):
         return {"job_id": work_ai.enqueue_document(connection, content_id, kind, blocks, body.task, body.refresh, body.default_api, body.binding, body.edition_version)}
 
 
+class AutoDocuments(BaseModel):
+    edited: bool = Field(strict=True)
+    overview: bool = Field(strict=True)
+    translation: bool = Field(strict=True)
+
+
+@router.get("/settings/auto-documents")
+def auto_documents():
+    saved = db.setting("auto_documents", {})
+    return {key: bool(saved.get(key)) for key in AutoDocuments.model_fields}
+
+
+@router.put("/settings/auto-documents")
+def set_auto_documents(body: AutoDocuments):
+    flags = body.model_dump()
+    with db.connect(write=True) as connection:
+        previous = video_downloads.setting(connection, "auto_documents", {})
+        now = time.time()
+        db.set_value(connection, "auto_documents", {
+            key: (previous.get(key) or now) if enabled else 0 for key, enabled in flags.items()
+        })
+    return flags
+
+
+class EngineTest(BaseModel):
+    model: str = Field(default="", max_length=200)
+
+
+@router.post("/settings/engines/{engine}/test")
+async def test_engine(engine: Literal["codex", "claude", "grok"], body: EngineTest):
+    model, _ = await model_cli.complete(db.uid(), engine, body.model.strip() or None, "回复 OK", lambda _: None)
+    return {"ok": True, "model": model, "ready": True}
+
+
+@router.get("/settings/engines")
 @router.get("/iris/engines")
 def iris_engines():
-    return iris_cli.engines()
+    return model_cli.engines()
 
 
+@router.get("/settings/engines/{engine}/models")
 @router.get("/iris/engines/{engine}/models")
 async def iris_models(engine: Literal["codex", "claude", "grok"]):
-    return {"models": await iris_cli.models(engine)}
+    return {"models": await model_cli.models(engine)}
 
 
 @router.post("/contents/{content_id}/work-chat/{job_id}/cancel")
@@ -473,7 +511,7 @@ def send_iris_message(chat_id: str, body: IrisMessage):
             choice = llm.routes(config)["iris"]
             source = choice["source"]
             payload["model"] = choice.get("model") or None
-            if source in iris_cli.NAMES:
+            if source in model_cli.NAMES:
                 payload["engine"] = source
             else:
                 payload["model"] = payload["model"] or config.get("model")
@@ -783,7 +821,7 @@ def active_jobs():
           AND (
             (c.id IS NOT NULL AND j.kind IN ('submit','process','cover','video')
              AND j.dedupe NOT LIKE 'avatar:%' AND (j.kind!='submit' OR c.link_pending=1))
-            OR (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER','ASR_NOT_CONFIGURED','MODEL_CONFIRM','PROFILE_INTERRUPTED')
+            OR (j.state='waiting' AND (j.error_code IN ('COMPONENT_CAPTURE','COMPONENT_DRIVER','COMPONENT_CAPTURE_DAMAGED','ASR_NOT_CONFIGURED','MODEL_CONFIRM','PROFILE_INTERRUPTED')
                 OR j.wait_account IS NOT NULL) AND (j.kind!='submit' OR EXISTS(
                 SELECT 1 FROM submissions WHERE job_id=j.id)))
             OR (j.created>=? AND j.kind IN ('component','install','analyze','work_document','local','image_text','brief'))
@@ -1103,6 +1141,10 @@ async def set_llm(body: LLMConfig):
     if llm.uses_desktop_config():
         raise HTTPException(409, "请在桌面版设置中修改 AI 配置。")
     config = body.model_dump(exclude={"key"})
+    previous = llm.configuration()
+    for purpose in ("summary", "polish", "analysis", "iris"):
+        if purpose not in body.model_fields_set and purpose in previous:
+            config[purpose] = previous[purpose]
     config["base"] = llm.validated_base(body.base)
     if gateway_key(body, saving=True):
         await asyncio.to_thread(keyring.set_password, llm.SERVICE, llm.secret_name(), body.key)
@@ -1200,20 +1242,20 @@ def refresh(platform: str, days: Literal["7", "30"] = "7"):
 
 class Agent(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    scopes: list[Literal["read", "analysis"]] = []
+    scopes: list[Literal["submit", "read", "analysis", "cli_write", "cli_refresh", "cli_process"]] = Field(min_length=1)
 
 
 @router.post("/agents")
 def agent(body: Agent, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return agents.issue(body.name.strip(), ["submit", *sorted(set(body.scopes))])
+    return agents.issue(body.name.strip(), sorted(set(body.scopes)))
 
 
 @router.get("/agents")
 def agent_list():
     return {
         "agents": db.rows("SELECT id,name,scopes,created,revoked,token_saved FROM agents ORDER BY created DESC"),
-        "calls": db.rows("""SELECT agent_calls.tool,agent_calls.created,agents.name FROM agent_calls
+        "calls": db.rows("""SELECT agent_calls.agent_id,agent_calls.tool,agent_calls.created,agents.name FROM agent_calls
                             JOIN agents ON agents.id=agent_calls.agent_id ORDER BY agent_calls.created DESC LIMIT 30"""),
         "approvals": db.rows("""SELECT approvals.*,analyses.body,agents.name,contents.title FROM approvals
                           LEFT JOIN analyses ON analyses.id=approvals.analysis_id

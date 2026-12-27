@@ -45,6 +45,13 @@ swiftc -parse-as-library -module-cache-path "$cache" -target arm64-apple-macosx1
 swift -module-cache-path "$cache" desktop/Icon.swift desktop/assets/lingganku-logo.png "$resources/Lingganku.icns"
 
 rsync -a --exclude __pycache__ backend/lgk "$resources/project/backend/"
+# Only the two payloads consumed by lgk.cli_install belong in the bundle.
+for source in cli cli/sparkeeps skills skills/sparkeeps skills/sparkeeps/SKILL.md; do
+    [ ! -L "$source" ] || { echo "拒绝打包符号链接 $source" >&2; exit 1; }
+done
+mkdir -p "$resources/project/cli" "$resources/project/skills/sparkeeps"
+install -m 755 cli/sparkeeps "$resources/project/cli/sparkeeps"
+install -m 644 skills/sparkeeps/SKILL.md "$resources/project/skills/sparkeeps/SKILL.md"
 mkdir -p "$resources/project/backend/cloud"
 rsync -a --exclude __pycache__ --exclude tests backend/cloud/desktop_sync "$resources/project/backend/cloud/"
 rsync -a --exclude /index.html prototype/ "$resources/project/prototype/"
@@ -63,13 +70,17 @@ if [ "${SPARKEEPS_PUBLIC_BUILD:-0}" = 1 ]; then
     ditto "$ffmpeg" "$resources/media-tools"
     cp release-page/LICENSE.txt "$resources/SparKeeps-LICENSE.txt"
     cp release-page/THIRD-PARTY.md "$resources/THIRD-PARTY.md"
-    "$resources/python/bin/python3" -sB desktop/collect_notices.py "$resources"
+    PYTHONPATH="$resources/asr-engine" "$resources/python/bin/python3" -sB desktop/collect_notices.py "$resources"
+    PYTHONPATH="$resources/asr-engine" "$resources/python/bin/python3" -sB -c 'import mlx_whisper, mlx.core as mx; mx.eval(mx.array([1]))'
 else
     "$python" desktop/build_media_tools.py "$resources/media-tools"
 fi
 "$resources/media-tools/ffmpeg" -version >/dev/null
 "$resources/media-tools/ffprobe" -version >/dev/null
 "$resources/python/bin/python3" -B -c 'import importlib.util; import fastapi, playwright'
+# Validate the exact isolated runtime used by copied pairing instructions.
+"$resources/python/bin/python3" -IB -c 'from keyring.backends.macOS import Keyring; assert Keyring.priority > 0'
+"$resources/python/bin/python3" -IB "$resources/project/cli/sparkeeps" pair --help >/dev/null
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 printf '\n%s\n' "$app"

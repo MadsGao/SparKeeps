@@ -277,6 +277,8 @@ async def install(job_id, payload):
     if not supported() or not shutil.which("ffmpeg"):
         raise jobs.JobError("ASR_REQUIREMENTS", "本地转写需要 Apple 芯片和 FFmpeg。")
     if components.manifest and not await asyncio.to_thread(components.ready, "asr"):
+        if components.manifest.get("asr", {}).get("bundled"):
+            raise jobs.JobError("ASR_BUNDLE", "随应用提供的语音识别引擎缺失或损坏，请重新安装灵感库。")
         if not allow_download:
             raise jobs.JobError("ASR_RECHECK", "语音识别引擎尚未就绪，请重新检测后确认。")
         await components.install(job_id, {"group": "asr"})

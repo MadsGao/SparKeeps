@@ -1,4 +1,4 @@
-// A single overlay follows the scroll region being used, including Iris.
+// A single overlay follows the scroll region being used.
 (() => {
   const bar = document.createElement("i");
   bar.className = "scroll-overlay";

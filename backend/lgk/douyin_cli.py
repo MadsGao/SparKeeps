@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+from functools import lru_cache
 import io
 import json
 import os
@@ -26,8 +27,8 @@ router = APIRouter(prefix="/api/v1/douyin-cli")
 ZONE = ZoneInfo("Asia/Shanghai")
 SOURCES = {"favorites": "收藏", "likes": "点赞"}
 DEFAULT = {"sources": [], "time": "22:00", "since": {}, "last": "", "error": ""}
-HASHES = {"arm64": "351c05d24ce3836610558c044b9b66b67c502bdac2ff24fdf1fbec1b93d2ef80",
-          "amd64": "e53c80fb16eefb2d40d405da945bafff8ebaf58aa524d78f02617c0b118bf051"}
+HASHES = {"arm64": "fdf9dba0a5b3831c256dc6ac3dc3bf87d56c0c89b132ba08a1944ccd84f4138a",
+          "amd64": "9c9d56f3c1d2b1f4f435a076843754f432bfeef33695582338678156ea8f11a0"}
 lock = asyncio.Lock()
 
 
@@ -35,11 +36,24 @@ def fail(message):
     return jobs.JobError("DOUYIN_CLI", message)
 
 
+# SHA256SUMS-1.0.12 verifies the archives. Pin extracted binaries too so
+# older local and PATH installations cannot silently override this version.
+@lru_cache(maxsize=8)
+def verified(path, inode, changed):
+    with open(path, "rb") as binary:
+        return hashlib.file_digest(binary, "sha256").hexdigest() in {
+            "c7d25487ed6c75ed94be2e386582d5482f3b75e7b61e3681f6657ea7de6176bf",
+            "4cd21609f0302abe713ff3b9db692f0271a4d3e8f24a3440f942f346aee01003",
+        }
+
+
 def executable():
     local = db.DATA / "components" / "douyin-cli" / "douyin-open-cli"
     for path in (local, Path.home() / ".local/bin/douyin-open-cli", shutil.which("douyin-open-cli")):
         if path and os.path.isfile(path) and os.access(path, os.X_OK):
-            return Path(path)
+            stat = os.stat(path)
+            if platform.system() != "Darwin" or verified(path, stat.st_ino, stat.st_ctime_ns):
+                return Path(path)
     return None
 
 
@@ -50,9 +64,12 @@ async def install():
     arch = {"x86_64": "amd64", "arm64": "arm64"}.get(platform.machine())
     if platform.system() != "Darwin" or arch not in HASHES:
         raise fail("请先从抖音开放平台安装适用于本机的 CLI。")
-    pkg = f"douyin-open-cli-1.0.8-darwin-{arch}.tar.gz"
-    async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
-        response = await client.get("https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/" + pkg)
+    pkg = f"douyin-open-cli-1.0.12-darwin-{arch}.tar.gz"
+    try:
+        async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
+            response = await client.get("https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/" + pkg)
+    except httpx.HTTPError:
+        raise fail("无法下载抖音官方 CLI，请检查网络后重试。")
     if response.status_code != 200 or hashlib.sha256(response.content).hexdigest() != HASHES[arch]:
         raise fail("下载或校验失败，请稍后重试。")
     dest = db.DATA / "components" / "douyin-cli"
@@ -61,10 +78,10 @@ async def install():
         shutil.copyfileobj(archive.extractfile("douyin-open-cli"), tmp)
         tmp.flush()
         os.chmod(tmp.name, 0o700)
-        try:
-            os.link(tmp.name, dest / "douyin-open-cli")
-        except FileExistsError:
-            pass
+        with tempfile.TemporaryDirectory(dir=dest) as staging:
+            candidate = Path(staging) / "douyin-open-cli"
+            os.link(tmp.name, candidate)
+            os.replace(candidate, dest / candidate.name)
     return {"installed": True}
 
 
@@ -87,6 +104,8 @@ async def call(*args):
     if isinstance(obj, dict):
         error = obj.get("error")
         code = error.get("code") if isinstance(error, dict) else obj.get("code")
+        if code == "AUTH_REFRESH_FAILED" and args[:2] == ("user", "favorites"):
+            raise jobs.JobError("DOUYIN_REFRESH", "抖音授权暂未续期成功，进度已保留，请稍后重试。")
         if code in {"AUTH_REQUIRED", "AUTH_SCOPE_INSUFFICIENT", "SCOPE_INSUFFICIENT", "AUTH_SCOPE_REQUIRED"}:
             raise jobs.JobError("DOUYIN_AUTH", "需要重新扫码授权抖音。")
     if not isinstance(obj, dict) or proc.returncode or obj.get("ok") is False or obj.get("error"):
@@ -158,6 +177,8 @@ async def auth(step: Literal["begin", "complete"], force: bool = False):
             raise fail("授权二维码无效。")
         public["qr"] = "data:image/png;base64," + base64.b64encode(png).decode()
     if state == "success":
+        from . import douyin_sync
+        douyin_sync.authorized()
         async with lock:
             plan = routine()
             if plan["error"]:
@@ -177,41 +198,77 @@ def normalize(obj):
     return {k.lower().replace("_", ""): v for k, v in obj.items()} if isinstance(obj, dict) else {}
 
 
-async def collect(source, start, end):
+def record_id(value):
+    if type(value) not in (int, str) or not re.fullmatch("[1-9][0-9]{0,19}", str(value)):
+        raise fail("作品缺少可核对的 ID，同步进度已保留。")
+    return str(value)
+
+
+def page_posts(result):
+    # 1.0.12 can omit details for some or all IDs. Join only within this
+    # response, never by list position or by the previous page's cursor.
+    ids = result.get("itemids")
+    if "itemids" in result and not isinstance(ids, list):
+        raise fail("抖音作品编号格式异常，同步进度已保留。")
+    order = dict.fromkeys(record_id(value) for value in ids) if ids is not None else None
+    fields = ("videos", "videolist", "videoinfolist", "videoinfos", "awemelist", "itemlist", "items", "list")
+    items = next((result[k] for k in fields if k in result), [] if order is not None else None)
+    if items is None and order:
+        items = []
+    if not isinstance(items, list):
+        raise fail("抖音返回的列表格式尚未识别，同步进度已保留。")
+    details = {}
+    for raw in items:
+        row = normalize(raw)
+        info = normalize(row.get("iteminfo"))
+        base = normalize(info.get("baseinfo"))
+        item = base or normalize(row.get("videoinfo") or row.get("awemeinfo")) or row
+        keys = {record_id(obj[k]) for obj in (row, info, item)
+                for k in ("videoid", "awemeid", "itemid", "id") if k in obj}
+        if len(keys) != 1:
+            raise fail("作品缺少唯一可核对的 ID，同步进度已保留。")
+        key = keys.pop()
+        if order is not None and key not in order:
+            raise fail("本页作品与编号不一致，同步进度已保留。")
+        details[key] = item
+    for key in order if order is not None else details:
+        item = details.get(key, {})
+        title = str(item.get("title") or item.get("itemtitle") or item.get("desc") or f"抖音作品 {key}")
+        author = normalize(item.get("author")).get("nickname") or ""
+        yield platforms.Content("douyin", key, f"https://www.douyin.com/video/{key}", title, author,
+                                "video", description=title)
+
+
+async def collect(source, start, end, *, guard=None):
     unit = 1_000 if source == "likes" else 1_000_000
     low, high = int(start * unit), int(end * unit)
     posts = {}
     while high > low:
+        if guard:
+            await guard()
         result = normalize(await call("user", source, "--count", "30", "--min-time", str(low), "--max-time", str(high)))
-        for _ in range(3):
-            if "data" not in result or not isinstance(result["data"], dict):
-                break
-            if result.get("errorcode") or result.get("statuscode"):
+        for _ in range(4):
+            if any(result.get(k, 0) not in (0, "0") for k in ("errorcode", "statuscode", "errno")):
                 raise fail("抖音未能读取作品列表。")
+            if not isinstance(result.get("data"), dict):
+                break
             result = normalize(result["data"])
-        if result.get("errorcode") or result.get("statuscode"):
-            raise fail("抖音未能读取作品列表。")
-        items = next((result[k] for k in ("videos", "videolist", "videoinfolist", "videoinfos", "awemelist", "itemlist", "items", "list") if k in result), None)
-        if not isinstance(items, list):
-            raise fail("抖音返回的列表格式尚未识别，同步进度已保留。")
-        for raw in items:
-            item = normalize(raw)
-            item = normalize(item.get("videoinfo") or item.get("awemeinfo")) or item
-            key = str(item.get("videoid") or item.get("awemeid") or item.get("itemid") or "")
-            if not re.fullmatch("[0-9]{1,20}", key):
-                raise fail("作品缺少可核对的 ID，同步进度已保留。")
-            title = str(item.get("title") or item.get("desc") or f"抖音作品 {key}")
-            author = normalize(item.get("author")).get("nickname") or ""
-            posts[key] = platforms.Content("douyin", key, f"https://www.douyin.com/video/{key}", title, author, "video", description=title)
-        if result.get("hasmore") in (False, 0, "0"):
+        for post in page_posts(result):
+            posts.setdefault(post.external_id, post)
+        more = result.get("hasmore")
+        if more in (False, 0, "0"):
             break
-        try:
-            cursor = int(result["cursor"])
-        except (KeyError, ValueError, TypeError):
+        cursor = result.get("cursor")
+        if more not in (True, 1, "1") or type(cursor) not in (str, int) or not re.fullmatch("[0-9]{1,20}", str(cursor)):
             raise fail("抖音未返回可核对的分页进度。")
-        if cursor >= high:
+        # Favorites MaxTime is exclusive. The cursor can point at an unseen
+        # record. Include that microsecond and deduplicate any overlap by ID.
+        next_high = int(cursor) + int(source == "favorites" and "itemids" in result)
+        if not low < next_high < high:
             raise fail("抖音分页进度异常，请稍后重试。")
-        high = cursor
+        high = next_high
+        if guard:
+            await asyncio.sleep(1)
     return posts
 
 
@@ -249,7 +306,7 @@ async def configure(plan: Plan):
         old = routine()
         identity = (await call("auth", "status")).get("open_id") if plan.sources else None
         if plan.sources and not identity:
-            raise fail("请先在设置的「抖音 CLI 授权」中连接账号。")
+            raise fail("请先在设置的「同步抖音收藏」中连接账号。")
         since = old["since"] if old.get("account") == identity else {}
         updated = {**DEFAULT, "account": identity, "sources": sorted(set(plan.sources)), "time": plan.time,
                    "since": {s: since.get(s, midnight()) for s in plan.sources},

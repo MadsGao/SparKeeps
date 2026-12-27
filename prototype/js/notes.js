@@ -5,7 +5,6 @@ let highlightTarget = null, highlightPoint, lastDeletePoint, cardOpenTimer, card
 let pendingNoteWrites = 0;
 
 $("#selBar .mine").insertAdjacentHTML("afterbegin", ic("pen"));
-$("#selBar .ai").insertAdjacentHTML("afterbegin", ic("sparkle"));
 
 // Selections saved with a thought have historically used both idea and highlight.
 function workNotes(id) {
@@ -150,10 +149,6 @@ function selAction(k) {
   $("#selBar").hidden = true;
   selectedText = null;
   getSelection().removeAllRanges();
-  if (k === "ai") {
-    openDrawer("ai", true, selection);
-    return;
-  }
   run(async () => {
     await writeNote("/ideas", "POST", { content_id: selection.fid, kind: "highlight", quote: selection.quote, anchor: selectedAnchor(selection) });
     await refreshPage();
@@ -507,77 +502,57 @@ function setDrawerOpen(open) {
   requestAnimationFrame(keepPosition);
 }
 
-async function openDrawer(side = "notes", withAnchor = false, chatQuote = "", focus = true) {
+const noteDrafts = new Map();
+const noteSaving = new Set();
+function drawerComposer() {
+  return `<div class="note-context" hidden></div>
+    <form class="note-composer" onsubmit="event.preventDefault(); saveIdea()">
+      <div class="note-input"><textarea rows="1" id="panelText" maxlength="30000" placeholder="记下此刻的想法…" aria-label="笔记内容" oninput="syncComposer()"></textarea>
+      <button type="submit" id="panelSave" disabled aria-label="保存笔记" title="保存笔记（Enter 提交，Shift + Enter 换行）">${ic("right")}</button></div></form>`;
+}
+function syncComposer() {
+  const input = $("#panelText");
+  if (!input) return;
+  input.style.height = "auto";
+  input.style.height = Math.min(94, input.scrollHeight) + "px";
+  $("#panelSave").disabled = !input.value.trim() || noteSaving.has(currentFid());
+}
+function syncNoteQuote() {
+  const el = $(".note-context");
+  if (!el) return;
+  const context = pending;
+  const quote = context.quote ? `<div class="quoted-chip"><blockquote>${context.t != null ? mmss(context.t) + " · " : ""}${esc(context.quote)}</blockquote>
+    <button type="button" class="ibtn" aria-label="移除选段" onclick="clearDrawerQuote()">${ic("x")}</button></div>` : "";
+  el.hidden = !quote;
+  el.innerHTML = quote;
+}
+function clearDrawerQuote() {
+  pending = { fid: currentFid(), quote: null, t: null, work_turn_id: pending.work_turn_id, analysis_id: pending.analysis_id };
+  syncNoteQuote();
+}
+
+async function openDrawer(side = "notes", withAnchor = false, focus = true) {
+  if (side !== "notes") return false;
   if (currentFid()?.startsWith("cloud-feed-")) return;
   const drawer = $("#drawer");
   if (!drawer || !D.details[currentFid()]) return false;
-  cancelIrisExit(drawer);
   const body = drawer.querySelector(".np-body");
-  if (drawer.pendingSwitch?.side === side && !withAnchor) return false;
-  drawer.pendingSwitch?.forEach(animation => animation.cancel());
-  drawer.pendingSwitch = null;
   if (drawer.classList.contains("on") && body?.dataset.side === side) {
-    if (side === "ai" && chatQuote && !visibleChat()?.dataset.chat) {
-      mountIris(drawer, chatQuote);
-    } else {
-      if (side === "ai" && chatQuote) Object.assign(irisContext(), { id: currentFid(), quote: chatQuote.quote, t: chatQuote.t });
-      syncChatContext();
-      if (focus) body.querySelector("textarea")?.focus({ preventScroll: true });
-    }
+    syncNoteQuote();
+    if (focus) body.querySelector("textarea")?.focus({ preventScroll: true });
     return true;
   }
-  // Swap the target synchronously so even a second press during entry reverses it.
-  if (drawer.classList.contains("on") && ["notes", "ai"].includes(body?.dataset.side) && side !== "history") {
-    mountDrawer(side, withAnchor, chatQuote, focus);
-    if (!reduced && body.animate) {
-      for (const node of drawer.querySelectorAll("header, .note-list, .iris-scroll-viewport, .note-filters")) {
-        node.animate([{ opacity: .35 }, { opacity: 1 }], { duration: 150, easing: "ease-out" });
-      }
-    }
-    return true;
-  }
-  if (!body || !drawer.classList.contains("on") || reduced || !body.animate) {
-    mountDrawer(side, withAnchor, chatQuote, focus);
-    return true;
-  }
-
-  const direction = side === "notes" ? 1 : -1;
-  // Keep the outer panel anchored. A reverse click picks up the current visual position.
-  const exits = Array.from(drawer.children, node => {
-    const style = getComputedStyle(node);
-    return node.animate([
-      { opacity: style.opacity, transform: style.transform },
-      { opacity: 0, transform: `translateY(${-4 * direction}px)` }
-    ], { duration: 95, easing: "ease-in", fill: "forwards" });
-  });
-  exits.side = side;
-  drawer.pendingSwitch = exits;
-  try {
-    await Promise.allSettled(exits.map(animation => animation.finished));
-    if (drawer.pendingSwitch !== exits || !body.isConnected || !drawer.classList.contains("on")) return false;
-    mountDrawer(side, withAnchor, chatQuote, focus);
-    if (reduced) return true;
-    for (const node of drawer.children) {
-      node.animate([
-        { opacity: 0, transform: `translateY(${6 * direction}px)` },
-        { opacity: 1, transform: "none" }
-      ], { duration: 180, easing: "cubic-bezier(.2,.75,.25,1)" });
-    }
-    return true;
-  } finally {
-    if (drawer.pendingSwitch === exits) drawer.pendingSwitch = null;
-    exits.forEach(animation => animation.cancel());
-  }
+  mountDrawer(side, withAnchor, focus);
+  return true;
 }
-
-function mountDrawer(side, withAnchor, chatQuote, focus) {
+function mountDrawer(side, withAnchor, focus) {
   const id = currentFid(), f = D.details[id];
   if (!f) return;
   const drawer = $("#drawer");
   if (drawerState.id !== id) {
     drawerState.id = id;
     drawerState.filter = "all";
-    const stored = irisScroll.get(id) || {};
+    const stored = noteDrafts.get(id) || {};
     drawerState.draft = stored.draft || "";
     if (pending.fid !== id) pending = stored.anchor || { fid: id, quote: null, t: null };
   } else rememberDraft();
@@ -591,42 +566,37 @@ function mountDrawer(side, withAnchor, chatQuote, focus) {
   drawerState.signature = "";
   clearTimeout(drawer.clearTimer);
   drawer.inert = false;
-  if (side !== "ai") {
-    drawer.innerHTML = `<header class="drawer-head"><b>${side === "notes" ? '我的笔记 <small class="note-count num" aria-live="polite"></small>' : "作品历史分析"}</b>
-      ${side === "history" ? `<button class="ibtn notes-iris" onclick="openDrawer('ai')" title="与助理对话" aria-label="与助理对话">${ghostMarkup(30)}</button>` : ""}
+  drawer.innerHTML = `<header class="drawer-head"><b>我的笔记 <small class="note-count num" aria-live="polite"></small></b>
       <button class="ibtn" onclick="closeDrawer()" aria-label="关闭抽屉">${ic("x")}</button></header><div class="np-body"></div>`;
-  }
   drawer.classList.add("on");
   if (opening) {
     syncSplitTop();
     setDrawerOpen(true);
   }
-  if (side === "ai") { mountIris(drawer, withAnchor ? chatQuote : null); return; }
   refreshDrawer(f);
   if (focus) requestAnimationFrame(() => {
     if (drawer.classList.contains("on") && drawerState.id === id) {
-      (side === "notes" ? $("#panelText") : side === "ai" ? $("#work-question") : $(".np-tabs .on"))?.focus({ preventScroll: true });
+      $("#panelText")?.focus({ preventScroll: true });
     }
   });
 }
 
 function rememberDraft() {
-  keepChatDraft();
   const text = $("#panelText");
   if (!text || !drawerState.id) return;
   drawerState.draft = text.value;
-  const state = irisScroll.get(drawerState.id) || {};
+  const state = noteDrafts.get(drawerState.id) || {};
   if ($(".note-list")) state.notes = $(".note-list").scrollTop;
   Object.assign(state, { draft: text.value, draftHeight: text.style.height, anchor: pending.fid === drawerState.id ? pending : state.anchor });
-  irisScroll.set(drawerState.id, state);
+  noteDrafts.set(drawerState.id, state);
 }
 
 function refreshDrawer(f) {
   const mine = workNotes(f.id);
   syncNoteLauncher(f, mine);
-  if (!$("#drawer.on") || drawerState.side === "ai" || drawerState.id !== f.id) return;
+  if (!$("#drawer.on") || drawerState.id !== f.id) return;
   const { side, filter } = drawerState;
-  const signature = JSON.stringify([side, filter, mine.length, side === "history" ? f.analyses : mine]);
+  const signature = JSON.stringify([side, filter, mine.length, mine]);
   if (signature === drawerState.signature) return;
   drawerState.signature = signature;
   const body = $(".np-body"), mounted = body.dataset.side === side;
@@ -637,18 +607,14 @@ function refreshDrawer(f) {
           <button data-filter="all" onclick="filterNotes('all')">全部</button>
           <button data-filter="notes" onclick="filterNotes('notes')">笔记</button>
           <button data-filter="marks" onclick="filterNotes('marks')">高亮</button>
-        </div><div class="note-list" tabindex="0" role="region" aria-label="笔记列表"></div>` + drawerComposer(false);
+        </div><div class="note-list" tabindex="0" role="region" aria-label="笔记列表"></div>` + drawerComposer();
       $("#panelText").value = drawerState.draft || "";
     }
-    syncChatContext();
+    syncNoteQuote();
   }
   if ($(".note-count")) $(".note-count").textContent = mine.length;
-  if (side === "history") {
-    body.innerHTML = `<button class="btn sm ghost" onclick="openDrawer('ai')">返回对话</button>${aiPanel(f)}`;
-    return;
-  }
   const list = $(".note-list");
-  const stored = irisScroll.get(f.id)?.[side];
+  const stored = noteDrafts.get(f.id)?.[side];
   const y = mounted ? list.scrollTop : stored;
   const anchor = mounted && side === "notes" && y > 45 ? [...list.children].find(c => c.getBoundingClientRect().bottom > list.getBoundingClientRect().top) : null;
   const anchorY = anchor?.getBoundingClientRect().top;
@@ -667,7 +633,7 @@ function refreshDrawer(f) {
   const empty = filter === "marks" ? "选中原文即可高亮" : "在下方写下你的想法";
   const refocus = list.contains(document.activeElement) && list !== document.activeElement && document.activeElement;
   list.innerHTML = visible.map(ideaLine).join("") ||
-    `<div class="iris-empty">${ic("pen")}<p>${empty}</p></div>`;
+    `<div class="note-empty">${ic("pen")}<p>${empty}</p></div>`;
   if (refocus) {
     focusControl(refocus);
     if (document.activeElement === document.body) list.focus({ preventScroll: true });
@@ -691,21 +657,6 @@ function refreshDrawer(f) {
 async function closeDrawer(restoreFocus = true) {
   const drawer = $(".drawer.on");
   if (!drawer) return;
-  drawer.pendingSwitch?.forEach(animation => animation.cancel());
-  drawer.pendingSwitch = null;
-  if (restoreFocus && !reduced && drawer.querySelector(".chat-log")) {
-    if (drawer.irisExit) return;
-    if (!await playIrisExit(drawer)) return;
-  }
-  cancelIrisExit(drawer);
-  if (drawer.id === "iris-global") {
-    keepChatDraft();
-    drawer.classList.remove("on");
-    drawer.hidden = true;
-    drawer.replaceChildren();
-    if (restoreFocus) $("#iris-launch").focus({ preventScroll: true });
-    return;
-  }
   rememberDraft();
   drawer.classList.remove("on");
   drawer.inert = true;
@@ -722,7 +673,7 @@ async function closeDrawer(restoreFocus = true) {
   }
   if (restoreFocus) {
     const trigger = drawerState.trigger;
-    (trigger?.isConnected && trigger !== document.body && !trigger.closest("[inert]") ? trigger : $("#notes-launch") || $("#iris-launch"))?.focus({ preventScroll: true });
+    (trigger?.isConnected && trigger !== document.body && !drawer.contains(trigger) && !trigger.closest("[inert]") ? trigger : $("#notes-launch"))?.focus({ preventScroll: true });
   }
 }
 
@@ -1461,7 +1412,7 @@ function saveIdea() {
     try {
       const { id: saved } = await request("/ideas", "POST", { content_id: id, text, quote: entry.quote,
         anchor: selectedAnchor(entry), analysis_id: entry.analysis_id, work_turn_id: entry.work_turn_id });
-      const state = irisScroll.get(id);
+      const state = noteDrafts.get(id);
       if (state?.draft?.trim() === text) state.draft = "";
       if (state?.anchor === entry) state.anchor = null;
       if (drawerState.id === id) {
@@ -1469,7 +1420,7 @@ function saveIdea() {
         if (input?.value.trim() === text) input.value = "";
         if (drawerState.draft?.trim() === text) drawerState.draft = "";
         if (pending === entry) pending = { fid: id, quote: null, t: null };
-        syncChatContext();
+        syncNoteQuote();
       }
       await refreshPage();
       const list = $("#drawer.on .note-list"), card = list?.querySelector('[data-idea="' + CSS.escape(saved) + '"]');
@@ -1482,7 +1433,7 @@ function saveIdea() {
         toast("灵感已收好", { label: "查看", run: () => showIdeaCard(saved) });
         return;
       }
-      const offset = $(".iris-input").getBoundingClientRect().top - card.getBoundingClientRect().top;
+      const offset = $(".note-input").getBoundingClientRect().top - card.getBoundingClientRect().top;
       if (!reduced) card.animate([
         { transform: `translateY(${Math.max(0, offset)}px) scale(.96)`, opacity: .25 },
         { opacity: 1, offset: .45 }, { transform: "translateY(0) scale(1)", opacity: 1 }
@@ -1497,7 +1448,7 @@ function saveIdea() {
 }
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || e.altKey || e.isComposing || e.keyCode === 229) return;
-  if (!e.target.matches(".iris-composer textarea")) return;
+  if (!e.target.matches(".note-composer textarea")) return;
   e.preventDefault();
   const submit = e.target.form.querySelector('button[type="submit"]:not(:disabled)');
   if (submit && !e.repeat) e.target.form.requestSubmit(submit);

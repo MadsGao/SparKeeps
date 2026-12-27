@@ -113,8 +113,12 @@ function updateTaskSnapshot(previous) {
 }
 
 function taskFailure(job) {
+  if (job.error_code === "DOCUMENT_PROTECTED") return ["已有标注或配套译文，已保留现有文稿。", null];
   if (job.error_code === "PROFILE_INTERRUPTED") return ["账户已切换，任务已停止。请先核对处理结果。", "retry", "重新尝试"];
   if (job.error_code === "MODEL_CONFIRM") return ["上次 AI 请求结果未知，可能已计费。请先核对模型用量。", "retry", "确认重新请求（可能再次计费）"];
+  if (job.error_code === "COMPONENT_MISSING") return ["缺少采集浏览器或驱动，请补齐组件后重试。", "components", "检查组件"];
+  if (job.error_code === "COMPONENT_SIGNATURE") return ["组件未通过安全校验，已停止使用。请检查应用和组件。", "components", "检查组件"];
+  if (job.error_code === "COMPONENT_CAPTURE_DAMAGED") return ["采集组件未通过完整性校验，重新安装后会自动继续。", "capture", "查看组件"];
   if (captureWaits(job)) return ["需要采集浏览器和驱动，安装后会自动继续。", "capture", "查看组件"];
   const code = job.error_code || "";
   if (job.wait_account || ["LOGIN_REQUIRED","CHALLENGE","CREDENTIAL_MISSING"].includes(code))
@@ -160,7 +164,7 @@ function taskRow(job, group) {
       if (/^https?:\/\//i.test(job.url))
         controls += `<a class="btn sm" href="${esc(job.url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     } else if (["retry","capture"].includes(target)) controls = taskControl(target, label);
-    else controls = `<a class="btn sm" href="#/settings?section=${target}">${label}</a>`;
+    else if (target) controls = `<a class="btn sm" href="#/settings?section=${target}">${label}</a>`;
     controls += group === "ignored" ? taskControl("restore","恢复提醒") : taskControl("ignore","忽略");
   } else if (group === "running" || group === "queued") {
     const progress = job.total > 0 ? `<progress value="${Number(job.downloaded) || 0}" max="${Number(job.total)}" aria-label="下载进度"></progress>` : "";

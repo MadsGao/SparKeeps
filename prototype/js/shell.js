@@ -224,7 +224,7 @@ window.addEventListener("storage", event => {
 let activeJobs = [], fetchingJobs = false;
 let waitingCount = null, savedWaiting = null, captureOpen = false, captureError = "";
 function captureWaits(job) {
-  return job.state === "waiting" && ["COMPONENT_CAPTURE", "COMPONENT_DRIVER"].includes(job.error_code);
+  return job.state === "waiting" && ["COMPONENT_CAPTURE", "COMPONENT_DRIVER", "COMPONENT_CAPTURE_DAMAGED"].includes(job.error_code);
 }
 function hideCapture() {
   S.set("browser-later", true);
@@ -309,6 +309,8 @@ async function paintCapture(explicit = false) {
     bytes ? `${captureError ? "重试" : "下载"} · ${componentSize(bytes)}` : "继续任务";
 }
 function taskLabel(job) {
+  if (job.error_code === "COMPONENT_MISSING") return "缺少采集浏览器或驱动";
+  if (job.error_code === "COMPONENT_CAPTURE_DAMAGED") return "采集组件需要重新安装";
   if (captureWaits(job)) return "等待浏览器组件";
   if (job.error_code === "ASR_NOT_CONFIGURED") return "等待启用本地转写";
   if (job.error_code === "PLATFORM_DENIED") return "平台拒绝读取";
