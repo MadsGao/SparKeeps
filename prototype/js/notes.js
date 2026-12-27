@@ -508,6 +508,7 @@ function setDrawerOpen(open) {
 }
 
 async function openDrawer(side = "notes", withAnchor = false, chatQuote = "", focus = true) {
+  if (currentFid()?.startsWith("cloud-feed-")) return;
   const drawer = $("#drawer");
   if (!drawer || !D.details[currentFid()]) return false;
   cancelIrisExit(drawer);
@@ -1387,7 +1388,7 @@ function locateIdea(id, switchView = false) {
   if (!mark && switchView && item(currentFid())?.kind === "video") {
     const version = idea.anchor?.fragments?.[0]?.source?.split(":")[0] || "original";
     if (["original", "translation", "edited", "edited_zh"].includes(version)) {
-      R.chinese = version === "translation" || version === "edited_zh";
+      if (version === "translation" || version === "edited_zh") R.chinese = true;
       R.mode = version.startsWith("edited") ? "edited" : "original";
       updateResearchDocument(item(currentFid()), true);
       mark = $(selector);

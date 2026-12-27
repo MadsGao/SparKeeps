@@ -167,6 +167,8 @@ async def local_access(request: Request, call_next):
                 response = await call_next(request)
         finally:
             cloud_host.current.reset(token)
+        if request.method == "GET" and scope is not None and scope != cloud_host.scope():
+            return JSONResponse({"detail": "账户已切换，请刷新页面。", "code": "PROFILE_CHANGED"}, 409)
         response.headers["Cache-Control"] = "no-store"
     else:
         response = await call_next(request)

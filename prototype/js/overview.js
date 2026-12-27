@@ -12,10 +12,11 @@ function homeTitle(row) {
   return row.saved_at != null ? row.title || row.brief || "未命名收录" : row.text || row.quote || "未命名观点";
 }
 function pageOverview() {
-  const now = new Date();
   $("#topbar").replaceChildren();
+  if (overviewStatus !== "ready") return overviewLoading();
+  const now = new Date();
   home.today = homeDate(now);
-  home.saved = [...D.recent].sort((a,b)=>b.saved_at-a.saved_at);
+  home.saved = [...overviewSaved].sort((a,b)=>b.saved_at-a.saved_at);
   home.ideas = D.ideas.filter(x => x.kind === "idea").sort((a,b)=>b.created-a.created);
   home.days.clear();
   const years = new Set([now.getFullYear(), now.getFullYear()-1]);
@@ -29,15 +30,14 @@ function pageOverview() {
     }
   }
   if (!years.has(home.year)) home.year = now.getFullYear();
-  if (overviewStatus!=="ready") return '<div class="page ov"><section class="ov-history"><p role="status">'+
-    (overviewStatus==="error" ? "暂时无法读取概览，请稍后刷新。" : "正在加载概览…")+'</p></section></div>';
-  prepareReview();
+  if (!$(".ov-daily")?.contains(document.activeElement)) prepareReview();
   return `<div class="page ov">
+    <p id="ov-status" class="ov-refresh-status" role="status"></p>
     <section class="ov-history">
       <div class="ov-totals">
         <button onclick="homeList('saved')">${ic("bookmark")}<span>累计收录</span><strong>${home.saved.length}</strong></button>
         <button onclick="homeList('ideas')">${ic("quote")}<span>累计观点</span><strong>${home.ideas.length}</strong></button>
-        <a href="#/creators">${ic("users")}<span>已订阅博主</span><strong>${Light.creatorCount==="—" ? "读取失败" : Light.creatorCount}</strong></a>
+        <a href="#/creators">${ic("users")}<span>已订阅博主</span><strong>${Light.cloudMode ? Light.creatorCount : overviewCreators}</strong></a>
       </div>
       <div class="ov-tools">
         <div class="ov-switch" role="group" aria-label="热力图类型">${Object.entries(home.labels).map(([key,label]) => `<button data-mode="${key}" aria-pressed="${home.mode===key}">${label}</button>`).join("")}</div>
@@ -48,11 +48,197 @@ function pageOverview() {
       <div class="ov-scale">少${[0,1,2,3,4].map(i=>`<i data-level="${i}"></i>`).join("")}多</div>
       <div id="ov-tip" role="tooltip" popover="manual"></div>
     </section>
-    <section><header class="ov-head"><h2>今日回顾</h2><div id="ov-controls"></div></header>
+    <section class="ov-daily"><header class="ov-head"><h2>今日回顾</h2><div id="ov-controls"></div></header>
       <div class="panel ov-review"></div></section>
     ${recentSections()}
     <div id="ov-source-tip" popover="manual" aria-hidden="true"></div>
   </div>`;
+}
+
+function overviewLoading() {
+  if (overviewStatus === "error") return `<div class="page ov"><section class="ov-history">
+    <p role="status">暂时无法读取概览。</p><button type="button" class="btn" onclick="retryOverview()">重试</button>
+  </section></div>`;
+  return `<div class="page ov ov-loading"><p class="ov-loading-status" role="status"></p></div>`;
+}
+
+function showOverviewSkeleton() {
+  const page = $("#view > .ov-loading");
+  if (!page || page.classList.contains("visible")) return;
+  const year = new Date().getFullYear();
+  const offset = (new Date(year,0,1).getDay()+6)%7;
+  const days = new Date(year,1,29).getMonth() === 1 ? 366 : 365;
+  const weeks = Math.ceil((days+offset)/7);
+  const card = `<article class="ov-work"><a><div class="ov-cover"></div>
+    <h3><i class="ov-bar"></i></h3><div class="ov-byline"><i class="ov-bar"></i></div></a></article>`;
+  page.insertAdjacentHTML("beforeend", `
+    <section class="ov-history">
+      <div class="ov-totals" aria-hidden="true" inert>
+        <div>${ic("bookmark")}<span>累计收录</span><strong></strong></div>
+        <div>${ic("quote")}<span>累计观点</span><strong></strong></div>
+        <div>${ic("users")}<span>已订阅博主</span><strong></strong></div>
+      </div>
+      <div class="ov-tools"><div class="ov-switch" aria-hidden="true" inert><button aria-pressed="true">收录</button><button>观点</button></div>
+        <select aria-hidden="true" inert><option>${year} 年</option></select></div>
+      <div class="ov-scroll" aria-hidden="true" inert><div class="ov-grid" style="--weeks:${weeks}">
+        <i class="ov-months"></i><i class="ov-cells"></i>
+      </div></div>
+      <div class="ov-scale" aria-hidden="true">少${'<i data-level="0"></i>'.repeat(5)}多</div>
+    </section>
+    <section class="ov-daily" aria-hidden="true" inert>
+      <header class="ov-head"><h2>今日回顾</h2><i class="ov-bar"></i></header>
+      <div class="panel ov-review"><div class="ov-card">
+        <div class="ov-meta"><i class="ov-bar"></i></div>
+        <div class="serif"><i class="ov-bar"></i></div>
+        <footer><i class="ov-bar"></i><i class="ov-bar"></i></footer>
+      </div></div>
+    </section>
+    <section class="ov-saved" aria-hidden="true" inert>
+      <header class="ov-head"><h2>最近收录</h2><i class="ov-bar"></i></header>
+      <div class="ov-track cut-right">${card.repeat(4)}</div>
+    </section>
+    <section class="ov-ideas" aria-hidden="true" inert>
+      <header class="ov-head"><h2>最近观点</h2><i class="ov-bar"></i></header>
+    </section>`);
+  const status = $(".ov-loading-status",page);
+  $(".ov-tools select",page).before(status);
+  status.textContent = "正在读取本机资料…";
+  page.classList.add("visible");
+}
+
+function resolveOverview(previous, opacity) {
+  const page = $(".page.ov");
+  previous.style.opacity = opacity;
+  const sections = [...page.querySelectorAll(":scope > section")];
+  previous.classList.add("ov-leaving");
+  previous.setAttribute("aria-hidden", "true");
+  previous.inert = true;
+  page.append(previous);
+  const outgoing = [...previous.querySelectorAll(":scope > section")];
+  const timing = {duration:160, easing:"ease-out", fill:"backwards"};
+  // Swap the status and count in separate phases so two strings never overlap.
+  const animations = [
+    $(".ov-loading-status",previous).animate([{opacity:1},{opacity:0}], {duration:50,fill:"forwards"}),
+    $("#ov-summary",page).animate([{opacity:0},{opacity:1}], {duration:100,delay:50,fill:"backwards"}),
+  ];
+  // Use the same timeline origin even if the web view defers its next paint.
+  const start = document.timeline.currentTime;
+  outgoing.forEach((section,index) => {
+    const delay = index * 40 * opacity;
+    const incoming = sections[index];
+    if (incoming) {
+      const placeholders = section.querySelectorAll(".ov-bar,.ov-months");
+      for (const bar of placeholders) {
+        animations.push(bar.animate([{opacity:1},{opacity:0}], {duration:75, delay, fill:"forwards"}));
+      }
+      const offset = section.getBoundingClientRect().top - incoming.getBoundingClientRect().top;
+      animations.push(incoming.animate([{opacity:1-opacity,transform:`translateY(${offset * opacity}px)`},
+        {opacity:1,transform:"none"}], {...timing, delay}));
+    }
+    animations.push(section.animate([{opacity:1},{opacity:0}], {...timing, delay, fill:"forwards"}));
+  });
+  if (start != null) for (const animation of animations) animation.startTime = start;
+  Promise.allSettled(animations.map(animation => animation.finished)).then(() => previous.remove());
+}
+
+const overviewObservers = new Map();
+function disconnectOverview(key) {
+  for (const observer of overviewObservers.get(key) || []) observer.disconnect();
+  overviewObservers.delete(key);
+}
+function unmountOverview() {
+  for (const key of overviewObservers.keys()) disconnectOverview(key);
+  clearTimeout(home.modeTimer);
+}
+
+function overviewSections() {
+  return {
+    ".ov-history": JSON.stringify([home.today, home.saved.map(row => [row.id,row.saved_at]),
+      home.ideas.map(row => [row.id,row.created]), Light.cloudMode ? Light.creatorCount : overviewCreators]),
+    ".ov-daily": JSON.stringify([home.review, home.pool.get(home.review.order[home.review.index])]),
+    ".ov-saved": [...D.recent].sort((a,b)=>b.saved_at-a.saved_at).map(recentWork).join(""),
+    ".ov-ideas": home.ideas.slice(0,6).map(recentIdea).join(""),
+  };
+}
+
+function paintOverview() {
+  if (route.name !== "overview") return;
+  const previous = $("#view > .page.ov");
+  if (previous?.matches(".ov-loading.visible") && overviewStatus !== "ready") {
+    const status = $(".ov-loading-status",previous);
+    if (overviewStatus === "error") {
+      if (!status.querySelector("button")) {
+        status.innerHTML = '暂时无法读取概览。<button type="button" onclick="retryOverview()">重试</button>';
+      }
+    } else {
+      if (status.contains(document.activeElement)) {
+        status.tabIndex = -1;
+        status.focus({preventScroll:true});
+      }
+      status.textContent = "正在读取本机资料…";
+    }
+    return;
+  }
+  if (!previous || previous.dataset.state !== "ready" || overviewStatus !== "ready") {
+    const opacity = previous?.matches(".ov-loading.visible") && !reduced
+      ? Number(getComputedStyle(previous).opacity) : 0;
+    const focused = previous?.contains(document.activeElement);
+    unmountOverview();
+    $("#view").innerHTML = pageOverview();
+    mountOverview();
+    if (focused) {
+      $("#view").tabIndex = -1;
+      $("#view").focus({preventScroll: true});
+    }
+    if (opacity && overviewStatus === "ready") resolveOverview(previous,opacity);
+    return;
+  }
+
+  if ($("#overlay.on, dialog[open]")) {
+    home.pendingSections = true;
+    return;
+  }
+  const template = document.createElement("template");
+  template.innerHTML = pageOverview();
+  const signatures = overviewSections();
+  home.pendingSections = false;
+  for (const [selector,signature] of Object.entries(signatures)) {
+    const section = $(selector,previous);
+    if (selector === ".ov-daily" && section.contains(document.activeElement)) {
+      home.pendingSections = true;
+      continue;
+    }
+    if (home.sectionSignatures[selector] === signature) continue;
+    // A later poll applies this section once keyboard focus or text selection
+    // leaves it. Other changed sections can still update immediately.
+    if (section.contains(document.activeElement) || (!getSelection()?.isCollapsed && section.contains(getSelection()?.anchorNode))) {
+      home.pendingSections = true;
+      continue;
+    }
+    if (selector === ".ov-history") {
+      const oldTotals = $$(".ov-totals strong",section);
+      $$(".ov-totals strong",template.content).forEach((value,index) => {
+        if (oldTotals[index].textContent !== value.textContent) oldTotals[index].textContent = value.textContent;
+      });
+      const select = $(".ov-tools select",section);
+      const options = $(".ov-tools select",template.content);
+      if (select.innerHTML !== options.innerHTML) select.replaceChildren(...options.children);
+      const scroller = $(".ov-scroll",section);
+      const left = scroller.scrollLeft;
+      drawHomeGrid();
+      scroller.scrollLeft = left;
+    } else if (selector === ".ov-daily") {
+      drawReview();
+    } else {
+      disconnectOverview(selector);
+      section.replaceWith($(selector,template.content));
+      if (selector === ".ov-saved") mountRecent();
+      else mountOverviewNotes();
+    }
+    home.sectionSignatures[selector] = signature;
+  }
+  const status = $("#ov-status");
+  if (status?.textContent) status.textContent = "";
 }
 
 function recentDate(seconds) {
@@ -150,7 +336,7 @@ function recentSections() {
         <button aria-label="上一张收录" aria-controls="ov-track">${ic("left")}</button>
         <button aria-label="下一张收录" aria-controls="ov-track">${ic("right")}</button></div>
     </header>
-    ${home.saved.length ? `<div class="ov-track" id="ov-track">${home.saved.slice(0,12).map(recentWork).join("")}</div>` : '<p class="muted">暂无收录</p>'}
+    ${home.saved.length ? `<div class="ov-track" id="ov-track">${[...D.recent].sort((a,b)=>b.saved_at-a.saved_at).map(recentWork).join("")}</div>` : '<p class="muted">暂无收录</p>'}
   </section>
   <section class="ov-ideas" aria-labelledby="ov-ideas-label">
     <header class="ov-head"><h2 id="ov-ideas-label">最近观点</h2>
@@ -159,7 +345,7 @@ function recentSections() {
   </section>`;
 }
 
-function mountRecent() {
+function mountOverviewNotes() {
   // One-pixel rows let cards keep their natural height and DOM reading order.
   const notes = $$(".ov-note");
   function sizeNotes() {
@@ -170,6 +356,9 @@ function mountRecent() {
   sizeNotes();
   const masonry = new ResizeObserver(sizeNotes);
   for (const note of notes) masonry.observe(note);
+  overviewObservers.set(".ov-ideas", [masonry]);
+}
+function mountRecent() {
   const track = $("#ov-track");
   const [prev,next] = $$(".ov-browse [aria-controls]");
   if (!track) { prev.hidden=next.hidden=true; return; }
@@ -213,6 +402,7 @@ function mountRecent() {
   const release=()=>{destination=null;sync();};
   for (const event of ["scrollend","wheel","pointerdown","touchstart"]) track.addEventListener(event,release,{passive:true});
   const sizeObserver = new ResizeObserver(release);
+  overviewObservers.set(".ov-saved", [sizeObserver]);
   sizeObserver.observe(track);
   cards.forEach(card=>sizeObserver.observe(card));
   track.scrollLeft=home.trackLeft || 0;
@@ -369,20 +559,24 @@ function positionHomeTip() {
 }
 function mountOverview() {
   if (overviewStatus!=="ready") return;
+  $(".page.ov").dataset.state = "ready";
+  home.sectionSignatures = overviewSections();
   drawHomeGrid();
   drawReview();
   mountRecent();
+  mountOverviewNotes();
   mountHomeSources();
   const grid = $(".ov-grid");
   $(".page.ov").classList.toggle("ov-reduced",reduced);
   // The rail can expand after the initial paint and make the calendar scrollable.
-  new ResizeObserver(()=>{
+  const calendarObserver = new ResizeObserver(()=>{
     const today = $('button[aria-current="date"]',grid);
     if (!today || !grid.isConnected || grid.contains(document.activeElement)) return;
     const viewport = grid.parentElement;
     if (today.offsetLeft+today.offsetWidth>viewport.scrollLeft+viewport.clientWidth)
       viewport.scrollLeft = today.offsetLeft-viewport.clientWidth*.78;
-  }).observe(grid.parentElement);
+  });
+  calendarObserver.observe(grid.parentElement);
   $(".ov-tools select").onchange = e=>{ home.year = +e.target.value; drawHomeGrid(); };
   for (const button of $$(".ov-tools button")) button.onclick = ()=>{
     if (home.mode===button.dataset.mode) return;
@@ -405,6 +599,7 @@ function mountOverview() {
   const tipObserver = new ResizeObserver(positionHomeTip);
   tipObserver.observe($("#ov-tip"));
   tipObserver.observe(grid);
+  overviewObservers.set(".ov-history", [calendarObserver, tipObserver]);
   grid.parentElement.onscroll = positionHomeTip;
   grid.onpointerleave = ()=>{
     const focused = $(':root:not([data-pointer-focus]) button:focus-visible',grid);

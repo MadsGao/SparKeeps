@@ -1,11 +1,16 @@
 // 时间线保留各博主已经翻过的页，详情返回时可直接还原原帖位置。
 const subscriptions = new Map();
+let subscriptionProfile;
 let subscriptionFilter = "";
 let subscriptionPlatform = "";
 const expandedPosts = new Set(), openPostNotes = new Set(), postDrafts = new Map();
 const removingPosts = new Set();
 
 function subscriptionState(key) {
+  if (subscriptionProfile !== desktopProfile) {
+    subscriptions.clear();
+    subscriptionProfile = desktopProfile;
+  }
   if (!subscriptions.has(key)) subscriptions.set(key, { rows: [], snapshot: null, more: false, pending: null, cursor: null, arrivals: [], boundary: null });
   return subscriptions.get(key);
 }
@@ -74,12 +79,12 @@ function postCopy(f, disclosure = false, article = timelineArticle(f)) {
   const post = isReaderPost(f) && !article;
   if (article?.speech) f = { id: f.id, post_body: article.speech };
   const { body, title } = post ? postText(f) : {
-    body: (f.post_body || f.post_description || "").trim(),
+    body: f.kind === "video" ? videoCaption(f, true) : (f.post_body || f.post_description || "").trim(),
     title: (f.title || "").trim(),
   };
   const hasHeading = title && body && !body.startsWith(title);
   const full = hasHeading ? title + "\n" + body : body || title;
-  if (post && !full) return {html: "", long: false, folded: false};
+  if (!full) return {html: "", long: false, folded: false};
   const chars = Array.from(postCharacters.segment(full), part => part.segment);
   const long = chars.length > 280 || full.split("\n").length > 6;
   const folded = long && !expandedPosts.has(f.id);
@@ -103,9 +108,9 @@ const postCoverSizes = new Map();
 function postMedia(f, image) {
   const size = postCoverSizes.get(image);
   const frame = size ? `class="post-preview${size.width < size.height ? " portrait" : ""}" style="--ratio:${size.width}/${size.height}"` : 'class="post-preview"';
-  const img = image ? `<img loading="lazy" src="${esc(image)}" alt="" onload="sizePostMedia(this,this.naturalWidth,this.naturalHeight)">` : "";
+  const img = image ? `<img loading="lazy" src="${esc(image)}" alt="" ${f.kind !== "video" ? 'onload="sizePostMedia(this,this.naturalWidth,this.naturalHeight)"' : ""}>` : "";
   if (f.kind !== "video") return img ? `<div ${frame}>${img}</div>` : "";
-  return `<div ${frame} data-player-id="${f.id}">
+  return `<div class="post-preview" style="--desktop-player-ratio:${window.onlinePlayer.stageRatio}" data-player-id="${esc(f.id)}">
     <button class="post-play" onclick="playPost(this)" aria-label="播放视频">${img}<span>${ic("play")}</span></button></div>`;
 }
 function sizePostMedia(element, width, height) {
@@ -130,40 +135,54 @@ async function playPost(button) {
   activePostPlayer = box;
   const current = () => box.isConnected && activePostPlayer === box && box.requestToken === token;
   const token = box.requestToken = Symbol();
+  const hadFocus = document.activeElement === button;
   button.disabled = true;
-  const badge = button.querySelector("span");
   const loading = setTimeout(() => {
-    if (current()) badge.textContent = "正在加载…";
+    if (current()) button.setAttribute("aria-busy", "true");
   }, 350);
   try {
-    const work = await request("/contents/" + id);
+    const projected = box.closest(".creator-feed") ? subscriptionState(subscriptionFilter).rows.find(row => row.id === id) : null;
+    const stored = Light.feedEntry(id) || await request("/contents/" + id);
+    const work = stored.platform === "cloud" && projected?.cloudMember
+      ? {...stored, platform: projected.platform, url: stored.url || projected.url, external_id: null}
+      : stored;
     if (!current()) return;
     const settings = D.settings?.video || await request("/settings/video").catch(() => null);
     if (!current()) return;
-    if (settings?.playback_mode !== "local") {
+    if ((work.cloudFeedId && !work.cloudMember) || settings?.playback_mode !== "local") {
       const host = document.createElement("div");
       host.style.cssText = "position:absolute;inset:0;background:black";
       box.append(host);
-      const embed = window.onlinePlayer.mount(host, work);
+      const focusPlayback = hadFocus && [button, document.body].includes(document.activeElement);
+      const embed = window.onlinePlayer.mount(host, work, { autoplay: true });
       if (!embed) {
         host.remove();
         return toast("暂不支持在线播放，可重试或到详情下载", {
           label: "打开详情", run: () => { if (current()) location.hash = "#/research/" + encodeURIComponent(id); }
         });
       }
-      const ratio = box.style.aspectRatio;
-      box.style.aspectRatio = window.onlinePlayer.dimensions(work, true).ratio;
       button.hidden = button.inert = true;
       button.style.display = "none";
+      if (focusPlayback) embed.focus();
+      const recovery = box.closest(".stream-post")?.querySelector(".post-play-recovery");
+      if (recovery) {
+        recovery.hidden = false;
+        recovery.querySelector("a").href = window.onlinePlayer.describe(work).original;
+        recovery.querySelector("button").onclick = () => {
+          box.stopEmbed();
+          button.focus({preventScroll: true});
+          playPost(button);
+        };
+      }
       const observer = new MutationObserver(() => { if (!current()) box.stopEmbed?.(); });
       observer.observe(document.body, {childList:true, subtree:true});
       box.stopEmbed = () => {
         observer.disconnect();
         embed.destroy();
         host.remove();
-        box.style.aspectRatio = ratio;
         button.style.display = "";
         button.hidden = button.inert = false;
+        if (recovery) recovery.hidden = true;
         box.stopEmbed = null;
       };
       return;
@@ -176,26 +195,19 @@ async function playPost(button) {
     const video = document.createElement("video");
     video.controls = true;
     video.playsInline = true;
-    video.onloadedmetadata = () => {
-      if (!current()) return;
-      box.style.setProperty("--video-ratio", video.videoWidth + " / " + video.videoHeight);
-      video.classList.toggle("portrait", video.videoHeight > video.videoWidth);
-      box.classList.add("playback-transition");
+    const reveal = () => {
+      if (!current() || !video.isConnected || video.classList.contains("ready")) return;
+      const focusPlayback = hadFocus && [button, document.body].includes(document.activeElement);
       button.inert = true;
-      video.classList.add("sized");
-    };
-    const reveal = async () => {
-      // 先让原封面带着容器展开，首帧只在几何过渡结束后接手。
-      await new Promise(requestAnimationFrame);
-      await Promise.allSettled(box.getAnimations().map(animation => animation.finished));
-      if (current() && video.isConnected) video.classList.add("ready");
+      video.classList.add("ready");
+      if (focusPlayback) video.focus({preventScroll: true});
     };
     if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(reveal);
-    else video.onloadeddata = reveal;
+    video.onloadeddata = reveal;
     video.onerror = () => {
       video.remove();
       button.inert = false;
-      toast("视频加载失败，请重试");
+      if (current()) toast("视频加载失败，请重试");
     };
     box.append(video);
     video.src = "/api/v1/contents/" + id + "/media";
@@ -209,7 +221,7 @@ async function playPost(button) {
     clearTimeout(loading);
     if (box.requestToken === token) {
       button.disabled = false;
-      badge.innerHTML = ic("play");
+      button.removeAttribute("aria-busy");
     }
   }
 }
@@ -241,7 +253,7 @@ function postSpeech(f, from, article, detail) {
   const id = f.id;
   const post = isReaderPost(f) && !article;
   const copy = postCopy(f, post || from === "today" || from === "history", article);
-  if (post && !copy.html) return "";
+  if (!copy.html) return "";
   const copyId = copy.animated ? `post-copy-${from}-${id}` : "";
   return `${copy.animated ? '<div class="post-reading">' : ""}
     <a class="post-link${copy.animated ? " post-disclosure" : ""}${copy.folded ? " folded" : ""}" ${copyId ? `id="${copyId}"` : ""} href="${esc(detail)}" onclick="postQueue('${from}')">${copy.html}</a>
@@ -276,10 +288,15 @@ function postCard(f, from) {
       aria-haspopup="dialog" onclick="confirmPostRemoval(this)">${ic("trash")}</button>` : ""}
     ${postSpeech(f, from, article, detail)}
     ${!article ? postMedia(f,image) : article.unavailable ? "" : articleCard(article, from, id)}
-    <footer><button class="btn sm ghost" onclick="togglePostNotes('${id}',this)" aria-expanded="${openPostNotes.has(id)}">${ic("pen")}评论${count ? " · "+count : ""}</button>
-    <button class="btn sm ghost" onclick="contentAction('${id}','favorite',this)" aria-pressed="${Boolean(f.favorite)}">${ic(f.favorite ? "bookmarkOn" : "bookmark")}${f.favorite ? "已收藏" : "收藏"}</button>
+    <footer>${f.cloudFeedId && !f.cloudMember ? "" : `<button class="btn sm ghost" onclick="togglePostNotes('${id}',this)" aria-expanded="${openPostNotes.has(id)}">${ic("pen")}评论${count ? " · "+count : ""}</button>`}
+    <button class="btn sm ghost" onclick="contentAction('${id}','favorite',this)" aria-pressed="${Boolean(f.favorite)}">${ic(f.favorite ? "bookmarkOn" : "bookmark")}${f.cloudFeedId ? (f.favorite ? "已加书签" : "书签") : (f.favorite ? "已收藏" : "收藏")}</button>
     <a class="btn sm ghost post-detail" href="${esc(detail)}" onclick="postQueue('${from}')">${ic("external")}查看详情</a></footer>
-    <section class="post-notes post-comments" aria-label="我的评论" ${openPostNotes.has(id) ? "" : "inert"}><div class="post-comments-clip"><div class="post-comments-body">${postCommentThread(id, notes)}</div></div></section></div>
+    ${f.kind === "video" ? `<details class="rp-online-actions post-play-recovery" hidden>
+      <summary>播放遇到问题？</summary>
+      <button type="button">重试播放</button>
+      <a target="_blank" rel="noreferrer">打开平台原帖 ↗</a>
+    </details>` : ""}
+    ${f.cloudFeedId && !f.cloudMember ? "" : `<section class="post-notes post-comments" aria-label="我的评论" ${openPostNotes.has(id) ? "" : "inert"}><div class="post-comments-clip"><div class="post-comments-body">${postCommentThread(id, notes)}</div></div></section>`}</div>
   </article>`;
 }
 function contentDeletePath(work) {
@@ -649,8 +666,8 @@ document.addEventListener("keydown", event => {
   }
 });
 
-function subscriptionPanel() {
-  const platforms = [...new Set(D.creators.map(c => c.platform))];
+function subscriptionPanel(creators = D.creators, cloud = false) {
+  const platforms = [...new Set(creators.map(c => c.platform))];
   if (!platforms.includes(subscriptionPlatform)) subscriptionPlatform = "";
   const rows = subscriptionState("").rows;
   return `<aside class="subscription-panel" aria-label="博主订阅">
@@ -663,21 +680,21 @@ function subscriptionPanel() {
       </div>
       <nav class="subscription-names" aria-label="订阅名单" onclick="if(event.target.closest('a'))closeSubscriptionMenu()">
         <a href="#/creators" ${!subscriptionFilter ? 'aria-current="page"' : ''}>${ic("layers")}全部动态</a>
-        ${D.creators.map(c => {
+        ${creators.map(c => {
           const work = rows.find(row => row.creator_id === c.id);
           const photo = c.avatar || (work && cr(work.c).avatar);
           return `<div class="local-person" data-creator-platform="${esc(c.platform)}" ${subscriptionPlatform && c.platform!==subscriptionPlatform?"hidden":""}><a href="#/creators/${encodeURIComponent(c.id)}"
             ${subscriptionFilter === c.id ? 'aria-current="page"' : ''}>
-            ${avatar({name:c.name, hue:210, avatar:photo})}<span>${esc(c.name)}</span></a>${Light.pauseButton(c,true)}</div>`;
+            ${avatar({name:c.name, hue:210, avatar:photo})}<span>${esc(c.name)}</span></a>${Light.pauseButton(c,!cloud)}</div>`;
         }).join("")}
       </nav>
-      <details class="subscription-add" ontoggle="if(this.open)this.querySelector('input').focus({preventScroll:true})">
+      ${cloud ? "" : `<details class="subscription-add" ontoggle="if(this.open)this.querySelector('input').focus({preventScroll:true})">
         <summary><span aria-hidden="true">＋</span>新增订阅</summary>
         <form class="add-creator" onsubmit="event.preventDefault();addCreator(this)">
           <label class="input"><input required name="url" aria-label="博主主页链接" placeholder="粘贴博主主页链接"></label>
           <button class="btn sm primary" type="submit">添加</button>
         </form>
-      </details>
+      </details>`}
     </div></aside>`;
 }
 function setMembershipOpen(trigger, open) {
@@ -717,7 +734,7 @@ function unsubscribeCreator(button, id) {
     } finally { button.disabled = false; button.textContent = "取消订阅"; }
   });
 }
-function creatorProfile(c, rows) {
+function creatorProfile(c, rows, cloud) {
   const platform = PLATFORM[c.platform] || c.platform;
   const covers = [...new Set(rows.map(post => post.cover || post.preview_image).filter(Boolean))].slice(0, 3);
   return `<header class="creator-profile">
@@ -726,12 +743,12 @@ function creatorProfile(c, rows) {
     </div></div>
     <div class="creator-identity">
       <div class="creator-portrait-row">${avatar({name:c.name, hue:210, avatar:c.avatar})}
-        <div class="creator-actions">${Light.pauseButton(c,true)}
-          <a class="btn sm creator-origin" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${pfIcon(platform)}${esc(platform)}主页</a>
-          <div class="creator-membership">
+        <div class="creator-actions">${Light.pauseButton(c,!cloud)}
+          ${c.url ? `<a class="btn sm creator-origin" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${pfIcon(platform)}${esc(platform)}主页</a>` : ""}
+          ${cloud ? "" : `<div class="creator-membership">
             <button type="button" class="btn sm" aria-expanded="false" aria-controls="creator-unsubscribe" onclick="setMembershipOpen(this,this.getAttribute('aria-expanded')==='false')">已订阅<span class="membership-chevron" aria-hidden="true"></span></button>
             <button type="button" id="creator-unsubscribe" class="btn sm" inert onclick="unsubscribeCreator(this,'${esc(c.id)}')">取消订阅</button>
-          </div>
+          </div>`}
         </div>
       </div>
       <h1>${esc(c.name)}</h1>
@@ -741,10 +758,11 @@ function creatorProfile(c, rows) {
 function pageSubscriptions() {
   subscriptionFilter = route.arg || "";
   const state = subscriptionState(subscriptionFilter);
-  const creator = D.creators.find(c => c.id === subscriptionFilter);
+  const cloud = Light.cloudMode;
+  const creators = cloud ? Light.creators() : D.creators;
+  const creator = creators.find(c => c.id === subscriptionFilter);
   renderTop('<div class="crumb"><b>博主</b></div>');
-  if (Light.cloudMode) return Light.subscriptions(subscriptionFilter);
-  if (!D.creators.length && !state.rows.length) {
+  if (!cloud && !creators.length && !state.rows.length) {
     return `<section class="subscription-empty" aria-labelledby="subscription-empty-title">
       ${state.snapshot === null ? '<p class="muted" role="status">正在读取订阅…</p>' : `
         <div class="subscription-empty-intro">
@@ -760,17 +778,16 @@ function pageSubscriptions() {
   return `<div class="subscriptions creator-feed"><section class="subscription-timeline" aria-label="${esc(creator?.name || "全部动态")}">
     ${subscriptionNoticeMarkup()}
     <div class="subscription-reading">
-    ${creator ? creatorProfile(creator, state.rows) : ""}
+    ${creator ? creatorProfile(creator, state.rows, cloud) : ""}
     ${postStream(state.rows,"creators")}
     ${state.more ? '<button class="btn sm more-posts" onclick="morePosts()">加载更多</button>' : ""}
-    ${!state.rows.length ? `<p class="creator-empty" role="status">${state.snapshot === null ? "正在读取博主动态…" : "暂无新作品，之后的动态会显示在这里。"}</p>` : ""}</div></section>${subscriptionPanel()}</div>`;
+    ${!state.rows.length ? `<p class="creator-empty" role="status">${state.snapshot === null ? "正在读取博主动态…" : "暂无新作品，之后的动态会显示在这里。"}</p>` : ""}</div></section>${subscriptionPanel(creators, cloud)}</div>`;
 }
 const postsObserver = new IntersectionObserver(entries => {
   if (entries.some(e=>e.isIntersecting && e.target.isConnected)) morePosts();
 }, {rootMargin:"300px"});
 function mountSubscriptions() {
-  if (Light.cloudMode) return;
-  syncSubscriptionNotices();
+  if (!Light.cloudMode) syncSubscriptionNotices();
   positionSubscriptionViewport();
   const boundary = subscriptionState(subscriptionFilter).boundary;
   if (boundary && !$("#view .last-seen")) {

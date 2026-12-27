@@ -31,6 +31,17 @@ function selectRailLink(rail, active) {
     {transform:"none"}],{duration:230,easing:"cubic-bezier(.2,.8,.2,1)"});
 }
 
+function updateRailApprovals() {
+  const link = $('#rail a[href="#/agent"]');
+  if (!link) return;
+  const dot = $(".dot", link);
+  if (!D.approvals.length) return dot?.remove();
+  const marker = dot || document.createElement("i");
+  marker.className = "dot";
+  marker.title = D.approvals.length + " 项待审批";
+  if (!dot) link.append(marker);
+}
+
 function renderRail(active) {
   const open = S.get("rail", false);
   $("#shell").classList.toggle("open", open);
@@ -39,7 +50,7 @@ function renderRail(active) {
     active = from === "history" ? "today" : from === "favorite-ideas" ? "favorites" : from || researchOrigin;
   }
   const rail = $("#rail");
-  const layoutKey = String(D.approvals.length);
+  const layoutKey = "desktop";
   if (rail.dataset.layout === layoutKey) {
     const toggle = rail.querySelector("[aria-expanded][onclick='toggleRail()']");
     if (toggle.getAttribute("aria-expanded") !== String(open)) {
@@ -47,6 +58,7 @@ function renderRail(active) {
       toggle.title = open ? "收起导航" : "展开导航";
       toggle.setAttribute("aria-label",toggle.title);
     }
+    updateRailApprovals();
     selectRailLink(rail,active);
     return;
   }

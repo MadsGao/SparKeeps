@@ -433,7 +433,7 @@ function chatWelcome() {
     "哪个观点最值得推敲？", "找找我在这篇作品里记过的灵感"] :
     ["找找最近记过的灵感", "看看我收藏的视频", "我的灵感库里有哪些作品？"];
   return `<div class="iris-reply opening">${f ? "读到这里，你想从哪儿聊起？" : "今天想从灵感库里找点什么？"}</div>
-    <div class="iris-choices">${questions.map((q,i) => `<button data-q="${esc(q)}" onclick="sendWorkQuestion(this.dataset.q)"><span>${i+1}</span>${esc(q)}</button>`).join("")}</div>`;
+    <div class="iris-choices">${questions.map((q,i) => `<button data-q="${esc(q)}" onclick="sendWorkQuestion(this.dataset.q)"><span>${i+1}</span><span class="iris-choice-label">${esc(q)}</span></button>`).join("")}</div>`;
 }
 async function presentIrisReply(log, turn, follow) {
   const reply = turn.querySelector(".iris-reply");

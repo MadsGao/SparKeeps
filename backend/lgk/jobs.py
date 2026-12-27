@@ -284,10 +284,25 @@ def public(job):
     }
 
 
+# Retain a bounded number of partial translations across a failed poll.
+_translation_previews = {}
+
+
+def translation_preview(job_id, preview):
+    key = (db.profile_data(), job_id)
+    _translation_previews[key] = preview
+    if len(_translation_previews) > 16:
+        _translation_previews.pop(next(iter(_translation_previews)), None)
+
+
 def with_preview(job):
     result = public(job)
     if job["state"] == "running" and (preview := previews.get(job["id"])):
         result["preview"] = preview
+    if job["kind"] == "work_document" and job["state"] in ("queued", "running", "failed", "waiting"):
+        partial = _translation_previews.get((db.profile_data(), job["id"]))
+        if partial:
+            result["preview"] = partial
     return result
 
 
@@ -307,6 +322,13 @@ def _retire_claim(path, job):
                      (code, message, job["id"], job["attempts"], job["created"]))
 
 
+def _return_unstarted_claim(path, job):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as conn, conn:
+        conn.execute("""UPDATE jobs SET state='queued', step=NULL, attempts=max(0,attempts-1)
+                        WHERE id=? AND state='running' AND attempts=? AND created=?""",
+                     (job["id"], job["attempts"], job["created"]))
+
+
 async def work(handlers, schedule=None, *, stop=None):
     from . import cloud_host
     profile = cloud_host.current.get()
@@ -323,7 +345,21 @@ async def work(handlers, schedule=None, *, stop=None):
                 logger.error("Scheduling failed (%s)", type(exc).__name__)
             next_schedule = time.monotonic() + 15
         # Do not block the event loop waiting for an in-flight cloud request.
-        job = await asyncio.to_thread(claim, handlers, worker=worker)
+        pending_claim = asyncio.create_task(asyncio.to_thread(claim, handlers, worker=worker))
+        try:
+            job = await asyncio.shield(pending_claim)
+        except asyncio.CancelledError:
+            # Cancelling the await does not stop the SQLite claim thread.
+            # Wait for its decision before releasing its in-memory reservation.
+            job = await pending_claim
+            try:
+                if job:
+                    path = profile.path if profile else db.DATA / "library.sqlite3"
+                    await asyncio.to_thread(_return_unstarted_claim, path, job)
+            finally:
+                with _restart_lock:
+                    _executing.discard(worker)
+            raise
         if job is None:
             await asyncio.sleep(0.5)
             continue
@@ -384,6 +420,8 @@ async def _execute(handlers, job):
         current_job.reset(task_token)
         model_preferences.reset(token)
         previews.pop(job["id"], None)
+        if state == "done":
+            _translation_previews.pop((db.profile_data(), job["id"]), None)
     if cloud_host.current.get() and cloud_host.current.get() is not cloud_host.active:
         return
     with db.connect(write=True) as connection:

@@ -129,7 +129,10 @@ document.addEventListener("keydown", event => {
 });
 
 function subscriptionNoticeMarkup() {
-  return `<div class="subscription-notices">
+  // Restore the existing gap before layout. Adding it after measuring scrollY
+  // would animate the margin while the returning card is being positioned.
+  const reserved = !Light.cloudMode && subscriptionState(subscriptionFilter).reserved;
+  return `<div class="subscription-notices${reserved ? " reserved" : ""}">
     <button type="button" class="new-posts" inert aria-live="polite" aria-atomic="true"
       onclick="run(()=>revealSubscriptions(this))"><span aria-hidden="true">↑</span><strong><b></b></strong>条新帖</button>
     <section class="subscription-alert" id="subscription-alert" aria-label="订阅状态" inert>

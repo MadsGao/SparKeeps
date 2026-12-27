@@ -404,6 +404,10 @@ def _image(value, platform):
 
 
 def _fill(result, **fields):
+    if result["kind"] == "item":
+        from .capture_topics import fields as caption_fields
+        fields = caption_fields(dict(fields, platform=result["platform"]), captured=True)
+        fields.pop("platform")
     for key, value in fields.items():
         if result[key]:
             continue

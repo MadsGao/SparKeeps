@@ -1,14 +1,19 @@
 // Official public embeds only. A loaded frame does not prove playback or login.
 window.onlinePlayer = (() => {
-  function describe(item, { start = 0 } = {}) {
+  function describe(item, { start = 0, autoplay = false } = {}) {
     const bili = item?.platform === "bilibili";
     if (!bili && item?.platform !== "douyin") return null;
     let url;
     try { url = new URL(item.url); } catch { /* ID alone is enough */ }
     const domain = bili ? "bilibili.com" : "douyin.com";
-    if (url && !(url.hostname === domain || url.hostname.endsWith("." + domain))) url = null;
-    const id = item.external_id || url?.pathname.match(/^\/(?:share\/)?video\/([\w]+)\/?$/)?.[1];
-    if (typeof id !== "string") return null; // Never round a 19-digit vid.
+    if (url && (url.protocol !== "https:" || url.username || url.password ||
+        !(url.hostname === domain || url.hostname.endsWith("." + domain)))) url = null;
+    const validId = id => typeof id === "string" &&
+      (bili ? /^(?:BV[a-zA-Z0-9]{10}|av[1-9]\d*)$/ : /^\d{18,20}$/).test(id);
+    // Synced entries may use an internal UUID as their external_id.
+    const urlId = url?.pathname.match(/^\/(?:share\/)?video\/([\w]+)\/?$/)?.[1];
+    const id = validId(item.external_id) ? item.external_id : urlId;
+    if (!validId(id)) return null;
     const src = new URL(bili ? "https://player.bilibili.com/player.html" : "https://open.douyin.com/player/video");
     const params = src.searchParams;
     if (bili) {
@@ -22,8 +27,9 @@ window.onlinePlayer = (() => {
       if (!/^\d{18,20}$/.test(id)) return null;
       params.set("vid", id);
     }
-    params.set("autoplay", "0");
-    return { src: src.href, capabilities: { start: bili, seek: false, progress: false } };
+    params.set("autoplay", autoplay ? "1" : "0");
+    return { src: src.href, original: (bili ? "https://www.bilibili.com/video/" : "https://www.douyin.com/video/") + id +
+      (bili && params.has("p") ? "?p=" + params.get("p") : ""), capabilities: { start: bili, seek: false, progress: false } };
   }
 
   // Poster crops are independent of the encoded video. Douyin desktop computes
@@ -40,13 +46,18 @@ window.onlinePlayer = (() => {
     return { ratio: douyin && embedded ? desktopWidth / height : videoRatio, height };
   }
 
+  const stageRatio = dimensions({platform: "douyin"}, true).ratio;
+
   function mount(container, item, options) {
     const embed = describe(item, options);
     if (!embed) return null;
     let frame = document.createElement("iframe");
     frame.title = item.platform === "bilibili" ? "哔哩哔哩播放器" : "抖音播放器";
 
-    frame.referrerPolicy = "no-referrer";
+    // The desktop bridge identifies the native panel. Official embeds may
+    // receive its origin, but never the page path or query across origins.
+    frame.referrerPolicy = window.webkit?.messageHandlers?.desktopUpdates
+      ? "strict-origin-when-cross-origin" : "no-referrer";
     frame.allowFullscreen = true;
     frame.style.cssText = "display:block;width:100%;height:100%;border:0";
     let observer;
@@ -64,6 +75,7 @@ window.onlinePlayer = (() => {
       observer = new ResizeObserver(([entry]) => scale(entry.contentRect.width));
       observer.observe(container);
     }
+    if (options?.autoplay) frame.allow = "autoplay; fullscreen";
     frame.src = embed.src;
     container.replaceChildren(frame);
     // A new browsing context avoids adding an iframe navigation to Back.
@@ -84,7 +96,7 @@ window.onlinePlayer = (() => {
       }, 160);
       return true;
     }
-    return { capabilities: embed.capabilities, seek: () => false, restart, resize, destroy() {
+    return { capabilities: embed.capabilities, seek: () => false, restart, resize, focus: () => frame.focus({preventScroll: true}), destroy() {
       destroyed = true;
       if (timer != null) clearTimeout(timer);
       observer?.disconnect();
@@ -98,5 +110,5 @@ window.onlinePlayer = (() => {
     return handle?.restart?.(time) ? "restart" : false;
   }
 
-  return Object.freeze({ describe, mount, dimensions, locate });
+  return Object.freeze({ describe, mount, dimensions, stageRatio, locate });
 })();

@@ -1,7 +1,7 @@
 """Authenticated desktop bridge. Login, sync and local import are distinct decisions."""
 import asyncio
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import sqlite3
@@ -16,14 +16,18 @@ from pydantic import BaseModel, SecretStr
 
 from . import db
 
-from cloud.desktop_sync import Desktop, Rejected, install, profile as options
+from cloud.desktop_sync import Desktop, Rejected, install, profile as options, schedule
 
 router = APIRouter(prefix="/api/v1/cloud")
 lock = threading.RLock()
 current = ContextVar("cloud_profile", default=None)
 active = None
 signed_in = None
-dirty = threading.Event()
+running_sync = ContextVar('running_sync', default=False)
+
+
+class SyncInterrupted(Exception):
+    pass
 SERVICE = "SparKeeps desktop cloud"
 
 
@@ -85,7 +89,17 @@ def restore():
             if info.get("generation") != marker().read_text():
                 return
             api.http.headers["Authorization"] = "Bearer " + info["token"]
-            me = api.me(timeout=4)
+            try:
+                me = api.me(timeout=4)
+            except httpx.TransportError:
+                if info['enabled'] is not True:
+                    raise
+                profile = Profile(info['account'], info['library'], api, info['email'], True, offline=True)
+                if not profile.path.is_file():
+                    raise
+                profile.initialize()
+                signed_in = active = profile
+                return
             if info["account"] != me["accountId"] or info["library"] not in me["libraryIds"]:
                 forget()
                 return
@@ -93,7 +107,8 @@ def restore():
             if info["enabled"] is True:
                 profile.initialize()
                 active = profile
-                dirty.set()
+                with closing(profile.open()) as conn:
+                    schedule.connected(conn)
             signed_in = profile
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 401:
@@ -113,6 +128,11 @@ class Transport:
                                  trust_env=False, follow_redirects=False, timeout=15)
 
     def request(self, method, path, **kw):
+        if running_sync.get():
+            from . import jobs
+            if jobs.paused():
+                raise SyncInterrupted()
+            kw.setdefault("timeout", 8)
         if method == "POST" and path in ("sync","sync/delete-group","light"):
             kw["headers"]={"X-Spark-State":"1"}
         response = self.http.request(method, path, **kw)
@@ -164,11 +184,11 @@ class Profile:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
-    def initialize(self):
+    def initialize(self, *, initial=False):
         self.path.with_suffix(".files").mkdir(mode=0o700, exist_ok=True)
         with closing(self.open()) as conn:
             db.migrate(conn)
-            options.setup(conn)
+            options.setup(conn, initial=initial)
             Desktop(conn, self.account, self.library)
             from .web_delivery import setup
             setup(conn)
@@ -277,13 +297,12 @@ def enable(body: Enable):
         if not profile or profile.account != body.accountId or not body.confirm:
             raise HTTPException(409, "请重新核对要同步的账户")
         if active is None:
-            profile.initialize()
+            profile.initialize(initial=True)
             if body.history:
                 from cloud.desktop_sync.history import grant
                 grant(profile,db.DATA)
             remember(profile, profile.api.http.headers["Authorization"][7:], True)
             active = profile
-            dirty.set()
         return {"accountId": profile.account}
 
 
@@ -296,22 +315,21 @@ def logout():
             raise HTTPException(409,"账号已切换，请刷新。")
         profile = signed_in
         active = signed_in = None
-        dirty.clear()
         if not profile:
             return {"revoked": False}
         cleared = forget()
         if profile.api is None:
             return {"revoked": False,"cleared":cleared}
-        try:
-            profile.api.request("POST", "auth/logout", timeout=2)
-            revoked = True
-        except httpx.HTTPStatusError as exc:
-            revoked = exc.response.status_code == 401
-        except (httpx.HTTPError, Rejected):
-            revoked = False
-        finally:
-            profile.api.http.close()
-        return {"revoked": revoked, "cleared": cleared or not profile.remembered}
+    try:
+        profile.api.request("POST", "auth/logout", timeout=2)
+        revoked = True
+    except httpx.HTTPStatusError as exc:
+        revoked = exc.response.status_code == 401
+    except (httpx.HTTPError, Rejected):
+        revoked = False
+    finally:
+        profile.api.http.close()
+    return {"revoked": revoked, "cleared": cleared or not profile.remembered}
 
 
 @router.get("/session")
@@ -371,61 +389,88 @@ def invalidate(error):
         forget()
         active.api.http.close()
         active = signed_in = None
-        dirty.clear()
         raise HTTPException(401, "云会话已过期") from None
     raise HTTPException(503, "稍后重试同步") from None
 
 
 @router.post("/sync")
-def sync():
-    from . import jobs
-    with jobs.transaction(), lock:
-        profile = require_profile()
-        dirty.clear()
-        try:
-            with closing(profile.open()) as conn:
-                client = Desktop(conn, profile.account, profile.library)
-                from .delivery_guard import sweep, publish_resaves
-                from cloud.desktop_sync import history
-                from cloud.desktop_sync.progress import current as manual_progress
-                run = manual_progress.get()
-                recheck = None
-                if run and run.recheck_legacy:
-                    recheck = lambda client, api, me: history.retry_legacy(profile, db.DATA, client, api, me)
-                profile.offline = False
-                authorized_history = bool(history.status(conn))
-                try:
-                    result = client.sync(profile.api, recheck=recheck, auxiliary=not authorized_history)
-                finally:
-                    with conn:
-                        sweep(conn)
+def sync(*, scheduled=False):
+    with reserve_sync():
+        return run_sync(require_profile(), scheduled)
+
+
+def run_sync(profile, scheduled, *, probe=False):
+    state_token = running_sync.set(True)
+    outcome = "unavailable"
+    try:
+        # Authentication and offline detection do not depend on a local
+        # transaction. Snapshot the Desktop only after taking the lock again,
+        # so writes made during this request are included in the same run.
+        initial_me = profile.api.me(timeout=4) if probe else profile.api.me()
+        with lock, closing(require_profile().open()) as conn:
+            if profile is not active:
+                raise HTTPException(409, "账号已切换，请刷新。")
+            client = Desktop(conn, profile.account, profile.library)
+            from .delivery_guard import sweep, publish_resaves
+            from cloud.desktop_sync import history
+            from cloud.desktop_sync.progress import current as manual_progress
+            run = manual_progress.get()
+            recheck = None
+            if run and run.recheck_legacy:
+                recheck = lambda client, api, me: history.retry_legacy(profile, db.DATA, client, api, me)
+            authorized_history = bool(history.status(conn))
+            try:
+                result = client.sync(profile.api, recheck=recheck, auxiliary=not authorized_history, initial_me=initial_me)
+            finally:
                 with conn:
-                    promoted = publish_resaves(client)
-                if promoted:
-                    result = client.sync(profile.api, auxiliary=not authorized_history)
-                result = history.run(profile,client,db.DATA,result)
-                from .web_delivery import restore_sources
-                if getattr(profile.api, 'deliveries_supported',False):
-                    restore_sources(client,profile)
-                profile.api.me()
-                from .account_cache import repair_missing
-                repair_missing(profile, client, db.DATA)
-                options.finished(conn,result)
-                profile.offline = False
-                return {"pending": result}
-        except httpx.HTTPStatusError as error:
-            if error.response.status_code == 401:
+                    sweep(conn)
+            with conn:
+                promoted = publish_resaves(client)
+            if promoted:
+                result = client.sync(profile.api, auxiliary=not authorized_history)
+            result = history.run(profile,client,db.DATA,result)
+            from .web_delivery import restore_sources
+            if getattr(profile.api, 'deliveries_supported',False):
+                restore_sources(client,profile)
+            profile.api.me()
+            profile.offline = False
+            from .account_cache import repair_missing
+            repair_missing(profile, client, db.DATA)
+            outcome = None if options.finished(conn, result) else "partial"
+            profile.offline = False
+            return {"pending": result}
+    except RuntimeError:
+        if profile is active:
+            raise
+        raise HTTPException(409, "账号已切换，请刷新。") from None
+    except httpx.HTTPStatusError as error:
+        outcome = 'unavailable' if error.response.status_code >= 500 or error.response.status_code == 429 else 'failed'
+        with lock:
+            if error.response.status_code == 401 and profile is active:
                 invalidate(error)
-            raise HTTPException(502, "同步服务未接受请求，待同步资料已保留") from None
-        except httpx.TransportError:
-            profile.offline = True
-            raise HTTPException(503, "连接中断，本机待同步资料已保留") from None
-        except Rejected as error:
-            if str(error) in ("conflict", "deleted", "reset_required"):
-                raise HTTPException(409, "云端版本或资料范围已变化，请核对") from None
-            raise HTTPException(502, "同步服务拒绝了部分资料，请核对") from None
-        except (httpx.HTTPError, ValueError, KeyError):
-            raise HTTPException(409, "同步范围或返回结果无法核实，待同步资料已保留") from None
+        raise HTTPException(502, "同步服务未接受请求，待同步资料已保留") from None
+    except httpx.TransportError:
+        outcome = 'offline'
+        profile.offline = True
+        raise HTTPException(503, "连接中断，本机待同步资料已保留") from None
+    except SyncInterrupted:
+        outcome = 'interrupted'
+        raise HTTPException(409, '同步已暂停，资料已保留') from None
+    except Rejected as error:
+        outcome = 'failed'
+        if str(error) in ("conflict", "deleted", "reset_required"):
+            raise HTTPException(409, "云端版本或资料范围已变化，请核对") from None
+        raise HTTPException(502, "同步服务拒绝了部分资料，请核对") from None
+    except (httpx.HTTPError, ValueError, KeyError):
+        outcome = 'failed'
+        raise HTTPException(409, "同步范围或返回结果无法核实，待同步资料已保留") from None
+
+    finally:
+        running_sync.reset(state_token)
+        with lock:
+            if profile is active:
+                with closing(profile.open()) as conn:
+                    schedule.finished(conn, outcome, scheduled=scheduled)
 
 
 @router.get("/objects/{key}/dependents")
@@ -444,7 +489,6 @@ def remove(key: str, confirmed: list[str], seen: str | None = None):
             client.remove(key, confirmed, seen)
         except ValueError:
             raise HTTPException(409, "关联范围已变化") from None
-        dirty.set()
         return {"ok": True}
 
 
@@ -476,7 +520,6 @@ def recover_deleted_object(key: str, body: RecoveryConfirmation):
                 identities = client.restore_deleted(key)
             except ValueError:
                 raise HTTPException(409, "删除尚未确认或关联已变化，恢复凭据仍保留。") from None
-        dirty.set()
         return {"pending": True, "identities": identities}
 
 
@@ -502,45 +545,107 @@ def decide(key: str, decision: Decision):
         return {"ok": True}
 
 
-def background(profile,callback):
-    with lock:
-        if profile is active and options.automatic(profile):
-            return callback()
+sync_gate = threading.RLock()
+
+
+@contextmanager
+def reserve_sync():
+    from . import jobs
+    if not sync_gate.acquire(blocking=False):
+        raise HTTPException(409, "同步正在进行，请读取当前进度")
+    try:
+        if jobs.paused():
+            raise HTTPException(409, "正在准备更新，请稍后同步")
+        with jobs.transaction():
+            yield
+    finally:
+        sync_gate.release()
+
+
+def scheduled_step(profile):
+    from . import jobs
+    if jobs.paused() or not sync_gate.acquire(blocking=False):
+        return
+    try:
+        with jobs.transaction():
+            if not lock.acquire(blocking=False):
+                return
+            try:
+                if profile is not active:
+                    return
+                with closing(profile.open()) as conn:
+                    if not schedule.due(conn):
+                        return
+                    action = schedule.claim(conn)
+            finally:
+                lock.release()
+            if action:
+                run_sync(profile, scheduled=True, probe=action == "probe")
+    finally:
+        sync_gate.release()
+
+
+delivery_gate = threading.Lock()
+
+
+def delivery_step(profile):
+    from . import jobs
+    from .web_delivery import poll, retry_public
+    if not delivery_gate.acquire(blocking=False):
+        return
+    try:
+        if jobs.paused() or profile is not active or not getattr(profile.api, "deliveries_supported", False):
+            return
+        try:
+            poll(profile)
+        except httpx.HTTPStatusError as error:
+            with lock:
+                if error.response.status_code == 401 and profile is active:
+                    invalidate(error)
+            raise
+        retry_public(profile)
+    finally:
+        delivery_gate.release()
+
 
 async def pump():
-    tick = 0
+    from . import jobs
+    from time import monotonic
+    next_restore = next_delivery = 0
+    delivery_profile = None
     while True:
         await asyncio.sleep(1)
-        from . import jobs
         if jobs.paused():
             continue
-        tick += 1
-        if not signed_in and tick % 30 == 0 and marker().is_file():
+        stamp = monotonic()
+        if not signed_in and stamp >= next_restore and marker().is_file():
+            next_restore = stamp + 30
             await asyncio.to_thread(restore)
-        if active and tick % 5 == 0:
-            from .web_delivery import poll, retry_public
-            profile = active
-            token = current.set(profile)
-            try:
-                await asyncio.to_thread(background,profile,lambda:poll(profile))
-                await asyncio.to_thread(retry_public,profile)
-            except (httpx.HTTPError, HTTPException, Rejected, ValueError, KeyError, sqlite3.Error) as exc:
-                if not isinstance(exc,httpx.HTTPStatusError) or exc.response.status_code!=404:
-                    logging.getLogger(__name__).warning("Delivery poll deferred (%s)", type(exc).__name__)
-            except Exception as exc:
-                logging.getLogger(__name__).warning("Delivery loop failed (%s)",type(exc).__name__)
-            finally:
-                current.reset(token)
-        if active and (dirty.is_set() or tick % 30 == 0):
-            token = current.set(active)
-            try:
-                await asyncio.to_thread(background,current.get(),sync)
-            except HTTPException:
-                pass  # periodic retry, including after an offline save
-            except Exception as exc:
-                logging.getLogger(__name__).warning("Cloud retry failed (%s)", type(exc).__name__)
-            finally:
-                current.reset(token)
+        profile = active
+        if not profile:
+            continue
+        if profile is not delivery_profile:
+            delivery_profile = profile
+            next_delivery = 0
+        token = current.set(profile)
+        try:
+            await asyncio.to_thread(scheduled_step, profile)
+        except HTTPException:
+            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Scheduled sync deferred (%s)", type(exc).__name__)
+        try:
+            if stamp >= next_delivery:
+                next_delivery = stamp + 30
+                await asyncio.to_thread(delivery_step, profile)
+        except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+            next_delivery = stamp + 120
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code != 404:
+                logging.getLogger(__name__).warning("Delivery request deferred (%s)", type(exc).__name__)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Delivery loop deferred (%s)", type(exc).__name__)
+        finally:
+            current.reset(token)
 
 
 install(sys.modules[__name__], db.DATA)

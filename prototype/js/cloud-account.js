@@ -138,13 +138,27 @@ window.CloudAccount = (() => {
     if (motion.matches) finish();
     else setTimeout(finish,190);
   }
+  function concealPanel() {
+    const panel = document.querySelector('#view');
+    if (!panel) return () => {};
+    const visibility = panel.style.visibility;
+    const inert = panel.inert;
+    panel.style.visibility = 'hidden';
+    panel.inert = true;
+    overviewLoad?.cancel();
+    return () => {
+      panel.style.visibility = visibility;
+      panel.inert = inert;
+      if (route.name === 'overview') refreshOverview(true);
+    };
+  }
   function openProfile(){
     const id=account.accountId;
     const send=(path,data={})=>api(path,{...data,accountId:id});
     return SparkProfile.open({
-      boundary:'关闭后，本机暂停后台同步和接收新投递。已开始的处理会继续，修改留待手动同步。',
+      boundary:'编辑会立即保存在本机。网页和其他设备会在同步后看到修改。',
       read:async()=>{await refresh();return account},
-      edit:data=>send('/profile',data),toggle:enabled=>send('/automatic',{enabled}),
+      edit:data=>send('/profile',data),toggle:(enabled,time)=>send('/automatic',time===undefined?{enabled}:{enabled,time}),
       progress:()=>api('/progress'),
       sync:runId=>send('/sync'+(runId?'?runId='+encodeURIComponent(runId):'')),
       decide:(version,choice)=>send('/history/resolve',{version,choice,confirm:true}),
@@ -167,7 +181,14 @@ window.CloudAccount = (() => {
       },
       review:()=>{show('compare');act('review')},
       logout:async()=>{
-        const result=await api('/logout',{});
+        const restorePanel = concealPanel();
+        let result;
+        try {
+          result = await api('/logout',{});
+        } catch (error) {
+          if (error.code !== "PROFILE_CHANGED") restorePanel();
+          throw error;
+        }
         if(!result.revoked||!result.cleared){
           try{sessionStorage.setItem('cloud-logout-warning','已退出本机，未上传的修改已保留。请稍后核对云端会话。')}catch{}
         }
@@ -194,7 +215,7 @@ window.CloudAccount = (() => {
         '<button class="cloud-primary">'+(login?'登录':reset?'重置密码':'验证并注册')+'</button><footer>'+
         (login ? button('register','注册账户')+button('reset','忘记密码？') : button('login','返回登录'))+'</footer>';
     } else if (mode === 'enable') {
-      content = '<strong id="cloud-email"></strong><p>开启后将切换到这个账户的独立资料库，自动同步其中的作品与观点。退出登录后回到本机资料库。</p>'+
+      content = '<strong id="cloud-email"></strong><p>开启后将切换到这个账户的独立资料库，首次立即同步，以后每天按本机时间同步其中的作品与观点。退出登录后回到本机资料库。</p>'+
         '<p>请核对邮箱。仅在勾选后，持续上传本机历史作品、笔记、文稿、订阅、封面与头像，不含音视频文件。</p><label><input type="checkbox" name="history">同步本机历史资料到此账户</label>'+
         '<button class="cloud-primary" type="button" data-go="activate">开启云同步</button>'+
         '<footer>'+button('logout','退出登录')+button('close','暂不开启')+'</footer>';
@@ -233,6 +254,8 @@ window.CloudAccount = (() => {
     const form = find('form'), data = Object.fromEntries(new FormData(form));
     const message = find('[role=alert]');
     busy = true;
+    const restorePanel = desktop && (action === 'logout' || action === 'activate') ? concealPanel() : null;
+    let reloading = false;
     message.textContent = '处理中…';
     try {
       if (action === 'review' || mode === 'compare') return await review(action);
@@ -260,12 +283,14 @@ window.CloudAccount = (() => {
           if (desktop && authResult?.accountId && action!=='logout') {
             try { sessionStorage.setItem(afterLogin,authResult.accountId); } catch { /* Profile also has a manual entry. */ }
           }
+          reloading = true;
           if (desktop) Light.clearImages?.();
           location.replace(location.pathname+location.search+'#/overview');
           location.reload();
         }
       }
     } catch (err) {
+      if (err.code === "PROFILE_CHANGED") reloading = true;
       if (mode === 'compare' && err.status === 409) {
         choice = '';
         conflicts = await readConflicts().catch(()=>[]);
@@ -277,7 +302,10 @@ window.CloudAccount = (() => {
         message.textContent = err.message;
       }
     }
-    finally { busy = false; }
+    finally {
+      if (!reloading) restorePanel?.();
+      busy = false;
+    }
   }
   dialog.oncancel = event => { event.preventDefault(); close(); };
   dialog.onkeydown = event => event.stopPropagation();

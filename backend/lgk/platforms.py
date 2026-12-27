@@ -77,6 +77,11 @@ class Content:
     video_height: int | None = None
     public_page: bool = False
 
+    def __post_init__(self):
+        from .capture_topics import fields
+        cleaned = fields(vars(self), captured=True)
+        self.title, self.description, self.body = (cleaned[k] for k in ("title", "description", "body"))
+
 
 def identify(url):
     try:

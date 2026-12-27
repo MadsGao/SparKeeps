@@ -222,6 +222,14 @@ class Desktop:
                         self.put(r)
                 lines = row["paragraphs"] or [s["text"] for s in row.get("transcripts", []) if s.get("text")]
                 lines = lines or [p for page in row.get("pages", []) for p in page]
+                # Do not create edits for synced legacy records or normalize manuscripts.
+                if not row["paragraphs"]:
+                    from lgk.capture_topics import fields
+                    caption = fields(row)
+                    prior = r["source"] or {}
+                    if not prior or (prior.get("title") == caption["title"] and
+                                     prior.get("text") == (caption["body"] or "\n".join(lines) or caption["description"])):
+                        row = caption
                 body = dict(title=row["title"], text=row["body"] or "\n".join(lines) or row["description"])
                 prior = r["source"] or {}
                 body.update(favorite=bool(row["favorite"]), readAt=row["read_at"], ignored=bool(row["ignored"]),
@@ -848,8 +856,8 @@ class Desktop:
             self.project(r)
             self.put(r)
 
-    def sync(self, api, *, recheck=None):
-        me = api.me()
+    def sync(self, api, *, recheck=None, initial_me=None):
+        me = api.me() if initial_me is None else initial_me
         if me["accountId"] != self.account or self.lib not in me["libraryIds"]:
             raise ValueError("different profile")
         self.save()

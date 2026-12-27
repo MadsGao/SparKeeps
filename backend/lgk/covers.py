@@ -50,12 +50,14 @@ def local_image(folder, key):
     return None
 
 
-def local_cover(content_id):
+def local_cover(content_id, *, binding=None):
     image = local_image("covers", content_id)
     if not image:
         return None
-    from . import cloud_host, account_cache
-    if cloud_host.current.get() and (slot := account_cache.binding(content_id)):
+    if binding is None:
+        from . import cloud_host, account_cache
+        binding = account_cache.binding(content_id) if cloud_host.current.get() else {}
+    if slot := binding:
         try:
             if slot["digest"] != sha256(image[0].read_bytes()).hexdigest():
                 return None
@@ -73,11 +75,13 @@ def cached_avatar_url(url):
     return f"/api/v1/avatars/{key}" if key and local_image("avatars", key) else None
 
 
-def with_local_images(content):
+def with_local_images(content, *, binding=None):
     from . import cloud_host, account_cache
-    if cloud_host.current.get() and account_cache.binding(content["id"]):
+    if binding is None:
+        binding = account_cache.binding(content["id"]) if cloud_host.current.get() else {}
+    if binding:
         content["cover"] = None
-    if local_cover(content["id"]):
+    if local_cover(content["id"], binding=binding or {}):
         content["cover"] = f"/api/v1/contents/{content['id']}/cover"
     if content["platform"] == "xhs" and content["kind"] == "image":
         def cached(url):

@@ -20,6 +20,16 @@ def source(content, transcript):
     body = (content.get("body") or "").strip()
     if content["kind"] != "video" and body:
         return "article", [{"text": p.strip()} for p in re.split(r"\n+", body) if p.strip()]
+    # Prefer the existing body/version so saved AI citations keep their indices.
+    article = content.get("article")
+    if article and content["kind"] != "video":
+        if isinstance(article, str):
+            article = json.loads(article)
+        lines = [line.strip() for b in article.get("blocks", [])
+                 if b.get("type") not in ("video", "image")
+                 for line in b.get("text", "").split("\n") if line.strip()]
+        if lines:
+            return "article", [{"text": line} for line in lines]
     description = (content.get("description") or body).strip()
     return "description", [{"text": description}] if description else []
 
@@ -54,10 +64,59 @@ def document_rows(content_id, version):
     return {row["kind"]: json.loads(row["body"]) for row in rows}
 
 
-def enqueue_document(connection, content_id, kind, blocks, task, refresh=False, default_api=False):
+def translation_source(connection, content_id, kind, blocks, task):
+    """Bind a restored request to this profile's durable source and exact edition."""
+    from . import cloud_host
+    from cloud.desktop_sync import detail as sync_detail
+    profile = cloud_host.current.get()
+    if not profile:
+        return None
+    meta = sync_detail.read(connection, content_id)
+    if not meta:
+        return None
+    if kind not in ("article", "transcript") or not blocks:
+        raise jobs.JobError("NO_TEXT", "仅有云端临时字幕，请先在本机准备原稿再翻译。")
+    version = version_of(kind, blocks)
+    edited = None
+    remote = False
+    if task == "edited_zh":
+        row = connection.execute(
+            "SELECT body FROM work_ai_documents WHERE content_id=? AND version=? AND kind='edited'",
+            (content_id, version)).fetchone()
+        if row:
+            edited = json.loads(row[0])
+        else:
+            rich = meta.get("detail") or {}
+            try:
+                if rich.get("schema") == 1 and rich.get("source") == sync_detail.source_key(kind, blocks):
+                    edited = rich.get("edited")
+                    remote = True
+            except (KeyError, TypeError, ValueError):
+                pass
+        if not edited or not all(isinstance(p, dict) and isinstance(p.get("text"), str)
+                and p["text"].strip() and isinstance(p.get("heading"), str)
+                and type(p.get("index")) is int and type(p.get("end_index")) is int
+                and 0 <= p["index"] <= p["end_index"] < len(blocks) for p in edited):
+            raise jobs.JobError("STALE_EDITED", "整理稿与本机原稿未匹配，请先同步后重试。")
+    binding = version_of("manual", [profile.account, profile.library, content_id, version, task, remote, edited])
+    # Cloud editions can change independently of the transcript. Never reuse
+    # their translations for a different edition, or import them as local edits.
+    return binding, edited, binding if remote else version
+
+
+def verify_translation(connection, content_id, kind, blocks, task, binding):
+    source = translation_source(connection, content_id, kind, blocks, task)
+    if (source[0] if source else None) != binding:
+        raise jobs.JobError("STALE_SOURCE", "原文或整理稿已更新，请重新打开作品再翻译。")
+    return source
+
+
+def enqueue_document(connection, content_id, kind, blocks, task, refresh=False, default_api=False, binding=None, edition_version=None):
     version = version_of(kind, blocks)
     return jobs.enqueue(connection, "work_document", {
         "id": content_id, "version": version, "task": task, "refresh": refresh, "default_api": default_api,
+        **({"edition_version": edition_version} if edition_version else {}),
+        **({"binding": binding} if binding else {}),
     }, f"work_document:{content_id}:{version}:{task}")
 
 
@@ -74,10 +133,10 @@ def detail(content, transcript):
         """SELECT * FROM jobs WHERE kind='work_document' AND json_extract(payload,'$.id')=?
            AND json_extract(payload,'$.version')=? ORDER BY created DESC""", (content["id"], version)
     ):
-        latest.setdefault(json.loads(row["payload"])["task"], jobs.public(row))
+        latest.setdefault(json.loads(row["payload"])["task"], jobs.with_preview(row))
     return {
         "source": kind, "version": version, "available": bool(blocks),
-        "translatable": kind == "transcript" and (bool(other) or words > han) and bool(sample.strip()),
+        "translatable": kind in ("transcript", "article") and (bool(other) or words > han) and bool(sample.strip()),
         "documents": document_rows(content["id"], version),
         "jobs": latest,
     }
@@ -283,11 +342,60 @@ async def overview(job_id, content_id, kind, blocks, version):
         library.reindex(connection, content_id)
 
 
-async def translate(job_id, blocks):
+async def translate_article(job_id, blocks):
+    # Keep model indices unique across chunks and only store complete paragraphs.
+    parts, owners = [], []
+    for i, block in enumerate(blocks):
+        text = block["text"]
+        if re.fullmatch("─{3,}", text):
+            continue
+        start = 0
+        while start < len(text):
+            end = min(len(text), start + 2000)
+            if end < len(text):
+                split = max(text.rfind(c, start + 1000, end) for c in "\n。.!? ")
+                if split >= 0:
+                    end = split + 1
+            part, start = text[start:end], end
+            if part.strip():
+                parts.append({"text": part})
+                owners.append(i)
+    if not parts:
+        raise jobs.JobError("NO_TEXT", "没有可翻译的正文。")
+    def assembled(translated):
+        grouped = [[] for _ in blocks]
+        for i, part in zip(owners, translated):
+            grouped[i].append(part["text"])
+        # A partial final paragraph stays hidden until its last piece arrives.
+        stop = owners[len(translated)] if len(translated) < len(owners) else len(blocks)
+        return [{"text": "".join(group) or block["text"]} for group, block in zip(grouped[:stop], blocks)]
+
+    model, translated = await translate(job_id, parts, assembled, len(blocks))
+    return model, assembled(translated)
+
+
+def edited_pairs(edited, entries):
     result = []
-    batches = list(chunks([{"index": i, "text": row["text"]} for i, row in enumerate(blocks)], 5000))
-    for number, batch in enumerate(batches, 1):
-        jobs.progress(job_id, "正在翻译文稿" if len(batches) == 1 else f"正在翻译文稿 · {number - 1}/{len(batches)} 部分已完成")
+    offset = 0
+    for p in edited:
+        width = 2 if p["heading"] else 1
+        if offset + width > len(entries):
+            break
+        result.append({**p, "heading": entries[offset]["text"] if width == 2 else "",
+                       "text": entries[offset + width - 1]["text"]})
+        offset += width
+    return result
+
+
+async def translate(job_id, blocks, assemble=list, total=None, edited=None):
+    result = []
+    total = total or len(blocks)
+    rows = [{"index": i, "text": row["text"]} for i, row in enumerate(blocks)]
+    batches = [rows[:1 if not edited or not edited[0]["heading"] else 2]]
+    for chunk in chunks(rows[len(batches[0]):], 5000):
+        batches.extend(chunk[i:i + 8] for i in range(0, len(chunk), 8))
+    jobs.progress(job_id, f"正在翻译文稿 · 0/{total}")
+    for batch in batches:
         model, response = await complete_json(
             "polish", '结合前后句准确翻译成简体中文，保留具体语义。输出 {"segments":[{"index":0,"text":"译文"}]}。'
             '每个索引对应一条非空译文，顺序与输入一致，保持已是中文的内容。',
@@ -301,6 +409,10 @@ async def translate(job_id, blocks):
             raise jobs.JobError("LLM_FORMAT", "译文与原文段落未能对齐，请重试。")
         result.extend({**blocks[row["index"]], "text": entry["text"].strip()}
                       for row, entry in zip(batch, entries))
+        ready = assemble(result)
+        jobs.translation_preview(job_id, {"pairs": ready, "total": total,
+                                          **({"editedSource": edited} if edited else {})})
+        jobs.progress(job_id, f"正在翻译文稿 · {len(ready)}/{total}")
     return model, result
 
 
@@ -332,13 +444,19 @@ async def edit(job_id, blocks):
     raise jobs.JobError("LLM_FORMAT", "整理稿的来源段落未能对齐，请重试。")
 
 
+def supports_document(kind, task):
+    return task == "overview" or kind == "transcript" or (kind, task) in {
+        ("image_text", "edited"), ("article", "translation"),
+    }
+
+
 async def generate(job_id, payload):
     content_id, task = payload["id"], payload["task"]
     kind, blocks = current_source(content_id)
     version = version_of(kind, blocks)
     if version != payload["version"]:
         raise jobs.JobError("STALE_SOURCE", "作品原文已更新，请重新生成。")
-    if not blocks or (task != "overview" and kind != "transcript" and (kind, task) != ("image_text", "edited")):
+    if not blocks or not supports_document(kind, task):
         raise jobs.JobError("NO_TEXT", "请先准备作品原文。")
     if task == "overview":
         existing = db.one("SELECT body FROM analyses WHERE content_id=? AND kind='full' AND agent_id IS NULL",
@@ -348,24 +466,36 @@ async def generate(job_id, payload):
         await overview(job_id, content_id, kind, blocks, version)
     else:
         documents = document_rows(content_id, version)
+        storage_version = version
+        if task in ("translation", "edited_zh"):
+            with db.connect() as connection:
+                bound = verify_translation(connection, content_id, kind, blocks, task, payload.get("binding"))
+            if bound and task == "edited_zh":
+                _, documents["edited"], storage_version = bound
+                if storage_version != version:
+                    documents.pop(task, None)
+                    documents.update(document_rows(content_id, storage_version))
         if task in documents and not payload.get("refresh"):
             return {"content_id": content_id}
         if task == "edited":
             model, result = await edit(job_id, blocks)
         elif task == "translation":
-            model, result = await translate(job_id, blocks)
+            model, result = await (translate_article if kind == "article" else translate)(job_id, blocks)
         else:
             if "edited" not in documents:
                 raise jobs.JobError("NO_EDITED", "请先生成 AI 整理稿。")
             edited = documents["edited"]
+            if payload.get("edition_version") and version_of("edited", edited) != payload["edition_version"]:
+                raise jobs.JobError("STALE_EDITED", "整理稿已更新，请重新打开作品。")
             entries = [{"text": text} for p in edited for text in (p["heading"], p["text"]) if text]
-            model, result = await translate(job_id, entries)
-            translated = iter(result)
-            result = [{**p, "heading": next(translated)["text"] if p["heading"] else "",
-                       "text": next(translated)["text"]} for p in edited]
+            model, entries = await translate(job_id, entries, lambda rows: edited_pairs(edited, rows),
+                                             len(edited), edited)
+            result = edited_pairs(edited, entries)
         with db.connect(write=True) as connection:
             check_version(connection, content_id, version)
-            if task == "edited_zh":
+            if task in ("translation", "edited_zh"):
+                verify_translation(connection, content_id, kind, blocks, task, payload.get("binding"))
+            if task == "edited_zh" and storage_version == version:
                 latest = connection.execute(
                     "SELECT body FROM work_ai_documents WHERE content_id=? AND version=? AND kind='edited'",
                     (content_id, version),
@@ -374,7 +504,7 @@ async def generate(job_id, payload):
                     raise jobs.JobError("STALE_EDITED", "整理稿已更新，请重新翻译。")
             connection.execute("""INSERT INTO work_ai_documents VALUES (?,?,?,?,?)
                                ON CONFLICT(content_id,version,kind) DO UPDATE SET body=excluded.body,model=excluded.model""",
-                               (content_id, version, task, db.pack(result), model))
+                               (content_id, storage_version, task, db.pack(result), model))
             if task == "edited":
                 connection.execute("DELETE FROM work_ai_documents WHERE content_id=? AND version=? AND kind='edited_zh'",
                                    (content_id, version))

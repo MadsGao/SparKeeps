@@ -89,6 +89,16 @@ def contents(view: Literal["all", "today", "assets", "saved", "collected", "read
     return library.list_contents(view, source, offset=offset, query=q.strip())
 
 
+@router.get("/overview/library")
+def overview_library():
+    return {
+        "saved": library.overview_saved(),
+        "recent": library.list_contents("saved", limit=12),
+        "ideas": library.ideas(kind="idea"),
+        "creatorCount": db.one("SELECT count(*) AS count FROM creators")["count"],
+    }
+
+
 @router.get("/reading/counts")
 def reading_counts():
     return library.reading_counts()
@@ -232,6 +242,18 @@ def save_reading(content_id: str, body: reading.Checkpoint):
     return reading.save(content_id, body)
 
 
+class ReaderLanguage(BaseModel):
+    bilingual: bool
+
+
+@router.put("/contents/{content_id}/reading")
+def save_reader_language(content_id: str, body: ReaderLanguage):
+    library.get(content_id)
+    with db.connect(write=True) as connection:
+        db.set_value(connection, "reader_language:" + content_id, body.bilingual)
+    return body
+
+
 class ReadingSetting(BaseModel):
     percent: Literal[50, 70, 90]
 
@@ -307,6 +329,9 @@ def analyze_selection(content_id: str, body: SelectedText):
 
 
 class WorkDocument(BaseModel):
+    edition_version: str | None = None
+    version: str | None = None
+    binding: str | None = None
     task: Literal["overview", "edited", "translation", "edited_zh"]
     refresh: bool = False
     default_api: bool = False
@@ -316,9 +341,26 @@ class WorkDocument(BaseModel):
 def generate_work_document(content_id: str, body: WorkDocument):
     with db.connect(write=True) as connection:
         kind, blocks = work_ai.current_source(content_id, connection)
-        if not blocks or (body.task != "overview" and kind != "transcript" and (kind, body.task) != ("image_text", "edited")):
+        if body.task == "edited" and body.version is not None and body.version != work_ai.version_of(kind, blocks):
+            raise HTTPException(409, "本机原稿已变化，请重新打开作品。")
+        if body.task in ("translation", "edited_zh"):
+            try:
+                bound = work_ai.verify_translation(connection, content_id, kind, blocks, body.task, body.binding)
+            except jobs.JobError as exc:
+                raise HTTPException(409, exc.message) from exc
+            if (bound or body.version is not None) and body.version != work_ai.version_of(kind, blocks):
+                raise HTTPException(409, "本机原文版本已变化，请重新打开作品。")
+            if body.task == "edited_zh" and not bound and body.edition_version is not None:
+                row = connection.execute(
+                    "SELECT body FROM work_ai_documents WHERE content_id=? AND version=? AND kind='edited'",
+                    (content_id, body.version)).fetchone()
+                if not row or work_ai.version_of("edited", json.loads(row[0])) != body.edition_version:
+                    raise HTTPException(409, "整理稿已变化，请重新打开作品。")
+            if bound:
+                body.refresh = False
+        if not blocks or not work_ai.supports_document(kind, body.task):
             raise HTTPException(409, "请先准备作品原文。")
-        return {"job_id": work_ai.enqueue_document(connection, content_id, kind, blocks, body.task, body.refresh, body.default_api)}
+        return {"job_id": work_ai.enqueue_document(connection, content_id, kind, blocks, body.task, body.refresh, body.default_api, body.binding, body.edition_version)}
 
 
 @router.get("/iris/engines")
@@ -485,7 +527,7 @@ def subscription_feed(creator: str = "", since: int | None = None, snapshot: int
         args += (since,)
     rows = db.rows(f"""WITH cards AS (
         SELECT id,creator_id,subscription_verified,platform,url,title,author,author_avatar,kind,cover,published,discovered,
-               favorite,body AS post_body,description AS post_description,json_extract(images,'$[0]') AS preview_image,
+               favorite,cloud_member,body AS post_body,description AS post_description,json_extract(images,'$[0]') AS preview_image,
                {library.ARTICLE_FIELDS},
                coalesce(CASE WHEN length(published)=10 AND published NOT GLOB '*[^0-9]*' THEN cast(published AS integer) END,
                    unixepoch(CASE WHEN length(published)=8 THEN substr(published,1,4)||'-'||

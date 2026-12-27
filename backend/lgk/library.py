@@ -10,11 +10,13 @@ from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
+from .capture_topics import fields as caption_fields
 from . import article_video, covers, db, jobs, llm, platforms, reading, speech, video_downloads
 
 
 PENDING = "ignored=0 AND read_at IS NULL AND (historical=0 OR queued_at IS NOT NULL) AND coalesce(queued_at,discovered)>=?"
 SHARED_LINK = "EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share')"
+WEB_DELIVERY = "EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND id LIKE 'web:%')"
 VISIBLE_CONTENT = """(subscription_verified=1 OR cloud_member=1 OR favorite=1
     OR EXISTS(SELECT 1 FROM ideas WHERE content_id=contents.id AND deleted IS NULL)
     OR EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share'))"""
@@ -49,7 +51,7 @@ def insert_content(connection, data, creator_id=None, historical=False):
     ).fetchone():
         return None, False
     content_id = db.uid()
-    values = asdict(data)
+    values = caption_fields(asdict(data), captured=True)
     values.update(id=content_id, creator_id=creator_id, discovered=time.time(),
                   historical=int(historical), images=db.pack(data.images))
     row = connection.execute(
@@ -518,8 +520,19 @@ def full(content_id):
     result["analyses"] = db.rows("SELECT * FROM analyses WHERE content_id=? ORDER BY created DESC,rowid DESC", (content_id,))
     from .web_delivery import restored_detail, restored_documents
     meta = restored_detail(result)
+    if result["kind"] == "video" and result["cloud_member"]:
+        summary = (meta.get("summary") or "").strip()
+        description = (result["description"] or "").strip()
+        result["description_is_summary"] = (
+            description == summary if summary
+            else bool(db.one(f"SELECT {WEB_DELIVERY} AS delivered FROM contents WHERE id=?", (content_id,))["delivered"])
+        )
     result["work_ai"] = work_ai.detail(result, result["transcript"])
     restored_documents(result, meta)
+    ai = result["work_ai"]
+    if not ai.get("restored") and ai["documents"].get("edited"):
+        ai["edition_version"] = work_ai.version_of("edited", ai["documents"]["edited"])
+    result["reader_bilingual"] = db.setting("reader_language:" + content_id)
     result["work_chat"] = work_ai.conversation(content_id)
     result["ideas"] = ideas(content_id)
     result["jobs"] = [
@@ -528,7 +541,7 @@ def full(content_id):
         )
     ]
     result.pop("media_expires")
-    return covers.with_local_images(result)
+    return covers.with_local_images(caption_fields(result))
 
 
 # X stores a complete article on the sharing status, or just its canonical URL
@@ -540,6 +553,7 @@ ARTICLE_FIELDS = """article IS NOT NULL AS is_article,
 
 
 def feed_cards(rows):
+    rows = [caption_fields(row) for row in rows]
     # Resolve link-only statuses in one query. A platform article number is
     # never a local content ID, and ambiguous matches cannot identify a reader.
     targets = {row["article_url"] for row in rows if row["platform"] == "x"
@@ -558,7 +572,36 @@ def feed_cards(rows):
     for row in rows:
         if row["platform"] == "x" and not row["article_blocks"] and row["article_url"] in linked:
             row["linked_article"] = linked[row["article_url"]]
-    return [covers.with_local_images(row) for row in rows]
+    from .account_cache import cover_bindings
+    bindings = cover_bindings([row["id"] for row in rows])
+    return [covers.with_local_images(row, binding=bindings.get(row["id"], {})) for row in rows]
+
+
+# One row per work, dated by the first explicit save.
+SAVED_WORK = f"""(cloud_member=1 OR (favorite=1 AND creator_id IS NULL AND NOT EXISTS(
+    SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor')) OR {SHARED_LINK})"""
+SAVED_DATE = """coalesce((SELECT min(stamp) FROM (
+            SELECT created AS stamp FROM sources WHERE content_id=contents.id AND kind='share'
+            UNION ALL SELECT favorited_at WHERE favorite=1)), discovered) AS saved_at"""
+
+
+def overview_saved():
+    # Calendar, full list and daily review share this compact index.
+    rows = db.rows(f"""SELECT id,title,platform,author,{SAVED_DATE},cloud_member,kind,
+        CASE WHEN instr(title,'#') OR instr(title,'＃') OR title='' THEN description END AS description,
+        CASE WHEN instr(title,'#') OR instr(title,'＃') OR title='' THEN body END AS body,
+        article IS NOT NULL AS article
+        FROM contents WHERE {VISIBLE_CONTENT} AND {SAVED_WORK}
+        ORDER BY saved_at DESC,receipt_seq DESC""")
+    for row in rows:
+        clean = caption_fields(row)
+        row["title"] = clean["title"]
+        # A video without a title may have only a transcript in the body slot.
+        fallback = None if row["kind"] == "video" and not row["article"] else clean["body"]
+        row["brief"] = None if row["title"] else clean["description"] or fallback
+        for key in ("body", "description", "article", "cloud_member", "kind"):
+            row.pop(key)
+    return rows
 
 
 def list_contents(view="all", source="all", limit=100, offset=0, query=""):
@@ -571,13 +614,10 @@ def list_contents(view="all", source="all", limit=100, offset=0, query=""):
         args.append(time.time() - 7 * 86400)
     if view == "assets":
         clauses.append("favorite=1")
-    # One row per work, dated by the first explicit save, even for monitored works.
     saved = ""
     if view == "saved":
-        clauses.append(f"(cloud_member=1 OR (favorite=1 AND creator_id IS NULL AND NOT EXISTS(         SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor')) OR {SHARED_LINK})")
-        saved = """coalesce((SELECT min(stamp) FROM (
-            SELECT created AS stamp FROM sources WHERE content_id=contents.id AND kind='share'
-            UNION ALL SELECT favorited_at WHERE favorite=1)), discovered) AS saved_at,"""
+        clauses.append(SAVED_WORK)
+        saved = SAVED_DATE + ","
     if view == "collected":
         clauses.append("historical=0 AND ignored=0 AND discovered>=? AND discovered<?")
         args.extend(today_window())
@@ -598,7 +638,7 @@ def list_contents(view="all", source="all", limit=100, offset=0, query=""):
     if view == "saved":
         order = "saved_at"
     rows = db.rows(
-        f"""SELECT {saved}contents.id,contents.link_pending,creator_id,subscription_verified,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,{ARTICLE_FIELDS},platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
+        f"""SELECT {saved}contents.id,contents.link_pending,contents.cloud_member,{WEB_DELIVERY} AS web_delivery,creator_id,subscription_verified,contents.body AS post_body,contents.description AS post_description,json_extract(contents.images,'$[0]') AS preview_image,{ARTICLE_FIELDS},platform,url,title,author,author_avatar,kind,cover,published,discovered,favorite,ignored,read_at,json_array_length(contents.images) AS image_count,
                     CASE WHEN article IS NOT NULL THEN contents.description ELSE coalesce(briefs.body, nullif(contents.description,''), contents.body) END AS summary, briefs.level,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='share') AS shared,
                     EXISTS(SELECT 1 FROM sources WHERE content_id=contents.id AND kind='monitor') AS monitored
@@ -635,28 +675,35 @@ def reindex(connection, content_id):
 
 
 def search(query, layer=None):
+    return _search_rows(query, layer, db.rows)
+
+
+def _search_rows(query, layer, rows):
     quoted = '"' + query.replace('"', '""') + '"'
     if len(query) >= 3:
         predicate, term = "search_index MATCH ?", quoted
     else:
-        predicate, term = "instr(lower(body),lower(?))>0", query
-    result = db.rows(
+        predicate, term = "instr(lower(search_index.body),lower(?))>0", query
+    result = rows(
         f"""SELECT DISTINCT contents.id,contents.title,contents.platform,search_index.layer
            FROM search_index JOIN contents ON contents.id=search_index.content_id
            WHERE {VISIBLE_CONTENT} AND {predicate} AND (? IS NULL OR layer=?) LIMIT 80""", (term, layer, layer)
     )
     if layer in {None, "user"}:
-        result += db.rows(
+        result += rows(
             """SELECT id,substr(text,1,80) AS title,NULL AS platform,'idea' AS layer FROM ideas
                WHERE content_id IS NULL AND deleted IS NULL AND kind='idea' AND instr(lower(text),lower(?))>0 LIMIT 35""", (query,)
         )
     return result
 
 
-def ideas(content_id=None):
+def ideas(content_id=None, *, kind=None):
     sql = """SELECT ideas.*,contents.title,contents.platform FROM ideas
              LEFT JOIN contents ON contents.id=ideas.content_id WHERE ideas.deleted IS NULL"""
     where, args = (" AND content_id=?", (content_id,)) if content_id else ("", ())
+    if kind:
+        where += " AND ideas.kind=?"
+        args += (kind,)
     result = db.rows(sql + where + " ORDER BY ideas.created DESC", args)
     by_id = {idea["id"]: idea for idea in result}
     for idea in result:

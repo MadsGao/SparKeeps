@@ -64,27 +64,13 @@
 #cloud-account form:has(#cloud-merge) {gap:12px}
 #cloud-merge div:nth-child(n+5) {color:var(--text-2);font-size:13px}
 #cloud-account #merge-range {font-size:12px}
-.light-read,.light-sub article {border-top:1px solid var(--hairline);padding:18px 0;line-height:1.65;overflow-wrap:anywhere}
-.light-read {margin-top:22px;font-size:15px;white-space:pre-wrap}
-.light-read summary,.light-sub h3 {font-size:16px;font-weight:600;margin:12px 0 6px;cursor:pointer}
-.light-read time,.light-sub small {font-variant-numeric:tabular-nums;color:var(--text-2);font-size:13px}
-.light-read a,.light-sub article a {color:var(--text-1);text-decoration:underline;text-underline-offset:4px}
-.subscriptions.light-sub {display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:48px;align-items:start;max-width:1050px;margin:auto;padding:24px}
-.light-sub nav {display:grid;position:sticky;top:24px;max-height:75vh;overflow:auto}
-.light-sub nav a {padding:10px;border-radius:10px;color:var(--text-2);overflow-wrap:anywhere}
-.light-sub nav a:hover,.light-sub nav a[aria-current=true] {background:var(--surface-2);color:var(--text-1)}
+.light-read {border-top:1px solid var(--hairline);padding:18px 0;line-height:1.65;overflow-wrap:anywhere;margin-top:22px;font-size:15px;white-space:pre-wrap}
+.light-read summary {font-size:16px;font-weight:600;margin:12px 0 6px;cursor:pointer}
+.light-read time {font-variant-numeric:tabular-nums;color:var(--text-2);font-size:13px}
 #cloud-entry i {position:relative;overflow:hidden}
 #cloud-entry i img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.light-person,.light-person a,.light-sub article small,.local-person:not([hidden]) {display:flex;align-items:center;gap:9px;min-width:0}
-.light-person a,.local-person a,.light-person>div {flex:1;min-width:0}
-.light-person a span:last-child {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.light-person small {display:block;font-size:12px}
-.light-person h2 {font-size:19px;margin:0 0 4px}
-.light-sub header {padding-bottom:18px}
-.light-sub .avatar {width:30px;height:30px;flex:none}
-.light-sub header .avatar {width:44px;height:44px}
-.light-sub article {display:flow-root}
-.light-thumb {float:right;margin:0 0 8px 16px;width:min(28%,136px);max-height:155px;object-fit:cover;border-radius:10px}
+.local-person:not([hidden]) {display:flex;align-items:center;gap:9px;min-width:0}
+.local-person a {flex:1;min-width:0}
 .pause-update.btn {flex:none;white-space:nowrap;font-size:12px;min-height:30px;padding:5px 9px}
 .pause-update[aria-disabled=true] {opacity:.55;cursor:wait}
 .pause-update:focus-visible {outline:2px solid currentColor;outline-offset:-2px}

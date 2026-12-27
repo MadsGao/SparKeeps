@@ -110,7 +110,7 @@ function visibleReading() {
   const text = $("[data-reading-track]");
   if (!text) return readings;
   const nodes = $$("[data-reading-text]", text);
-  const lengths = nodes.map((node) => node.textContent.replace(/\s/g, "").length);
+  const lengths = nodes.map((node) => Number(node.dataset.originalLength) || node.textContent.replace(/\s/g, "").length);
   const total = lengths.reduce((sum, length) => sum + length, 0);
   let offset = 0;
   nodes.forEach((node, i) => {
@@ -173,9 +173,12 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", stopReading);
 
 async function refreshReadingQueue() {
+  const revision = libraryRevision, profile = desktopProfile;
+  const current = () => revision === libraryRevision && profile === desktopProfile;
   const [counts, rows] = await Promise.all([
-    request("/reading/counts"), request("/contents?view=today&source=manual"), loadFilteredFeed(),
+    request("/reading/counts"), request("/contents?view=today&source=manual"), loadFilteredFeed(current),
   ]);
+  if (!current()) return;
   D.readingCounts = counts;
   D.feed = rows.map(normalize);
   if (route.name === "research") updateResearchQueue();
@@ -188,8 +191,10 @@ function updateReadStatus(f) {
   const status = $("#research-reading");
   const bookmark = $("#research-bookmark");
   const disposition = $("#research-disposition");
+  const cloudOnly = f.cloudFeedId && !f.cloudMember;
   if (!status || !bookmark) return;
-  if (ignored || read_at) {
+  if (cloudOnly) status.replaceChildren();
+  else if (ignored || read_at) {
     status.innerHTML = `<span class="reading-state">${ignored ? "已忽略" : "✓ 已读"}</span>`;
   } else if (isReaderPost(f)) {
     status.replaceChildren();
@@ -198,10 +203,10 @@ function updateReadStatus(f) {
   }
   bookmark.setAttribute("aria-pressed", Boolean(f.favorite));
   bookmark.classList.toggle("saved", Boolean(f.favorite));
-  bookmark.setAttribute("aria-label", f.favorite ? "已收藏" : "收藏");
-  bookmark.title = f.favorite ? "已收藏" : "收藏";
-  bookmark.innerHTML = ic(f.favorite ? "bookmarkOn" : "bookmark") + (bookmark.classList.contains("dock-bookmark") ? "" : f.favorite ? "已收藏" : "收藏");
-  if (!disposition) return;
+  bookmark.setAttribute("aria-label", f.cloudFeedId ? (f.favorite ? "已加书签" : "书签") : (f.favorite ? "已收藏" : "收藏"));
+  bookmark.title = f.cloudFeedId ? (f.favorite ? "已加书签" : "书签") : (f.favorite ? "已收藏" : "收藏");
+  bookmark.innerHTML = ic(f.favorite ? "bookmarkOn" : "bookmark") + (bookmark.classList.contains("dock-bookmark") ? "" : f.cloudFeedId ? (f.favorite ? "已加书签" : "书签") : (f.favorite ? "已收藏" : "收藏"));
+  if (!disposition || cloudOnly) return;
   disposition.textContent = ignored ? "恢复待阅" : "忽略";
   disposition.onclick = () => changeDisposition(f.id, ignored ? "restore" : "ignore");
 }
@@ -371,7 +376,7 @@ function stepResearch(direction) {
       if (!round && !D.details[id]) await loadDetail(id);
       if (!current()) return;
       const reader = $("#reader");
-      if (reader && !reduced) {
+      if (reader && !reduced && !document.hidden) {
         pageMotion?.cancel();
         pageMotion = reader.animate([
           { opacity: 1, transform: "none" },

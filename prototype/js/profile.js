@@ -86,6 +86,15 @@ window.SparkProfile=(()=>{
   p.stats.forEach((n,i)=>$('#stat'+i).textContent=fmt(n));
   $('.switch').setAttribute('aria-checked',String(p.automatic));
   $('.boundary').textContent=adapter.boundary;
+  const timing=$('.timing'), input=$('#sk-sync-time');
+  timing.hidden=!p.automatic||!p.syncTime;
+  if(!timing.hidden && !timing.dataset.editing)input.value=p.syncTime;
+  const formatTime=stamp=>new Date(stamp).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  $('.schedule-next').textContent=!p.automatic?'仅手动同步':[
+   p.catchup?(p.offline?'离线 · 恢复连接后补一次':p.syncRetry?'待补同步 · '+formatTime(p.syncRetry)+' 重试':'有一次同步待补'):'',
+   p.nextSync&&!p.catchup?'下次 '+formatTime(p.nextSync):p.nextSync&&p.nextSync>Date.now()?'每日计划 '+formatTime(p.nextSync):''
+  ].filter(Boolean).join(' · ');
+  $('.schedule-result').textContent=({offline:'上次同步失败 · 连接中断，本机修改已保留',unavailable:'上次同步失败 · 服务暂不可用',failed:'上次同步失败 · 请重试或核对资料',partial:'上次同步未完成 · 请核对待同步资料',interrupted:'上次同步已暂停 · 本机修改已保留'})[p.syncFailure]||'';
   $('.last').textContent=p.reviews?.length?'本机修改待处理':p.lastSuccess?'上次成功 '+new Date(p.lastSuccess).toLocaleString('zh-CN',{hour12:false}):'暂无完整同步记录';
   $('.quota').textContent=fmt(p.used)+' / '+(p.limit==null?'不限':fmt(p.limit))+' 条';
   $('.sub progress').max=Number(p.limit)||1;$('.sub progress').value=Number(p.used);$('.sub progress').hidden=p.limit==null;
@@ -169,6 +178,13 @@ window.SparkProfile=(()=>{
     new DataView(out.buffer).setUint32(4,out.length-8,true);
     await adapter.edit({kind:'accountAvatar',data:btoa(Array.from(out,c=>String.fromCharCode(c)).join('')),op,base,accountId:owner})
    }else if(key==='toggle')await adapter.toggle(!current.automatic);
+   else if(key==='schedule'){
+    const input=$('#sk-sync-time');
+    if(!input.reportValidity())return;
+    await adapter.toggle(true,input.value);
+    delete $('.timing').dataset.editing;
+    message('同步时间已保存');
+   }
    else if(key==='restore')await adapter.restore($('.recovery'));
    else if(key==='authorize'||(key==='resolve'&&current.history?.renew))await adapter.authorize();
    else if(key==='keep'||key==='copy'){
@@ -197,15 +213,17 @@ window.SparkProfile=(()=>{
    if(turn!==run)return;
    if(state?.accountId===owner&&state.status!=='idle'&&(!syncState?.submitting||state.runId===syncState.runId))syncState=state;
   }returnTo=trigger||document.activeElement;
-  dialog.innerHTML='<header><h2 id="sk-profile-title">个人资料</h2><button data-act="close" aria-label="关闭">✕</button></header><div class="scroll"><div class="idrow"><button class="pic" data-act="avatar" aria-label="更换头像" title="更换头像"></button><input hidden type="file" id="sk-file" accept="image/png,image/jpeg,image/webp"><div class="who"><div class="display"><strong class="name"></strong><button data-act="edit" aria-label="编辑昵称">'+icon('M4 16L16 4l4 4L8 20H4z M14 6l4 4','currentColor')+'</button></div><div hidden class="editrow"><input id="sk-name" aria-label="昵称" maxlength="24">'+btn('save','保存','link')+btn('cancel','取消')+'</div><span class="email" tabindex="0"></span></div></div><div class="line">会员状态<span class="member"></span></div><div class="stats">'+['累计收录','累计观点','订阅博主'].map((label,i)=>'<div><small>'+symbols[i]+label+'</small><strong id="stat'+i+'"></strong></div>').join('')+'</div><div class="line">自动同步<button role="switch" class="switch" aria-label="自动同步" data-act="toggle"></button></div><small class="boundary"></small><div class="line"><small class="last"></small>'+btn('sync','立即同步','action')+'</div><progress class="sync-progress" aria-label="同步进度" hidden></progress><p class="sync-status" role="status"></p><div class="alert" hidden><span class="desc"></span><button class="resolve" data-act="resolve"></button></div>'+btn('compare','核对版本','link')+'<div class="documents" style="white-space:pre-line;overflow-wrap:anywhere" hidden></div><div class="detail" hidden></div><div class="msg" role="status"></div><div class="sub"><div class="line">云端额度<span class="quota"></span></div><progress aria-label="已用额度"></progress><small>收录作品和观点各计 1 条，书签、划线和评论不计。</small></div>'+btn('authorize','同步本机历史资料','link')+btn('restore','核对旧版书签和阅读状态','link')+'<div class="recovery"></div><div class="help" hidden>遇到问题请先检查网络并重试。反馈时请附上操作步骤和提示，隐去私人内容。头像将居中裁成 192 像素方图，仅上传处理后的图片。</div></div><footer>'+btn('help','帮助与反馈')+btn('logout','退出登录','logout')+'</footer>';
+  dialog.innerHTML='<header><h2 id="sk-profile-title">个人资料</h2><button data-act="close" aria-label="关闭">✕</button></header><div class="scroll"><div class="idrow"><button class="pic" data-act="avatar" aria-label="更换头像" title="更换头像"></button><input hidden type="file" id="sk-file" accept="image/png,image/jpeg,image/webp"><div class="who"><div class="display"><strong class="name"></strong><button data-act="edit" aria-label="编辑昵称">'+icon('M4 16L16 4l4 4L8 20H4z M14 6l4 4','currentColor')+'</button></div><div hidden class="editrow"><input id="sk-name" aria-label="昵称" maxlength="24">'+btn('save','保存','link')+btn('cancel','取消')+'</div><span class="email" tabindex="0"></span></div></div><div class="line">会员状态<span class="member"></span></div><div class="stats">'+['累计收录','累计观点','订阅博主'].map((label,i)=>'<div><small>'+symbols[i]+label+'</small><strong id="stat'+i+'"></strong></div>').join('')+'</div><div class="line">自动同步<button role="switch" class="switch" aria-label="自动同步" data-act="toggle"></button></div><div class="timing" hidden><label for="sk-sync-time">每日同步时间</label><input id="sk-sync-time" type="time" step="60" required>'+btn('schedule','保存','link')+'</div><small class="schedule-next"></small><small class="boundary"></small><div class="line"><small class="last"></small>'+btn('sync','立即同步','action')+'</div><small class="schedule-result" role="status"></small><progress class="sync-progress" aria-label="同步进度" hidden></progress><p class="sync-status" role="status"></p><div class="alert" hidden><span class="desc"></span><button class="resolve" data-act="resolve"></button></div>'+btn('compare','核对版本','link')+'<div class="documents" style="white-space:pre-line;overflow-wrap:anywhere" hidden></div><div class="detail" hidden></div><div class="msg" role="status"></div><div class="sub"><div class="line">云端额度<span class="quota"></span></div><progress aria-label="已用额度"></progress><small>收录作品和观点各计 1 条，书签、划线和评论不计。</small></div>'+btn('authorize','同步本机历史资料','link')+btn('restore','核对旧版书签和阅读状态','link')+'<div class="recovery"></div><div class="help" hidden>遇到问题请先检查网络并重试。反馈时请附上操作步骤和提示，隐去私人内容。头像将居中裁成 192 像素方图，仅上传处理后的图片。</div></div><footer>'+btn('help','帮助与反馈')+btn('logout','退出登录','logout')+'</footer>';
   dialog.showModal();paint(p);syncProgress();pollProgress();$('[data-act=close]').focus()
  }
  dialog.onclick=e=>{const b=e.target.closest('[data-act]');if(b)act(b.dataset.act);else if(e.target===dialog)close()};
+ dialog.oninput=e=>{if(e.target.id==='sk-sync-time')$('.timing').dataset.editing='true'};
  dialog.onchange=e=>{if(e.target.id==='sk-file')act('photo')};
  dialog.oncancel=e=>{e.preventDefault();if(!$('.editrow').hidden)editing(false);else close()};
  dialog.onkeydown=e=>{
   e.stopPropagation();
   if(e.key==='Enter'&&e.target.id==='sk-name'){e.preventDefault();act('save')}
+  if(e.key==='Enter'&&e.target.id==='sk-sync-time'){e.preventDefault();act('schedule')}
   if(e.key==='Tab'){const list=[...dialog.querySelectorAll('button,input,[tabindex="0"]')].filter(x=>x.getClientRects().length&&!x.disabled);
    const first=list[0],last=list.at(-1);if(e.shiftKey&&document.activeElement===first||!e.shiftKey&&document.activeElement===last){e.preventDefault();(e.shiftKey?last:first).focus()}}
  };

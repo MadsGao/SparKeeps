@@ -9,8 +9,9 @@ import secrets
 import sqlite3
 import httpx
 from fastapi import HTTPException
+from . import detail
 from .core import Rejected, encode, billable
-from .light_source import Incomplete, collect, anchor, compact, clean, public, timestamp, media
+from .light_source import Incomplete, collect, anchor, compact, clean, public, timestamp, media, checked
 
 
 def setup(db):
@@ -33,8 +34,8 @@ def capture_bookmarks(client):
     db=client.db
     def identity(key):
         return str(uuid5(UUID(client.lib),"stage5-import:"+client.account+":"+key))
-    for cid,fav,title,url,stamp,creator,platform,name in db.execute("""
-        SELECT c.id,c.favorite,c.title,c.url,c.discovered,a.id,a.platform,a.name
+    for cid,fav,title,url,stamp,creator,platform,name,description,copy,article in db.execute("""
+        SELECT c.id,c.favorite,c.title,c.url,c.discovered,a.id,a.platform,a.name,c.description,c.body,c.article IS NOT NULL
         FROM contents c JOIN creators a ON a.id=c.creator_id
         WHERE c.subscription_verified AND c.bookmark_explicit AND NOT c.cloud_member
         AND NOT EXISTS(SELECT 1 FROM hidden_subscription_posts WHERE content_id=c.id)"""):
@@ -46,7 +47,10 @@ def capture_bookmarks(client):
             if not clean(name,160,True) or not clean(platform,64,True):continue
             if not db.execute("SELECT 1 FROM light_docs WHERE k=?",("creator:"+creator_id,)).fetchone():
                 queue(db,"creator:"+creator_id,dict(name=clean(name,160,True),platform=clean(platform,64,True)))
-            body=compact(dict(title=clean(title,256,True) or "未命名订阅",url=public(url),createdAt=timestamp(stamp),creatorId=creator_id))
+            from lgk.capture_topics import fields
+            caption = fields(dict(platform=platform,title=title,description=description,body=copy,article=article))
+            body=compact(dict(title=clean(caption["title"],256,True) or "未命名订阅",
+                              url=public(url),createdAt=timestamp(stamp),creatorId=creator_id))
         else:body=json.loads(row[0])
         if body.get("favorite")!=bool(fav):
             queue(db,feed,dict(body,favorite=bool(fav)))
@@ -99,21 +103,43 @@ def incomplete(db,status):
     return list(problems.values())
 
 
-def capture_manuscripts(client):
+def capture_manuscripts(client, *, rich=False):
     """Queue local text changes once. Remote-only metadata stays in light_docs."""
+    from lgk.work_ai import source, version_of
+
     db = client.db
     db.execute("CREATE TABLE IF NOT EXISTS manuscript_errors(id TEXT PRIMARY KEY,title TEXT,reason TEXT)")
     db.execute("DELETE FROM manuscript_errors")
-    for name, raw, edited in db.execute("""
-            SELECT c.id,t.segments,p.segments FROM contents c
+    columns = ("id", "kind", "body", "description", "video_width", "video_height",
+               "transcript", "polished", "analysis")
+    for values in db.execute("""
+            SELECT c.id,c.kind,c.body,c.description,c.video_width,c.video_height,t.segments,p.segments,
+              (SELECT body FROM analyses WHERE content_id=c.id AND agent_id IS NULL AND kind='full'
+               AND json_valid(body) ORDER BY created DESC LIMIT 1)
+            FROM contents c
             LEFT JOIN transcripts t ON t.content_id=c.id AND t.kind='full'
             LEFT JOIN polished p ON p.content_id=c.id
-            WHERE t.segments IS NOT NULL OR p.segments IS NOT NULL"""):
+            WHERE t.segments IS NOT NULL OR p.segments IS NOT NULL
+               OR (? AND (c.video_width IS NOT NULL
+                   OR EXISTS(SELECT 1 FROM analyses WHERE content_id=c.id AND kind='full')
+                   OR EXISTS(SELECT 1 FROM work_ai_documents WHERE content_id=c.id AND kind='edited')))""", (rich,)):
+        item = dict(zip(columns, values))
+        name = item["id"]
         row = client.rows.get("post:" + name)
         if not row or not billable("item", row["local"]):
             continue
         try:
-            fields = media(dict(transcript=raw, polished=edited))
+            fields = media(item)
+            if rich:
+                kind, blocks = source(item, {"segments": json.loads(item["transcript"] or "[]")})
+                edited = db.execute(
+                    "SELECT body FROM work_ai_documents WHERE content_id=? AND version=? AND kind='edited'",
+                    (name, version_of(kind, blocks)),
+                ).fetchone()
+                if structured := detail.structured(item, edited[0] if edited else None, checked=checked):
+                    fields["detail"] = structured
+                if size := detail.dimensions(item["video_width"], item["video_height"]):
+                    fields["videoSize"] = size
             digest = hashlib.sha256(encode(fields).encode()).hexdigest()
             if not fields or row.get("manuscript_hash") == digest:
                 continue
@@ -121,14 +147,22 @@ def capture_manuscripts(client):
             prior = db.execute(
                 "SELECT coalesce(pending,body),conflict FROM light_docs WHERE k=?", (key,)
             ).fetchone()
-            if prior and prior[1]:
+            if prior and (prior[1] or prior[0] == "null"):
                 continue
-            body = (json.loads(prior[0] or "null") if prior else None) or {}
+            body = json.loads(prior[0]) if prior and prior[0] else {}
+            if not rich and ("detail" in body or "videoSize" in body):
+                continue
             if "transcript" in fields:
                 body.pop("cues", None)
-            queue(db, key, compact({**body, **fields}))
-        except Incomplete as exc:
-            db.execute("INSERT OR REPLACE INTO manuscript_errors VALUES(?,?,?)",(row["id"],row["local"].get("title") or "未命名作品",str(exc)))
+            if "detail" in fields and isinstance(previous := body.get("detail"), dict):
+                if previous.get("source") == fields["detail"]["source"]:
+                    fields["detail"] = {**previous, **fields["detail"]}
+            merged = compact({**body, **fields})
+            if not prior or encode(merged) != prior[0]:
+                queue(db, key, merged)
+        except (Incomplete, KeyError, TypeError, ValueError) as exc:
+            db.execute("INSERT OR REPLACE INTO manuscript_errors VALUES(?,?,?)",
+                       (row["id"],row["local"].get("title") or "未命名作品",str(exc)))
             continue
         row["manuscript_hash"] = digest
         client.put(row)
@@ -264,6 +298,9 @@ def flush(client, api):
     db = client.db
     if api.summary.get("lightSyncSupported") is True:
         pull(client, api)
+        if client.native() and api.summary.get("workDetailSupported") is True:
+            with db:
+                capture_manuscripts(client, rich=True)
         for key, rev, raw, flight in list(
             db.execute("""SELECT k,rev,pending,flight FROM light_docs
                  WHERE pending IS NOT NULL AND NOT conflict ORDER BY k""")
@@ -278,6 +315,9 @@ def flush(client, api):
             if kind=="feed" and "favorite" in (json.loads(raw) or {}) and not api.summary.get("feedBookmarkSupported"):
                 continue
             if kind == "meta":
+                fields = json.loads(raw) or {}
+                if ("detail" in fields or "videoSize" in fields) and api.summary.get("workDetailSupported") is not True:
+                    continue
                 obj = client.rows.get(client.ids.get(identity))
                 if (not obj or obj["local"] is None or not obj["base"]
                         or obj["error"] or obj["remote"] or obj["flight"]):
@@ -397,11 +437,22 @@ def view(client, profile):
     memberships={(r["local"] or {}).get("feedId"):r for r in client.rows.values()
                  if r["kind"]=="item" and (r["local"] or {}).get("feedId")}
     revisions=dict(db.execute("SELECT substr(k,6),rev FROM light_docs WHERE k LIKE 'feed:%'"))
+    from lgk.capture_topics import fields
+    platforms = {creator["id"]: creator.get("platform") for creator in info["creators"]}
     for feed in info["feeds"]:
+        if feed.get("contentKind") != "article":
+            caption = fields(dict(platform=platforms.get(feed.get("creatorId")),
+                                  title=feed.get("title"), description=feed.get("summary")))
+            feed["title"] = caption["title"]
+            if "summary" in feed:
+                feed["summary"] = caption["description"]
         feed["revision"]=revisions[feed["id"]]
         linked=memberships.get(feed["id"])
         feed["member"]=bool(linked)
-        if linked:feed["favorite"]=linked["local"].get("favorite",False)
+        if linked:
+            feed["favorite"] = linked["local"].get("favorite", False)
+            if not linked["local"].get("sourceOnly") and linked["key"].startswith("post:"):
+                feed["contentId"] = linked["key"].split(":", 1)[1]
     return decorate(client, profile, info)
 
 
@@ -473,14 +524,26 @@ def install(host, data, execute):
                         raise HTTPException(409,"额度已满")
                     if any((r.get("base") or {}).get("feedId")==str(identity) for r in client.rows.values()):
                         raise HTTPException(409,"请先同步删除")
-                    data=dict(title=feed["title"],text=feed.get("summary") or feed["title"],
+                    from lgk.capture_topics import fields
+                    creator_doc = db.execute(
+                        "SELECT coalesce(pending,body) FROM light_docs WHERE k=?",
+                        ("creator:" + feed["creatorId"],),
+                    ).fetchone()
+                    creator = json.loads(creator_doc[0] or "null") or {} if creator_doc else {}
+                    caption = fields(dict(platform=creator.get("platform"), title=feed["title"],
+                                          description=feed.get("summary"), article=feed.get("contentKind")=="article"))
+                    data=dict(title=caption["title"],text="",
                               feedId=str(identity),origins=["share","monitor"],
                               favorite=feed.get("favorite",False),ignored=False,readAt=None)
                     record=client.new("post:"+str(uuid4()),"item")
                     record["local"]=data
                     client.project(record);client.put(record)
-                    if feed.get("url"):queue(db,"meta:"+record["id"],{"url":feed["url"]})
-            host.dirty.set()
+                    meta = compact(dict(url=feed.get("url"), contentKind=feed.get("contentKind"),
+                                        platform=creator.get("platform"), author=feed.get("author") or creator.get("name"),
+                                        publishedAt=feed.get("publishedAt")))
+                    if meta:
+                        project(client, "meta:" + record["id"], meta)
+                        queue(db, "meta:" + record["id"], meta)
             return {"ok":True}
 
     @host.router.get("/light/conflicts")
@@ -542,7 +605,6 @@ def install(host, data, execute):
                 raise HTTPException(409, "回顾进度冲突，请先核对")
             with db:
                 queue(db, "review:" + profile.library, dict(order=order, day=day, position=pos))
-            host.dirty.set()
             return dict(ok=True)
 
     def plan(token=None):

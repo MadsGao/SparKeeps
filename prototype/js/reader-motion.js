@@ -64,7 +64,7 @@ function startReaderMotion() {
   const owner = returnPosition?.selector && $(returnPosition.selector, list);
   const card = returnPosition?.article ? owner?.querySelector(".timeline-article") : owner;
   const target = Number(opening);
-  if (!reader || progress === target) return endReaderMotion();
+  if (!reader || progress === target || (document.hidden && $(".video-stage", reader))) return endReaderMotion();
   const travel = !reduced && card?.matches("[data-feed-id], .timeline-article") && visibleBox(card) && !deletedArticleFocus &&
     returnPosition.href === flight.href && !$(".floating", reader);
   const duration = travel ? (opening ? 390 : 320) : 140;
@@ -85,7 +85,7 @@ function startReaderMotion() {
     animate(detail, t => ({opacity:t}));
   } else {
     const sheet = $(".video-paper", reader);
-    if (sheet) {
+    if (sheet && !$(".video-stage", reader)) {
       const background = document.createElement("div");
       background.className = "reader-paper-bg";
       sheet.classList.add("reader-sheet");
@@ -95,7 +95,7 @@ function startReaderMotion() {
     }
     const paper = $(".manuscript", reader) || $(".video-paper", reader);
     const stage = $(".video-stage", reader);
-    if (stage) {
+    if (stage && !opening) {
       const wash = Number(getComputedStyle(stage, "::before").opacity);
       animate(stage, t => ({opacity: wash * t}), 1, "::before");
     }

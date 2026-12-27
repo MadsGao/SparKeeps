@@ -381,5 +381,4 @@ def install(host, data, execute, root):
             if creator.get("paused") != body["paused"]:
                 with db:
                     light.queue(db, key, {**creator, "paused": body["paused"]})
-                host.dirty.set()
             return dict(ok=True)

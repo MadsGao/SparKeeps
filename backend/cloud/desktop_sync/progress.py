@@ -124,6 +124,10 @@ def install_progress(host):
         return run.state if run else snapshot(profile, key)
 
     def execute(runId, prepare=None):
+        with host.reserve_sync():
+            return execute_reserved(runId, prepare)
+
+    def execute_reserved(runId, prepare):
         profile = host.require_profile()
         with registration:
             if not hasattr(profile, "manual_runs"):
@@ -138,24 +142,26 @@ def install_progress(host):
                 del runs[next(iter(runs))]
             run = runs[key] = Run(profile, key)
             run.recheck_legacy = prepare is None
-        with host.lock:
-            token = current.set(run)
-            status = "failed"
-            try:
+        token = current.set(run)
+        status = "failed"
+        try:
+            with host.lock:
                 host.require_profile()
                 run.measure(profile, "running")
                 if not prepare:
                     with closing(profile.open()) as db,db:
                         db.execute("UPDATE asset_docs SET failed=0 WHERE failed=2")
                 imported = prepare() if prepare else None
-                result = host.sync()
-                if prepare:
-                    result["imported"] = imported
-                status = "completed"
-            finally:
-                current.reset(token)
+            result = host.sync()
+            if prepare:
+                result["imported"] = imported
+            status = "completed"
+        finally:
+            current.reset(token)
+            with host.lock:
                 run.finish(profile, status)
-            return dict(result, progress=run.state)
+        return dict(result, progress=run.state)
+
 
     @router.post("/sync")
     def manual(runId: UUID | None = None):

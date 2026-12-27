@@ -182,3 +182,16 @@
   z-index: 1;
   pointer-events: none;
 }
+
+/* Use the overview placeholders with the library's own row geometry. */
+.feed-placeholder-row {
+  display:grid; grid-template-columns:clamp(92px,19vw,220px) minmax(0,1fr);
+  gap:clamp(14px,2vw,24px); padding:18px 16px; align-items:center;
+  border-bottom:1px solid var(--hairline);
+}
+.feed-placeholder-row .ov-cover {
+  position:static; width:100%; height:auto; aspect-ratio:16/9; border-radius:var(--r-ctl);
+}
+.feed-placeholder-row .ov-bar { width:70%; }
+.feed-placeholder-row .ov-bar + .ov-bar { width:90%; margin-top:14px; }
+.feed-placeholder-row .ov-bar:last-child { width:36%; }

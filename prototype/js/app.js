@@ -69,6 +69,17 @@ function render(load = true, retainedDock = null) {
 
 function renderRoute(n, arg, changed, load, retainedDock) {
   if (changed) {
+    if (route.name === "today") {
+      ++feedRequest;
+      ++libraryRevision;
+      feedChangingView = false;
+      if (feedPhase !== "ready") feedPhase = "idle";
+    }
+    if (route.name === "overview") {
+      overviewLoad?.cancel();
+      overviewLoad = null;
+      unmountOverview();
+    }
     if (route.name === "favorites" && route.arg === "ideas") favoriteState.ideas.reader = null;
     // Set this on the list entry *before* leaving it. Chrome otherwise
     // scrolls the still-live player into floating mode before hashchange.
@@ -89,6 +100,7 @@ function renderRoute(n, arg, changed, load, retainedDock) {
   const player = !changed && activePostPlayer?.isConnected ? activePostPlayer : null;
   const wasPlaying = player?.querySelector("video")?.paused === false;
   const libraryPanel = !changed && n === "today" && feedState.mode === "posts" && $(".library-posts .subscription-panel");
+  if (n === "overview" && !changed) unmountOverview();
   const markup = ROUTES[n](arg);
   videoDescriptionResize.disconnect();
   if (retainedDock?.isConnected && retainedDock.classList.contains("dock-pinned") && n === "research") {
@@ -314,7 +326,7 @@ function navigate(event) {
         (focused.disabled ? dock.querySelector("#work-directions button:enabled") || dock.querySelector(".dock-grip") : focused).focus({ preventScroll: true });
       }
     }
-    if (!reduced) pageMotion = $("#reader")?.animate([
+    if (!reduced && !document.hidden) pageMotion = $("#reader")?.animate([
       { opacity: .12, transform: `translateX(${turn.direction * 30}px)` },
       { opacity: 1, transform: "none" },
     ], { duration: 245, easing: "cubic-bezier(.2,.72,.25,1)" });
@@ -327,10 +339,32 @@ let routinePresence;
 function connectRoutinePanel() {
   if (!routinePresence) routinePresence = new EventSource("/api/v1/iris/routines/presence");
 }
-window.addEventListener("pagehide", () => { routinePresence?.close(); routinePresence = null; });
-window.addEventListener("pageshow", event => { if (event.persisted) run(startPanel); });
+window.addEventListener("pagehide", () => {
+  routinePresence?.close();
+  routinePresence = null;
+  if (route.name === "today") ++libraryRevision;
+  if (route.name === "overview" || route.name === "today") {
+    const panel = $("#view");
+    panel.style.visibility = "hidden";
+    panel.inert = true;
+    overviewLoad?.cancel();
+  }
+});
+window.addEventListener("pageshow", event => {
+  if (!event.persisted) return;
+  if (route.name === "overview" || route.name === "today") location.reload();
+  else run(startPanel);
+});
+let panelAuthenticated = false;
 async function startPanel() {
   const session = await request("/session");
+  if (panelAuthenticated && (!session.authenticated || desktopProfile !== (session.profile || ""))) {
+    ++libraryRevision;
+    $("#view").replaceChildren();
+    location.reload();
+    return;
+  }
+  panelAuthenticated = session.authenticated;
   desktopProfile = session.profile || "";
   if (session.authenticated) {
     applyColors(); render(); connectRoutinePanel(); startTaskMonitor(); await startIris();
@@ -353,10 +387,20 @@ async function signIn(form) {
 }
 run(startPanel);
 setInterval(() => {
-  if (route.name === "creators") run(Light.checkSubscriptions);
+  if (route.name === "creators" && Light.cloudMode && !readerMotion && !$("#overlay.on,dialog[open],.subscription-panel details[open]") &&
+      document.activeElement === document.body && !getSelection()?.toString() && !activePostPlayer?.isConnected) {
+    const key = subscriptionFilter;
+    const signature = () => JSON.stringify([Light.creators(), subscriptionState(key).rows]);
+    const before = signature();
+    run(async () => {
+      await changeRouteData();
+      if (route.name === "creators" && key === subscriptionFilter && !readerMotion &&
+          document.activeElement === document.body && !activePostPlayer?.isConnected && before !== signature()) render(false);
+    });
+  }
   if (route.name === "agent" && !$("#overlay.on")) run(() => refreshPage(false));
-  if (route.name === "overview" && !$("#overlay.on, .preview-details[open]")) run(() => refreshPage(false));
-  if (route.name === "today" && !feedChangingView && !$("#overlay.on") && !document.activeElement?.matches("input, textarea") &&
+  if (route.name === "overview" && !$("#view").inert && !$("#overlay.on, .preview-details[open]")) run(() => refreshPage(false));
+  if (route.name === "today" && feedPhase === "ready" && !feedChangingView && !$("#overlay.on") && !document.activeElement?.matches("input, textarea") &&
       !getSelection()?.toString()) run(() => refreshPage(false));
   if (route.name === "research" && !$("#overlay.on") && !getSelection()?.toString()) run(refreshResearchDocument);
 }, 5000);

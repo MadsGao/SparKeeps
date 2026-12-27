@@ -96,6 +96,15 @@ def binding(cid):
         JOIN asset_docs a ON a.k='itemCover:'||s.id WHERE s.key=?""",("post:"+cid,))
 
 
+def cover_bindings(ids):
+    if not ids or not cloud_host.current.get():
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    return {row["id"]: row for row in db.rows(f"""SELECT substr(s.key,6) AS id,a.digest
+        FROM sync_objects s JOIN asset_docs a ON a.k='itemCover:'||s.id
+        WHERE s.key IN ({placeholders})""", tuple("post:"+cid for cid in ids))}
+
+
 def restore(cid):
     from .jobs import JobError
     profile = cloud_host.require_profile()

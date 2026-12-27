@@ -62,12 +62,14 @@ function previewDisclosure(value, limit) {
     </summary><p>${esc(value)}</p></details>`;
 }
 
-function workTitle(value) {
+function workTitle(value, video = false) {
   const line = value.trim().split(/\r?\n|(?<=\s)[#＃]/u, 1)[0].trim() || value.trim();
   if (Array.from(line).length <= 52) return line;
   const episode = line.match(/^(第\s*[\d一二三四五六七八九十]+\s*[集期][^|｜]*[|｜][^|｜]{2,42})[|｜]/u)?.[1];
   const firstSentence = line.match(/^.{8,51}?[。！？!?]/u)?.[0];
-  return episode?.trim() || firstSentence || previewText(line, 52);
+  // Long video titles often include a second sentence after a Chinese heading.
+  const lead = video && line.match(/^(.{8,51}?[\u3400-\u9fff”])\s+(?=[\u3400-\u9fff])/u)?.[1];
+  return episode?.trim() || firstSentence || lead || previewText(line, 52);
 }
 
 function transcriptStatus(f) {

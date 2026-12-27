@@ -17,3 +17,16 @@ html::-webkit-scrollbar, body::-webkit-scrollbar, body *::-webkit-scrollbar { di
   .scroll-overlay { transition: opacity 300ms ease-out; }
   .scroll-overlay.visible { transition-duration: 120ms; }
 }
+
+/* Direct scroll feedback, including reduced motion and immediate reversals. */
+.detail-position {
+  position: fixed; top: 0; z-index: 49; height: 2px;
+  --ink: 204, 174, 146;
+  background: linear-gradient(to right, rgba(var(--ink), .48), rgba(var(--ink), .92));
+  border-radius: 1px; transform-origin: left; pointer-events: none;
+  transition: none; animation: none;
+}
+html[data-theme="light"] .detail-position { --ink: 137, 100, 72; }
+.idea-detail > .detail-position {
+  position: sticky; top: -26px; margin: -26px 0 24px;
+}

@@ -2,17 +2,17 @@
 from contextlib import closing
 from base64 import b64decode,b64encode
 from uuid import UUID
-from time import time
-import httpx,json
+import httpx,json,re
 from fastapi import HTTPException
 from .core import Rejected
-from . import assets,history
+from . import assets,history,schedule
 
 
-def setup(db):
+def setup(db, *, initial=False):
     with db:
         db.execute("CREATE TABLE IF NOT EXISTS profile_options(id INTEGER PRIMARY KEY, automatic INTEGER, success INTEGER)")
         db.execute("INSERT OR IGNORE INTO profile_options VALUES(1,1,NULL)")
+        schedule.setup(db, initial=initial)
 
 
 def automatic(p):
@@ -23,9 +23,10 @@ def automatic(p):
 def finished(db,pending):
     bound=history.status(db)
     from .light import incomplete
-    if incomplete(db,None) or pending or (bound and any(json.loads(bound[1]).values())):return
-    if db.execute("SELECT 1 FROM light_docs WHERE pending IS NOT NULL UNION ALL SELECT 1 FROM asset_docs WHERE pending IS NOT NULL").fetchone():return
-    with db:db.execute("UPDATE profile_options SET success=? WHERE id=1",(int(time()*1000),))
+    if incomplete(db,None) or pending or (bound and any(json.loads(bound[1]).values())):return False
+    if db.execute("SELECT 1 FROM light_docs WHERE pending IS NOT NULL UNION ALL SELECT 1 FROM asset_docs WHERE pending IS NOT NULL").fetchone():return False
+    with db:db.execute("UPDATE profile_options SET success=? WHERE id=1",(int(schedule.now()*1000),))
+    return True
 
 
 def describe(p,db,items):
@@ -34,7 +35,7 @@ def describe(p,db,items):
     creators={k.split(':')[1] for k, in db.execute("SELECT k FROM light_docs WHERE k LIKE 'creator:%' AND coalesce(pending,body,'null')!='null'")}
     from uuid import uuid5
     creators.update(str(uuid5(UUID(p.library),"stage5-import:"+p.account+":creator:"+cid)) for cid, in db.execute("SELECT id FROM creators"))
-    return dict(automatic=bool(auto),lastSuccess=last,photoRev=photo[0] if photo else "0",
+    return dict(**schedule.describe(db),automatic=bool(auto),lastSuccess=last,photoRev=photo[0] if photo else "0",
         digest=photo[1] if photo else None,
         legacy=any(r["kind"]=="item" and r["local"] and not r["local"].get("sourceOnly") and "favorite" not in r["local"] and r["rev"]=="1" for r in items),
         stats=[db.execute("SELECT count(*) FROM contents WHERE cloud_member").fetchone()[0],
@@ -47,10 +48,12 @@ def install(host):
         with host.lock:
             p=host.require_profile()
             if p.account!=body.get("accountId") or type(body.get("enabled"))!=bool:raise HTTPException(409)
-            with closing(p.open()) as db,db:
-                db.execute("UPDATE profile_options SET automatic=? WHERE id=1",(body["enabled"],))
-            if body["enabled"]:host.dirty.set()
-            return {"enabled":body["enabled"]}
+            at = body.get("time")
+            if "time" in body and (not isinstance(at, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", at)):
+                raise HTTPException(422, "请输入有效的小时和分钟")
+            with closing(p.open()) as db:
+                schedule.configure(db, body["enabled"], at)
+                return schedule.describe(db)
 
     @host.router.post("/profile")
     def edit(body:dict):

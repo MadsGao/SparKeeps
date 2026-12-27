@@ -63,7 +63,98 @@ const immersivePlayer = (() => {
     return rect.top - Math.max(128, (height - rect.height) / 2);
   }
 
-  return { busy, downloadView, snapshot, target, floatingRect, followOffset };
+  // Cover crops and the size of a platform's player are not video metadata.
+  function mediaRatio(width, height) {
+    if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 65536)) return null;
+    return width / height;
+  }
+
+  function embedRatio(item, src) {
+    // Douyin paints a fixed 16:9 desktop canvas plus its own control strip.
+    // A narrow frame switches to a different mobile player, even for 4:3.
+    if (item.platform !== "bilibili") return null;
+    const part = new URL(src).searchParams.get("p");
+    if (part && part !== "1") return null;
+    return mediaRatio(item.video_width, item.video_height);
+  }
+
+  function stageSize(available, viewport, base, ratio, embedded = false) {
+    const limit = Math.max(1, Math.min(600, viewport - 132));
+    const width = Math.max(1, Math.min(available - 104, 920, limit * base));
+    const start = width / base;
+    const height = Math.min(start + 48, limit, width / (ratio || base));
+    // Preserve room for native controls in unusually narrow or short windows.
+    if (!ratio || height * ratio < (embedded ? 320 : 150) || height < 135)
+      return { width, height: start, ratio: base, reserve: 0 };
+    return { width: height * ratio, height, ratio, reserve: Math.max(0, start - height - 48) };
+  }
+
+  function stageLayout(slot, signal) {
+    const stage = slot.closest(".video-stage");
+    const base = window.onlinePlayer.stageRatio;
+    let ratio = null;
+    function layout() {
+      if (!stage.clientWidth || signal.aborted) return;
+      const box = stageSize(stage.clientWidth, innerHeight, base, ratio, !!slot.querySelector("iframe"));
+      slot.style.setProperty("--player-ratio", box.ratio);
+      slot.style.width = box.width + "px";
+      slot.style.height = box.height + "px";
+      stage.style.paddingBottom = box.reserve + "px";
+      slot.classList.toggle("compact-controls", box.width < 340);
+      slot.classList.toggle("stack-controls", box.width < 250);
+    }
+    // Hidden WKWebViews can suspend CSS transitions until the next activation.
+    const visibility = () => stage.classList.toggle("stage-hidden", document.hidden);
+    visibility();
+    document.addEventListener("visibilitychange", visibility, { signal });
+    const watcher = new ResizeObserver(layout);
+    watcher.observe(stage);
+    signal.addEventListener("abort", () => watcher.disconnect(), { once: true });
+    addEventListener("resize", layout, { signal });
+    layout();
+    return next => {
+      if (signal.aborted || ratio === next) return;
+      ratio = next;
+      stage.classList.add("stage-resizing");
+      layout();
+    };
+  }
+
+  function lightStage(stage, cover, signal) {
+    if (!cover || !stage.hasAttribute("data-ambient")) return;
+    const image = new Image();
+    image.onload = () => {
+      if (signal.aborted || !stage.isConnected) return;
+      try {
+        // Average each half, avoiding single-pixel samples on low-quality decoders.
+        const canvas = document.createElement("canvas");
+        canvas.width = 32;
+        canvas.height = 16;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0, 32, 16);
+        const pixels = ctx.getImageData(0, 0, 32, 16).data;
+        const colours = [[0, 0, 0], [0, 0, 0]];
+        for (let i = 0; i < pixels.length; i += 4) {
+          const side = colours[(i % 128) < 64 ? 0 : 1];
+          for (let c = 0; c < 3; c++) side[c] += pixels[i + c] / 256;
+        }
+        for (const [i, name] of ["left", "right"].entries()) {
+          const channels = colours[i].map(n => Math.round(Math.min(245, 28 + n * .95)));
+          stage.style.setProperty("--wash-" + name, channels.join(" "));
+        }
+        // Feather only the edges of a contained poster, never the video or its controls.
+        const fraction = image.naturalWidth / image.naturalHeight / window.onlinePlayer.stageRatio;
+        if (fraction < .99) stage.style.setProperty("--poster-edge", (1 - fraction) * 50 + "%");
+        stage.classList.add("stage-lit");
+      } catch { /* A redirected or unreadable cover keeps the neutral backdrop. */ }
+    };
+    try {
+      const url = new URL(cover, location.href);
+      if (url.origin === location.origin) image.src = url.href;
+    } catch { /* Ignore malformed poster URLs. */ }
+  }
+
+  return { mediaRatio, embedRatio, stageSize, stageLayout, lightStage, busy, downloadView, snapshot, target, floatingRect, followOffset };
 })();
 
 // Scoped to one reader. Background downloads belong to the queue, not the DOM.
@@ -73,8 +164,11 @@ class ReaderPlayback {
     this.item = item;
     this.slot = $("#vslot");
     this.button = $(".video-download", this.slot);
-    this.api = window.videoDownloads;
+    this.cloudOnly = item.cloudFeedId && !item.cloudMember;
+    this.api = this.cloudOnly ? null : window.videoDownloads;
     this.life = new AbortController();
+    this.fit = immersivePlayer.stageLayout(this.slot, this.life.signal);
+    immersivePlayer.lightStage(this.slot.closest(".video-stage"), item.cover, this.life.signal);
     this.key = "reader-video:" + item.id;
     this.saved = playerPositions.get(item.id);
     if (!this.saved) {
@@ -137,7 +231,7 @@ class ReaderPlayback {
     }
     const settings = D.settings?.video || await request("/settings/video").catch(() => null);
     if (!this.live) return;
-    this.mode = settings?.playback_mode === "local" ? "local" : "online";
+    this.mode = !this.cloudOnly && settings?.playback_mode === "local" ? "local" : "online";
     if (this.mode === "online") this.startOnline();
     if (this.item.media) return this.ready(this.item.media);
     this.paint();
@@ -161,19 +255,7 @@ class ReaderPlayback {
     });
   }
 
-  setRatio(ratio) {
-    if (this.slot.style.getPropertyValue("--player-ratio") === String(ratio)) return;
-    this.slot.style.setProperty("--player-ratio", ratio);
-    restoreFloatingPosition();
-  }
-
-  syncMedia(media, item) {
-    if (this.live && !this.local && item?.video_width && item.video_height) {
-      this.item.video_width = item.video_width;
-      this.item.video_height = item.video_height;
-      this.online?.resize?.(item);
-      this.setRatio(window.onlinePlayer.dimensions(item, Boolean(this.online)).ratio);
-    }
+  syncMedia(media) {
     // A detail refresh may lag behind a cancellation or retry. Only the download
     // stream owns completion. Confirm missing cache entries before tearing down.
     if (!this.live) return;
@@ -193,6 +275,8 @@ class ReaderPlayback {
       $("#actualVideo", this.slot)?.pause();
       $(".rp-source", this.slot).innerHTML = researchPlaceholder(this.item);
       this.local = this.item.media = null;
+      this.slot.classList.remove("has-playback");
+      this.fit(null);
       if ((this.mode ?? D.settings?.video?.playback_mode) === "online") this.startOnline();
     }
     this.stayOnline = false;
@@ -200,55 +284,46 @@ class ReaderPlayback {
     this.watchDownloads();
   }
 
-  showOnlineButton(label) {
+  showOnlineButton() {
     const load = $(".rp-load", this.slot);
     if (!load) return;
     load.dataset.reopen = "";
-    load.textContent = label;
+    load.setAttribute("aria-label", "播放视频");
+    load.innerHTML = ic("play");
     load.disabled = false;
     load.onclick = () => this.startOnline(true);
   }
 
   startOnline(explicit = false) {
     if (!this.live || this.local || this.online || this.mode === "local") return;
-    const douyin = this.item.platform === "douyin";
-    if (!explicit && (location.pathname === "/__preview" || (douyin && !this.item.media))) {
-      if (window.onlinePlayer?.describe(this.item)) {
-        this.showOnlineButton(douyin ? "在抖音播放器中播放" : "加载在线播放");
-      }
-      return;
-    }
+    const embed = window.onlinePlayer.describe(this.item);
+    if (!embed) return;
+    if (!explicit) return this.showOnlineButton();
+
     const source = $(".rp-source", this.slot);
     const focusPlayback = source.contains(document.activeElement);
     const host = document.createElement("div");
     host.className = "rp-embed";
     source.append(host);
     const start = R.seek?.time ?? this.saved.watch?.time ?? 0;
-    this.online = window.onlinePlayer?.mount(host, this.item, { start });
-    if (!this.online) {
-      host.remove();
-      this.showOnlineButton("在线播放不可用 · 重试");
-      return;
-    }
-    this.setRatio(window.onlinePlayer.dimensions(this.item, true).ratio);
+    this.online = window.onlinePlayer.mount(host, this.item, { start, autoplay: true });
+    this.slot.classList.add("has-playback");
+    this.fit(immersivePlayer.embedRatio(this.item, embed.src));
     for (const child of [...source.children]) if (child !== host) child.remove();
-    if (douyin) {
-      // The official frame exposes no playback status. Keep recovery available
-      // for every mount, including blank frames that dispatch a load event.
-      const vid = new URL(window.onlinePlayer.describe(this.item).src).searchParams.get("vid");
-      source.insertAdjacentHTML("beforeend", `<div class="rp-online-actions">
-        <button type="button">重试播放</button>
-        <a href="https://www.douyin.com/video/${vid}" target="_blank" rel="noreferrer">打开抖音原帖 ↗</a>
-      </div>`);
-      const retry = $(".rp-online-actions button", source);
-      retry.onclick = () => {
-        const focusRetry = document.activeElement === retry;
-        this.resetOnline();
-        if (focusRetry) $(".rp-load", source)?.focus({ preventScroll: true });
-        this.startOnline(true);
-      };
-      if (focusPlayback) retry.focus({ preventScroll: true });
-    }
+
+    // Cross-origin embeds do not reliably signal failure. Recovery is available
+    // in the reading area without covering the platform's own controls.
+    const recovery = $(".rp-online-actions", this.slot.closest(".research"));
+    recovery.inert = false;
+    $("a", recovery).href = embed.original;
+    $("button", recovery).onclick = () => {
+      this.online.destroy();
+      this.online = null;
+      clearInterval(this.timer);
+      this.startOnline(true);
+      this.online.focus();
+    };
+    if (focusPlayback) this.online.focus();
     if (this.online.capabilities.start && R.seek) R.seek = null;
     if (this.online.capabilities.progress) {
       this.timer = setInterval(() => {
@@ -259,17 +334,15 @@ class ReaderPlayback {
   }
 
   resetOnline() {
+    if (!this.online || !this.live) return;
+    clearInterval(this.timer);
     this.online.destroy();
     this.online = null;
-    clearInterval(this.timer);
-    const source = $(".rp-source", this.slot);
-    if (this.item.platform === "douyin") {
-      source.innerHTML = researchPlaceholder(this.item);
-      this.setRatio(window.onlinePlayer.dimensions(this.item, false).ratio);
-    } else {
-      source.innerHTML = '<button class="rp-load" type="button"></button>';
-    }
-    this.showOnlineButton("重新打开在线播放");
+    this.slot.classList.remove("has-playback");
+    this.fit(null);
+    $(".rp-source", this.slot).innerHTML = researchPlaceholder(this.item);
+    $(".rp-online-actions", this.slot.closest(".research")).inert = true;
+    this.showOnlineButton();
   }
 
   paint() {
@@ -280,7 +353,7 @@ class ReaderPlayback {
       ? { icon: "local", label: "本地已就绪 · 切换到本地（从头暂停）" }
       : immersivePlayer.downloadView(state);
     const button = this.button;
-    const hidden = Boolean(view.hidden);
+    const hidden = this.cloudOnly || Boolean(view.hidden);
     const changed = button.hidden !== hidden;
     button.hidden = hidden;
     button.disabled = hidden || !this.mode;
@@ -390,7 +463,27 @@ class ReaderPlayback {
       this.unsubscribe = null;
       const source = $(".rp-source", this.slot);
       video.id = "actualVideo";
+      this.slot.classList.add("has-playback");
+      $(".rp-online-actions", this.slot.closest(".research")).inert = true;
+      const cover = !target.time && target.paused !== false &&
+        $(".media:not(.media-empty)", source);
       source.replaceChildren(video);
+      if (cover) {
+        cover.classList.add("rp-local-cover");
+        source.append(cover);
+        const reveal = () => cover.classList.add("is-leaving");
+        for (const event of ["playing", "seeking"]) {
+          video.addEventListener(event, reveal, {once: true, signal: this.life.signal});
+        }
+      }
+      const fitVideo = () => {
+        if (this.live && source.contains(video))
+          this.fit(immersivePlayer.mediaRatio(video.videoWidth, video.videoHeight));
+      };
+      video.addEventListener("playing", () => {
+        fitVideo();
+        video.addEventListener("resize", fitVideo, { signal: this.life.signal });
+      }, { once: true, signal: this.life.signal });
       source.insertAdjacentHTML("beforeend", researchLocalControls(this.item));
       const requested = this.mode === "local" && R.seek?.id === this.item.id ? R.seek : null;
       R.seek = requested || {
@@ -404,13 +497,6 @@ class ReaderPlayback {
   }
 
   bindLocal(video, state) {
-    const measure = () => {
-      if (video.videoWidth && video.videoHeight) this.setRatio(video.videoWidth / video.videoHeight);
-    };
-    measure();
-    for (const event of ["loadedmetadata", "resize"]) {
-      video.addEventListener(event, measure, { signal: this.life.signal });
-    }
     delete this.saved.pending;
     if (state?.volume != null) {
       video.volume = state.volume;

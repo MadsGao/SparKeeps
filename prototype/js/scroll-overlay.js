@@ -75,3 +75,74 @@
   });
   addEventListener("resize", paint, { passive: true });
 })();
+
+// Current viewport position only. Reading history and playback have separate clocks.
+(() => {
+  let view = document.getElementById("view");
+  const overlay = document.getElementById("overlay");
+  if (!view || !overlay) return;
+  const line = document.createElement("div");
+  line.className = "detail-position";
+  line.setAttribute("aria-hidden", "true");
+  let pane, sheet;
+
+  function paint() {
+    if (!pane) return;
+    const area = sheet || document.scrollingElement;
+    const range = area.scrollHeight - area.clientHeight;
+    const y = area.scrollTop;
+    const fraction = range <= 0 ? 1 : y <= 0 ? 0 : y >= range - 1 ? 1 : y / range;
+    if (!sheet) {
+      const rect = pane.getBoundingClientRect();
+      line.style.left = rect.left + "px";
+      line.style.width = rect.width + "px";
+    }
+    line.style.transform = "scaleX(" + fraction + ")";
+  }
+
+  const sizes = new ResizeObserver(paint);
+  function bind() {
+    const dialog = overlay.querySelector(".sheet.idea-detail");
+    const next = dialog || view.querySelector("#research .research-main, .idea-reader");
+    if (next === pane && line.isConnected) return;
+    sizes.disconnect();
+    sheet?.removeEventListener("scroll", paint);
+    window.removeEventListener("scroll", paint);
+    window.removeEventListener("resize", paint);
+    line.remove();
+    pane = next;
+    sheet = dialog;
+    if (!pane) return;
+    line.removeAttribute("style");
+    if (sheet) {
+      sheet.prepend(line);
+      sheet.addEventListener("scroll", paint, { passive: true });
+      sizes.observe(sheet.querySelector(".icard") || sheet);
+    } else {
+      document.body.append(line);
+      window.addEventListener("scroll", paint, { passive: true });
+      sizes.observe(document.body);
+      sizes.observe(view);
+    }
+    window.addEventListener("resize", paint);
+    sizes.observe(pane);
+    paint();
+  }
+
+  const mounts = new MutationObserver(bind);
+  // retainColumn replaces the entire main column when entering or leaving
+  // a reader. Follow its new view without observing the whole document tree.
+  const shell = document.getElementById("shell");
+  if (shell) new MutationObserver(() => {
+    const current = document.getElementById("view");
+    if (!current || current === view) return;
+    view = current;
+    mounts.disconnect();
+    mounts.observe(view, { childList: true });
+    mounts.observe(overlay, { childList: true });
+    bind();
+  }).observe(shell, { childList: true });
+  mounts.observe(view, { childList: true });
+  mounts.observe(overlay, { childList: true });
+  bind();
+})();

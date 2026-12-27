@@ -29,10 +29,13 @@ class Desktop(BaseDesktop):
         light.setup(self.db)
         assets.setup(self.db)
 
-    def sync(self, api, *, recheck=None, auxiliary=True):
-        result = super().sync(api, recheck=recheck)
+    def sync(self, api, *, recheck=None, auxiliary=True, initial_me=None):
+        result = super().sync(api, recheck=recheck, initial_me=initial_me)
         if not auxiliary or not hasattr(api, "summary"):
             return result
+        if self.native() and api.summary.get("workDetailSupported") is not True:
+            with self.db:
+                light.capture_manuscripts(self)
         result.update(light.flush(self, api))
         result.update(assets.flush(self, api))
         return result
@@ -81,7 +84,6 @@ class Desktop(BaseDesktop):
         if self.native():
             light.capture_bookmarks(self)
             light.capture_new(self, self.rows.keys() - before)
-            light.capture_manuscripts(self)
 
     @property
     def progress(self):

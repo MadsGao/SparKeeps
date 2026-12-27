@@ -45,7 +45,7 @@ def source_rows(path):
             dict(r)
             for r in db.execute(f"""
           WITH scope AS ({SAVED_ROWS})
-          SELECT c.id,c.title,c.creator_id,c.favorite,c.read_at,c.ignored,
+          SELECT c.id,c.title,c.platform,c.article IS NOT NULL AS article,c.creator_id,c.favorite,c.read_at,c.ignored,
                  EXISTS(SELECT 1 FROM sources WHERE content_id=c.id AND kind='share') AS shared,
                  EXISTS(SELECT 1 FROM sources WHERE content_id=c.id AND kind='monitor') AS monitored,s.saved,s.recent,
                  CASE WHEN s.saved THEN coalesce(nullif(c.body,''),c.description,'') ELSE '' END AS text
@@ -114,7 +114,9 @@ def plan(profile, client, source, me):
             quotes.setdefault(idea["content_id"], {})[quote] = True
     for item in sources:
         key = "post:" + item["id"]
-        text = item["text"] or ""
+        from lgk.capture_topics import fields
+        item = fields(dict(item, description=item["text"]))
+        text = item["description"] or ""
         # Never send sensitive body text just to preserve the saved row.
         if not eligible(text):
             text = ""

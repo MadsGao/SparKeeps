@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 from .import_local import SAVED_ROWS, eligible
 from .core import encode
+from . import detail
 
 
 def clean(value, limit, single=False):
@@ -134,7 +135,7 @@ def compact(data):
     return out
 
 
-def collect(client, path, *, native=False, problems=None, selection=None):
+def collect(client, path, *, native=False, problems=None, selection=None, rich=False):
     if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
         raise ValueError("invalid snapshot")
     docs, aliases, replies = {}, {}, {}
@@ -179,24 +180,24 @@ def collect(client, path, *, native=False, problems=None, selection=None):
             if "name" in creator and "platform" in creator:
                 docs["creator:" + uid("creator:" + row["id"])] = creator
         for r in db.execute(f"""WITH scope AS ({SAVED_ROWS})
-            SELECT c.id,c.kind,c.article,c.favorite,c.title,c.url,c.author,c.platform,c.published,c.discovered,c.creator_id,
+            SELECT c.id,c.cloud_member,c.kind,c.article,c.favorite,c.title,c.url,c.author,c.platform,c.published,c.discovered,c.creator_id,
              c.subscription_verified,s.saved,s.recent,
              (SELECT body FROM briefs WHERE content_id=c.id) AS brief,
-             (SELECT CASE WHEN json_valid(body) THEN json_object(
-                 'summary',json_extract(body,'$.summary'),'topics',json_extract(body,'$.topics')) END
-                 FROM analyses WHERE content_id=c.id AND agent_id IS NULL AND kind='full' ORDER BY created DESC LIMIT 1) AS analysis,
+             c.body,c.description,c.video_width,c.video_height,
+             (SELECT body FROM analyses WHERE content_id=c.id AND agent_id IS NULL AND kind='full'
+               AND json_valid(body) ORDER BY created DESC LIMIT 1) AS analysis,
              (SELECT segments FROM transcripts WHERE content_id=c.id AND kind='full') AS transcript,
              (SELECT segments FROM polished WHERE content_id=c.id) AS polished
             FROM contents c JOIN scope s ON c.id=s.id WHERE (s.saved OR s.linked OR c.creator_id IS NOT NULL) {work_filter} ORDER BY c.id""", work_keys):
+            from lgk.capture_topics import fields
+            caption = fields(r)
             cid = r["id"]
             analysis = json.loads(r["analysis"] or "{}")
             summary = analysis.get("summary") if isinstance(analysis.get("summary"), str) else r["brief"]
-            topics = analysis.get("topics")
-            tags = (
-                list(dict.fromkeys(value for t in topics if (value := clean(t, 64, True))))[:64]
-                if isinstance(topics, list)
-                else []
-            )
+            if summary and summary in (r["description"], r["body"]):
+                summary = caption["description"] if summary == r["description"] else caption["body"]
+            # Analysis questions belong to detail.overview. Existing metadata
+            # is merged by history.delta; never infer personal tags here.
             dates = dict(contentKind="article" if r["article"] else r["kind"],createdAt=timestamp(r["discovered"]), publishedAt=timestamp(r["published"]))
             creator = uid("creator:" + str(r["creator_id"]))
             if (
@@ -212,9 +213,10 @@ def collect(client, path, *, native=False, problems=None, selection=None):
                     dict(
                         **dates,
                         creatorId=creator,favorite=bool(r["favorite"]),
-                        title=clean(r["title"], 256, True) or "未命名订阅",
+                        title=clean(caption["title"], 256, True) or "未命名订阅",
                         url=public(r["url"]),
-                        summary=clean(summary, 512),
+                        summary=clean(caption["description"] if r["description"] else caption["body"], 512)
+                        if not r["article"] and r["brief"] and r["brief"] in (r["description"], r["body"]) else None,
                     )
                 )
             obj = find("post:" + cid)
@@ -227,12 +229,23 @@ def collect(client, path, *, native=False, problems=None, selection=None):
                             author=clean(r["author"], 160, True),
                             url=public(r["url"]),
                             summary=checked(summary,16384,"摘要"),
-                            tags=tags or None,
                             **media(r),
                         )
+                        if rich:
+                            from lgk.work_ai import source, version_of
+                            kind, blocks = source(dict(r), {"segments": json.loads(r["transcript"])} if r["transcript"] else None)
+                            dynamic = db.execute(
+                                "SELECT body FROM work_ai_documents WHERE content_id=? AND version=? AND kind='edited'",
+                                (cid, version_of(kind, blocks)),
+                            ).fetchone()
+                            rich_body = detail.structured(r, dynamic[0] if dynamic else None, checked=checked)
+                            if rich_body:
+                                dates["detail"] = rich_body
+                            if size := detail.dimensions(r["video_width"], r["video_height"]):
+                                dates["videoSize"] = size
                         aliases["saved:" + cid] = "saved:" + obj["key"][5:]
                     docs["meta:" + obj["id"]] = compact(dates)
-                except Incomplete as exc:
+                except (Incomplete, KeyError, TypeError, ValueError) as exc:
                     if problems is None:raise
                     problems.append(dict(id=obj["id"],title=clean(r["title"],256,True) or "未命名作品",reason=str(exc)))
         if native:

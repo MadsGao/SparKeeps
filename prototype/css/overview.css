@@ -308,3 +308,43 @@ body:has(#iris-launch:not([hidden])) .page.ov { padding-right:max(84px,var(--gut
 #overlay.ov-dialog[inert] { pointer-events:none; }
 html:has(#overlay.ov-dialog.on:not([inert])) { overflow:hidden; }
 #overlay.ov-instant :is(.comment-reveal,.comment-clip .iris-composer,.idea-detail-actions .ibtn svg) { transition:none; transform:none; }
+
+.page.ov { position:relative; }
+.ov-refresh-status:empty { display:none; }
+.ov-refresh-status, .ov-loading-status { margin:0; color:var(--text-2); font-size:13px; }
+/* Reuse the live page's grid, card track, review typography and breakpoints. */
+.ov-loading { --placeholder:color-mix(in srgb,var(--text-1) 12%,transparent); opacity:0; }
+.ov-loading.visible { opacity:1; transition:opacity 140ms ease-out; }
+.ov-loading-status:empty { display:none; }
+.ov-loading-status { white-space:nowrap; }
+.ov-loading-status button { color:var(--accent); font-weight:600; }
+@container (max-width:400px) { .ov-loading-status { order:3; width:100%; } }
+.ov-loading .ov-totals strong { width:3ch; height:1.3em; display:grid; align-items:center; }
+.ov-loading .ov-totals strong::before, .ov-loading .ov-bar {
+  content:""; display:block; background:var(--placeholder); height:12px; border-radius:6px;
+}
+.ov-loading .ov-totals strong::before { height:18px; }
+.ov-loading .ov-totals > :last-child strong { width:1.1ch; }
+.ov-months { grid-area:1/1/2/-1; align-self:center; height:8px;
+  background:linear-gradient(to right,var(--placeholder) 22%,transparent 22%) 0 0 / calc(100% / 12) 100%; }
+.ov-cells { grid-area:2/1/-1/-1; background:var(--placeholder);
+  mask:linear-gradient(90deg,transparent 1.5px,#000 1.5px calc(100% - 1.5px),transparent 0) 0 0 / var(--step) 100%,
+    linear-gradient(transparent 1.5px,#000 1.5px calc(100% - 1.5px),transparent 0) 0 0 / 100% var(--step);
+  mask-composite:intersect; }
+.ov-loading .ov-head { min-height:32px; }
+.ov-loading .ov-head i { width:84px; }
+.ov-loading .ov-meta { height:1.6em; }
+.ov-loading .ov-meta i { width:24%; }
+.ov-loading .ov-card > .serif { height:1.75em; display:grid; align-items:center; }
+.ov-loading .serif i { width:73%; height:18px; }
+.ov-loading .ov-card footer i { width:34%; min-height:12px; }
+.ov-loading .ov-card footer i:last-child { width:88px; height:32px; }
+.ov-loading .ov-cover { background:var(--placeholder); }
+.ov-loading .ov-work h3 i { width:77%; margin-top:6px; }
+.ov-loading .ov-byline { height:22px; }
+.ov-loading .ov-byline i { width:42%; height:9px; }
+.page.ov.ov-leaving { position:absolute; inset:0 0 auto; z-index:1; pointer-events:none; transition:none; }
+@media (prefers-reduced-motion:reduce) {
+  .ov-loading.visible { transition:none; }
+  .ov-leaving { display:none; }
+}

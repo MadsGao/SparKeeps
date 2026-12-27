@@ -7,6 +7,12 @@
   <link rel="icon" type="image/png" sizes="96x96" href="assets/lingganku-logo.png">
   <script>
     (function () {
+      // The isolated WK launcher falls back to a bare account UUID on each port change.
+      // Use the same landing page as desktop login/logout before any detail request.
+      if (window.webkit?.messageHandlers?.desktopUpdates && location.hostname === "127.0.0.1" &&
+          ["19079", "19080"].includes(location.port) && /^#\/research\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(location.hash)) {
+        history.replaceState(null, "", "#/overview");
+      }
       var t = localStorage.getItem("lgk3-theme");
       document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
     })();
@@ -14,18 +20,18 @@
   <link rel="stylesheet" href="css/tokens.css?v=ef89d628f9">
   <link rel="stylesheet" href="css/base.css?v=rail-align-1">
   <link rel="stylesheet" href="css/components.css?v=field-focus-3">
-  <link rel="stylesheet" href="css/overview.css?v=focus-fill-1">
-  <link rel="stylesheet" href="css/feed.css?v=masonry-meta-1">
-  <link rel="stylesheet" href="css/posts.css?v=post-align-f4a4ef6-3">
-  <link rel="stylesheet" href="css/research.css?v=auto-transcript-1">
+  <link rel="stylesheet" href="css/overview.css?v=desktop-overview-30">
+  <link rel="stylesheet" href="css/feed.css?v=feed-3cac06">
+  <link rel="stylesheet" href="css/posts.css?v=desktop-player-30">
+  <link rel="stylesheet" href="css/research.css?v=reader-1226d2">
   <link rel="stylesheet" href="css/library.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/opinions.css">
   <link rel="stylesheet" href="css/ideas.css?v=detail-actions-1">
   <link rel="stylesheet" href="css/data.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/agent.css?v=sidebar-theme-1">
   <link rel="stylesheet" href="css/overlays.css?v=097a16ae09">
-  <link rel="stylesheet" href="css/immersive-player.css?v=5">
-  <link rel="stylesheet" href="css/iris.css?v=reader-kinds-4">
+  <link rel="stylesheet" href="css/immersive-player.css?v=stage-light-36">
+  <link rel="stylesheet" href="css/iris.css?v=detail-020">
   <link rel="stylesheet" href="css/scroll-overlay.css?v=b3">
   <link rel="stylesheet" href="css/reader-notes.css?v=focus-fill-1">
   <link rel="stylesheet" href="css/version-c.css?v=reader-motion-2">
@@ -141,39 +147,39 @@
 
   <script src="js/icons.js?v=rail-motion-1"></script>
   <script src="js/confirm-action.js?v=c1"></script>
-  <script src="js/data.js?v=75cdd0a1c9e2a595"></script>
-  <script src="js/online-player.js?v=4"></script>
+  <script src="js/data.js?v=feed-3cac06"></script>
+  <script src="js/online-player.js?v=desktop-player-30"></script>
   <script src="js/videoDownloads.js"></script>
-  <script src="js/ui.js?v=public-play-1"></script>
-  <script src="js/shell.js?v=desktop-release-notes-1"></script>
+  <script src="js/ui.js?v=feed-3cac06"></script>
+  <script src="js/shell.js?v=desktop-overview-30"></script>
   <script src="js/task-center.js?v=profile-drain-21"></script>
-  <script src="js/overview.js?v=e68738ea9905db74"></script>
-  <script src="js/feed.js?v=cca163b87aad54de"></script>
-  <script src="js/immersive-player.js?v=douyin-retry-1"></script>
-  <script src="js/research.js?v=douyin-retry-1"></script>
+  <script src="js/overview.js?v=desktop-overview-30"></script>
+  <script src="js/feed.js?v=feed-3cac06"></script>
+  <script src="js/immersive-player.js?v=stage-light-36"></script>
+  <script src="js/research.js?v=reader-1226d2"></script>
   <script type="module" src="js/iris-appearance.js?v=feab3d99a0"></script>
   <script src="js/iris-profile.js?v=e4ad1363f9"></script>
-  <script src="js/iris-chat.js?v=field-focus-3"></script>
+  <script src="js/iris-chat.js?v=detail-020"></script>
   <script src="js/iris.js?v=field-focus-3"></script>
-  <script src="js/work-ai.js?v=424e09b8fe631cdb"></script>
-  <script src="js/reading.js?v=reader-kinds-4-round3-post-2"></script>
+  <script src="js/work-ai.js?v=reader-1226d2"></script>
+  <script src="js/reading.js?v=feed-3cac06"></script>
   <script src="js/subscription-notices.js?v=article-cards-5"></script>
   <script src="js/article-cards.js?v=reader-motion-2"></script>
-  <script src="js/posts.js?v=d6ec3b4cdc4fe6c3"></script>
+  <script src="js/posts.js?v=desktop-player-30"></script>
   <script src="js/library.js?v=0ef7523e7d2dd5d2"></script>
   <script src="js/releases.js?v=desktop-release-notes-1"></script>
-  <script src="js/notes.js?v=desktop-update-1"></script>
+  <script src="js/notes.js?v=reader-d2-898ccd3564e0804a"></script>
   <script src="js/ideas.js?v=chiton-four-fixes-round4-detail89"></script>
   <script src="js/data-center.js"></script>
   <script src="js/agent.js?v=public-play-1"></script>
   <script src="js/video-settings.js"></script>
   <script src="js/settings.js?v=sidebar-theme-1"></script>
   <script src="js/overlays.js?v=auto-transcript-1"></script>
-  <script src="js/reader-motion.js?v=2"></script>
-  <script src="js/cloud-light.js?v=0888410460abe543"></script>
-  <link rel="stylesheet" href="css/profile.css"><script src="js/profile.js"></script>
-  <script src="js/cloud-account.js"></script>
-  <script src="js/app.js?v=local-components-3-post-3"></script>
+  <script src="js/reader-motion.js?v=stage-light-36"></script>
+  <script src="js/cloud-light.js?v=desktop-overview-30"></script>
+  <link rel="stylesheet" href="css/profile.css?v=sync-schedule"><script src="js/profile.js?v=sync-schedule"></script>
+  <script src="js/cloud-account.js?v=desktop-overview-30"></script>
+  <script src="js/app.js?v=feed-3cac06"></script>
   <script src="js/scroll-overlay.js?v=b3-verify-fix"></script>
 </body>
 </html>

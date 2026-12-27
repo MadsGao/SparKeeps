@@ -10,7 +10,7 @@ const Light = (() => {
     const owner=CloudAccount.profileId();
     return state && (!owner || owner===state.accountId) ? state.creators : null;
   }
-  async function refresh() {
+  async function refresh({overview = false, onImages} = {}) {
     const owner = CloudAccount.profileId();
     const profile = desktopProfile;
     const token = profile + ":" + (owner || "");
@@ -34,13 +34,20 @@ const Light = (() => {
       // A foreign response cannot invalidate a current account's cached roster.
       if (data.accountId && current && current!==data.accountId) return;
       if (!Array.isArray(data.creators) || !data.accountId) throw Error("账户或名单不可用");
-      await loadImages(data,active);
+      if (!overview) await loadImages(data,active);
       if (!active() || (CloudAccount.profileId() && CloudAccount.profileId()!==data.accountId)) return;
       if (queued || generation!==writes) data.review = state?.review;
       state=data;
+      if (overview) {
+        // The overview uses the local cover cache and can paint with placeholders.
+        // Cloud assets are optional and never gate the local snapshot.
+        loadImages(data, () => state === data && desktopProfile === profile, true)
+          .then(() => { if (state === data && route.name === "overview") onImages?.(); })
+          .catch(() => {});
+      }
     }).catch(e=>{
       if (!active()) return;
-      if (e instanceof TypeError && owner && state?.accountId===owner) return;
+      if ((e instanceof TypeError || e.status >= 500) && owner && state?.accountId===owner) return;
       if (e.status===401 || e.status===409 || (CloudAccount.profileId() && CloudAccount.profileId()!==state?.accountId)) clearImages();
       state=null;
     }).finally(()=>{
@@ -54,10 +61,14 @@ const Light = (() => {
     if (!Object.keys(m).length) return row;
     const local=value=>typeof value==='string' && /^\/(?![\/\\])/.test(value) ? value : null;
     return {...row,kind:m.contentKind??row.kind,is_article:m.contentKind==='article'||row.is_article,
-      tags:m.tags??row.tags, cover:local(row.cover)||image(m.cover), author_avatar:local(row.author_avatar)||image(m.authorAvatar),
+      cover:local(row.cover)||image(m.cover), author_avatar:local(row.author_avatar)||image(m.authorAvatar),
       platform:m.platform??row.platform, author:m.author??row.author,
-      url:link(m.url)?m.url:"", discovered:m.createdAt??row.discovered, published:m.publishedAt??row.published, saved_at:m.savedAt??row.saved_at,
+      url:publicLink(m.url) || row.url, discovered:m.createdAt??row.discovered, published:m.publishedAt??row.published, saved_at:m.savedAt??row.saved_at,
       light:m, summary:m.summary??row.summary};
+  }
+  function overviewWork(row) {
+    const m = meta("saved:" + row.id);
+    return {...row, saved_at: m.savedAt ?? row.saved_at, author: m.author ?? row.author, platform: m.platform ?? row.platform};
   }
   function idea(row) {
     const m = {...meta('ideas:'+row.id),...meta('link:'+row.id)};
@@ -113,14 +124,14 @@ const Light = (() => {
     }
     if (order.length) await save({day,order,index});
   }
-  function link(raw) {
+  function publicLink(raw) {
     try {
-      const u=new URL(raw);
-      if (u.protocol==='https:' && !u.username && !u.password && !u.search && !u.hash && u.hostname.includes('.') &&
-          !u.port && !/(^|\.)(localhost|local|internal|lan|home|invalid|test|onion)$|^[\d.]+$/i.test(u.hostname))
-        return '<a target="_blank" rel="noreferrer noopener" href="'+esc(u.href)+'">查看原文 ↗</a>';
+      const u = new URL(raw);
+      if (u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash &&
+          !u.port && u.hostname.includes(".") &&
+          !/(^|\.)(localhost|local|internal|lan|home|invalid|test|onion)$|^[\d.]+$/i.test(u.hostname)) return u.href;
     } catch {}
-    return '';
+    return "";
   }
   function detail(f) {
     const m=meta('saved:'+f.id);
@@ -131,7 +142,7 @@ const Light = (() => {
       catch { summary=''; }
     }
     const section=(name,body)=>body?'<details><summary>'+name+'</summary>'+body+'</details>':'';
-    return '<section class="light-read">'+esc((m.tags||[]).map(t=>'#'+t).join(' '))+
+    return '<section class="light-read">'+
       (summary?'<p>'+esc(summary)+'</p>':'')+section('AI 整理',esc(m.polished||''))+
       section('原文转写',esc(m.transcript||''))+section('时间轴',lines)+'</section>';
   }
@@ -147,7 +158,7 @@ const Light = (() => {
   function image(digest) {
     return imageOwner && imageOwner===CloudAccount.profileId() ? images.get(digest) : undefined;
   }
-  async function loadImages(data,active) {
+  async function loadImages(data,active,overview = false) {
     const owner=data.accountId;
     if (owner!==imageOwner) clearImages();
     imageOwner=owner;
@@ -164,8 +175,10 @@ const Light = (() => {
       for (const row of data.feeds) {
         add(row.cover,subscriptions); add(row.authorAvatar,subscriptions);
       }
-      for (const row of Object.values(data.meta)) {
-        add(row.cover,!subscriptions); add(row.authorAvatar,!subscriptions);
+      const recent = overview ? new Set(D.recent.map(row => "saved:" + row.id)) : null;
+      for (const [key,row] of Object.entries(data.meta)) {
+        const needed = !subscriptions && (!recent || recent.has(key));
+        add(row.cover,needed); add(row.authorAvatar,needed);
       }
     }
     for (const [d,url] of images) if(!wanted.has(d)) {
@@ -196,31 +209,6 @@ const Light = (() => {
     if (!state?.accountId || state.accountId!==CloudAccount.profileId()) return;
     missing.clear();
     await refresh();
-  }
-  async function checkSubscriptions() {
-    const view=document.querySelector('.light-sub');
-    if (!view || changing.size || document.hidden || document.querySelector('dialog[open],#overlay.on')) return;
-    const owner=CloudAccount.profileId(), id=subscriptionFilter;
-    if (!owner || owner!==state?.accountId) return;
-
-    await refresh();
-    if (!view.isConnected || changing.size || owner!==state?.accountId || owner!==CloudAccount.profileId() ||
-        document.querySelector('dialog[open],#overlay.on') || getSelection()?.toString()) return;
-    const next=subscriptions(id);
-    const template=document.createElement('template');
-    template.innerHTML=next;
-    const replacement=template.content.firstElementChild;
-    if (view.isEqualNode(replacement)) return;
-    const focus=document.activeElement;
-    const focused=view.contains(focus);
-    const top=view.querySelector('nav').scrollTop;
-    view.replaceWith(replacement);
-    replacement.querySelector('nav').scrollTop=top;
-    if(focused) {
-      const match=[...replacement.querySelectorAll('a,button')].find(el=>
-        focus.href ? el.href===focus.href : el.dataset.id===focus.dataset.id && !!el.closest('nav')===!!focus.closest('nav'));
-      match?.focus({preventScroll:true});
-    }
   }
   function pauseButton(c,local=false) {
     if (!local && (state.creatorPauseSupported!==true || typeof c.paused!=='boolean' || !c.revision)) return '';
@@ -257,52 +245,109 @@ const Light = (() => {
         b.textContent=next?'恢复更新':'暂停更新';
         b.setAttribute('aria-label',updated.name+'，'+b.textContent);
       });
-      const note=document.querySelector('.light-sub [role=status]');
-      if(note?.dataset.id===id) note.textContent=notice(updated);
       toast(next?'已暂停更新，历史动态已保留':'已恢复更新，全局抓取设置不变');
     } catch { toast('未能确认更新状态，请重新核对博主资料。'); }
     finally { changing.delete(id); controls().forEach(b=>b.removeAttribute('aria-disabled')); }
   }
-  const notice=c=>typeof c.paused!=='boolean'?'已订阅':c.paused?'已暂停更新，历史动态仍可查看':'已订阅，更新遵循全局抓取设置';
-  async function feedAction(button,action){
-    const owner=CloudAccount.profileId(),row=state?.feeds.find(f=>f.id===button.dataset.id);
-    if(!owner||owner!==state.accountId||!row||button.disabled)return;
-    button.disabled=true;
-    try{
-      await request('/cloud/light/feeds/'+encodeURIComponent(row.id)+'/action','POST',
-        {accountId:owner,revision:row.revision,action,favorite:!row.favorite});
-      if(owner!==CloudAccount.profileId())return;
-      if(action==='bookmark'){
-        row.favorite=!row.favorite;
-        button.textContent=row.favorite?'取消书签':'添加书签';
-        button.setAttribute('aria-pressed',String(row.favorite));
-      }else{row.member=true;button.remove();toast('已收录')}
-    }catch(e){toast(e.message||'请刷新后再试')}
-    finally{button.disabled=false}
+  function creators() {
+    if (!cloudMode()) return [];
+    return (roster() || []).map(c => ({
+      ...c, platform: c.platform === "xiaohongshu" ? "xhs" : c.platform,
+      url: publicLink(c.url), bio: c.publicDescription, avatar: image(c.avatar) || publicLink(c.publicAvatar),
+    }));
   }
-  function subscriptions(id) {
-    const current=roster();
-    if (!current?.length) return '<div class="subscriptions light-sub"><section role="status">'+
-      (current ? '还没有订阅博主。' : '暂时无法读取订阅名单，请稍后刷新。')+
-      '</section><nav aria-label="订阅名单"></nav></div>';
-    const creators=current, list=state.feeds.filter(x=>!id||x.creatorId===id)
-      .sort((a,b)=>(b.publishedAt||b.createdAt||0)-(a.publishedAt||a.createdAt||0));
-    const byId=new Map(creators.map(c=>[c.id,c])), selected=byId.get(id);
-    const face=(c,source)=>avatar({name:c.name,hue:210,avatar:image(source)||image(c.avatar)||c.publicAvatar},true);
-    const heading=selected?'<header class="light-person">'+face(selected)+'<div><h2>'+esc(selected.name)+
-      '</h2><small role="status" data-id="'+esc(id)+'">'+notice(selected)+'</small>'+(selected.publicDescription?'<p>'+esc(selected.publicDescription)+'</p>':'')+'</div>'+pauseButton(selected)+'</header>':'';
-    const nav=creators.map(c=>'<div class="light-person"><a aria-current="'+(c.id===id)+'" href="#/creators/'+encodeURIComponent(c.id)+'">'+face(c)+
-      '<span>'+esc(c.name)+'<small>'+esc(PLATFORM[c.platform]||c.platform)+'</small></span></a>'+pauseButton(c)+'</div>').join('');
-    const rows=list.map(row=>{
-      const c=byId.get(row.creatorId)||{name:row.author||''}, cover=image(row.cover);
-      return '<article>'+(cover?'<img class="light-thumb" src="'+cover+'" alt="" loading="lazy" onerror="this.remove()">':'')+
-        '<small>'+face(c,row.authorAvatar)+esc(row.author||c.name)+' · '+esc(dateText(row.publishedAt||row.createdAt))+'</small><h3>'+
-        esc(row.title)+'</h3><p>'+esc(row.summary||'')+'</p>'+link(row.url)+
-        `<button type="button" class="btn sm" data-id="${esc(row.id)}" aria-pressed="${!!row.favorite}" onclick="Light.feedAction(this,'bookmark')">${row.favorite?'取消书签':'添加书签'}</button>`+
-        (row.member?'':`<button type="button" class="btn sm" data-id="${esc(row.id)}" onclick="Light.feedAction(this,'add')">收录</button>`)+'</article>';
-    }).join('');
-    return '<div class="subscriptions light-sub"><section>'+heading+(rows||'暂无订阅内容')+
-      '</section><nav aria-label="订阅名单"><a aria-current="'+(!id)+'" href="#/creators">全部动态</a>'+nav+'</nav></div>';
+
+  function feedEntry(id, creator) {
+    if (!id.startsWith("cloud-feed-") || !cloudMode() || !roster()) return null;
+    const row = state.feeds.find(entry => "cloud-feed-" + encodeURIComponent(state.accountId) + "-" + entry.id === id);
+    return row ? normalizeFeed(row, creator || creators().find(c => c.id === row.creatorId)) : null;
   }
-  return {get cloudMode(){return cloudMode()},get creatorCount(){return roster()?.length ?? "—"},feedAction,retryImages,get missingImages(){return missing.size},checkSubscriptions,pauseButton,toggle,clearImages,accountImage:()=>image(state?.accountAvatar),refresh,work,idea,previous,key,save,restore,detail,subscriptions,get data(){return state}};
+
+  function normalizeFeed(row, creator) {
+    const id = "cloud-feed-" + encodeURIComponent(state.accountId) + "-" + row.id;
+    const url = publicLink(row.url);
+    const platform = creator?.platform || "";
+    const playable = window.onlinePlayer.describe({platform, url});
+    const cover = image(row.cover);
+    const kind = row.contentKind === "video" || playable ? "video" :
+      row.contentKind === "image" && cover ? "image" : "text";
+    const copy = row.summary || "";
+    return normalize({
+      id, cloudFeedId: row.id, creator_id: row.creatorId, platform, url, kind, cover,
+      title: row.title || "未命名动态", author: row.author || creator?.name || "",
+      author_avatar: image(row.authorAvatar) || creator?.avatar,
+      body: copy, description: copy, post_body: copy, post_description: copy,
+      published: row.publishedAt, discovered: row.createdAt, favorite: Boolean(row.favorite),
+      images: kind === "image" ? [cover] : [],
+      reading: {version: 0, percent: 0},
+    });
+  }
+
+  function subscriptionRows(id) {
+    const snapshot = state;
+    if (!snapshot || !roster()) return [];
+    const creatorById = new Map(creators().map(c => [c.id, c]));
+    const rows = snapshot.feeds.filter(row => !id || row.creatorId === id)
+      .sort((a,b) => (b.publishedAt || b.createdAt || 0) - (a.publishedAt || a.createdAt || 0));
+    const selected = rows.map(row => {
+      const creator = creatorById.get(row.creatorId);
+      const projected = normalizeFeed(row, creator);
+      if (!row.contentId) return projected;
+      const stored = D.contents.find(work => work.id === row.contentId);
+      // The bridge supplies the actual content ID. Cards can use light fields while
+      // the shared reader and player load the full record through /contents.
+      return normalize({...projected, ...stored, id: row.contentId,
+        cloudFeedId: row.id, creator_id: row.creatorId, favorite: Boolean(row.favorite),
+        cloudMember: true, platform: stored?.platform && stored.platform !== "cloud" ? stored.platform : projected.platform,
+        kind: !stored || stored.platform === "cloud" ? projected.kind : stored.kind,
+        cover: stored?.cover || projected.cover, url: stored?.url || projected.url});
+    });
+    return [...new Map(selected.map(row => [row.id, row])).values()];
+  }
+
+  const writingFeeds = new Set();
+  async function feedAction(work, action, button) {
+    const owner = CloudAccount.profileId();
+    const row = state?.feeds.find(f => f.id === work.cloudFeedId);
+    if (!cloudMode() || !owner || owner !== state?.accountId || !row ||
+        writingFeeds.has(row.id) || (action === "add" && row.member)) return;
+    const profile = desktopProfile;
+    const current = () => cloudMode() && desktopProfile === profile && CloudAccount.profileId() === owner;
+    writingFeeds.add(row.id);
+    if (button) button.disabled = true;
+    try {
+      await request("/cloud/light/feeds/" + encodeURIComponent(row.id) + "/action", "POST",
+        {accountId: owner, revision: row.revision, action, favorite: !row.favorite});
+      if (!current()) return;
+      if (reading) await reading;
+      await refresh();
+      if (!current()) return;
+      if (action === "add" && route.name === "research" && route.arg === work.id) {
+        const saved = state?.feeds.find(f => f.id === row.id)?.contentId;
+        if (saved) {
+          const next = researchHref(encodeURIComponent(saved), "creators");
+          researchQueue = researchQueue.map(id => id === work.id ? saved : id);
+          if (returnPosition?.id === work.id) Object.assign(returnPosition, {
+            id: saved, href: next, selector: '[data-feed-id="' + CSS.escape(saved) + '"]',
+          });
+          location.replace(next);
+        }
+      } else if (route.name === "creators") {
+        await refreshPage();
+      } else {
+        await refreshResearchDocument();
+      }
+      toast(action === "add" ? "已收录" : row.favorite ? "已取消书签" : "已添加书签");
+    } catch (e) {
+      toast(e.message || "请刷新后再试");
+    } finally {
+      writingFeeds.delete(row.id);
+      if (button) button.disabled = false;
+    }
+  }
+
+  return {overviewWork, get cloudMode(){return cloudMode()},get creatorCount(){return roster()?.length ?? "—"},
+    creators, feedEntry, subscriptionRows, feedAction, retryImages, get missingImages(){return missing.size},
+    pauseButton,toggle,clearImages,accountImage:()=>image(state?.accountAvatar),
+    refresh,work,idea,previous,key,save,restore,detail,get data(){return state}};
 })();

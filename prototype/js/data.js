@@ -13,7 +13,7 @@ function readerDetail(id) {
   return { ...work, kind: "xpost", commentary: true, title: "", body: work.article.intro, images: [], cover: null,
     description: "", article: null, is_article: false };
 }
-const item = (id) => readerDetail(id) || [...D.feed, ...D.history, ...(D.pendingSearch?.rows || []), ...D.contents, ...D.favoriteWorks, ...subscriptionState(subscriptionFilter).rows].find((entry) => entry.id === id);
+const item = (id) => readerDetail(id) || (route.name === "creators" && subscriptionState(subscriptionFilter).rows.find(entry => entry.id === id)) || [...D.feed, ...D.history, ...(D.pendingSearch?.rows || []), ...D.contents, ...D.favoriteWorks, ...subscriptionState(subscriptionFilter).rows].find((entry) => entry.id === id);
 const ideasOf = (fid) => D.ideas.filter((entry) => entry.from === fid);
 const dateText = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString("zh-CN") : "";
 function feedTime(seconds) {
@@ -46,9 +46,16 @@ async function request(path, method = "GET", body, options = {}) {
   });
   if (response.ok) return response.json();
   const result = await response.json().catch(() => null);
-  if (result?.code === "PROFILE_CHANGED") location.reload();
+  if (result?.code === "PROFILE_CHANGED") {
+    const panel = $("#view");
+    if (panel) { panel.inert = true; panel.style.visibility = "hidden"; }
+    overviewLoad?.cancel();
+    ++libraryRevision;
+    location.reload();
+  }
   const error = new Error(typeof result?.detail === "string" ? result.detail : "请检查输入内容。");
   error.status = response.status;
+  error.code = result?.code;
   throw error;
 }
 async function run(action) {
@@ -56,13 +63,39 @@ async function run(action) {
   catch (error) { toast(error.message); }
 }
 function noteCaption(value) {
-  const topics = new Set();
-  const text = (value || "").replace(/[#＃]([^#＃\n]+?)\[话题\][#＃]/g, (_, topic) => {
-    topics.add(topic.trim());
-    return "";
-  }).trim();
-  return { text, topics: [...topics] };
+  // The capture layer handles suffixes. Inline markers belong to the author.
+  return { text: value || "", topics: [] };
 }
+function videoCaption(f, includeTitle = false) {
+  // The list endpoints alias the original fields. Subscription-only cloud rows
+  // can project a summary into those slots, so they have no verified caption.
+  const original = f.cloudFeedId ? D.contents.find(row => row.id === f.id) : f;
+  // Generic text/body also carries transcripts and OCR, including legacy
+  // imports that start with the exact title. Never infer a caption from it.
+  if (!original) return "";
+  const description = original.description?.trim() || original.post_description?.trim() || "";
+  const compact = value => value.replace(/\s+/gu, "");
+  const derived = [original.light?.summary, original.light?.transcript, original.light?.polished];
+  const knownDerived = text => derived.some(value => typeof value === "string" && compact(value) === compact(text));
+  const verified = description && !original.description_is_summary &&
+    (!original.web_delivery || original.description_is_summary === false) && !knownDerived(description);
+  // Some captures store the entire author caption as the title. Recover only
+  // what the heading shortened, never the suffix of the shared text slot.
+  const full = original.title?.trim() || "";
+  const heading = workTitle(f.title, true);
+  if (!verified) {
+    if (includeTitle || full !== f.title.trim() || !heading || full === heading || knownDerived(full)) return "";
+    if (full.startsWith(heading)) return full.slice(heading.length).replace(/^[\s|｜]+/u, "");
+    // An ellipsis can cut a word. Keep the complete source line readable.
+    return heading.endsWith("…") && compact(full).startsWith(compact(heading.slice(0, -1))) ? full : "";
+  }
+  const caption = description;
+  if (includeTitle) return caption;
+  return heading && caption.startsWith(heading)
+    ? caption.slice(heading.length).replace(/^[\s|｜]+/u, "")
+    : caption;
+}
+
 function normalize(entry) {
   entry=Light.work(entry);
   D.authors[entry.id] = { pf: PLATFORM[entry.platform], name: entry.author, hue: 210, avatar: entry.author_avatar };
@@ -72,10 +105,10 @@ function normalize(entry) {
     D.shared[entry.id] = entry.sources?.some((source) => source.agent_id) ? "由外部 Agent 投递" : "主动分享";
   }
   const originalBrief = (entry.is_article && entry.description) || entry.brief?.body || entry.description || entry.summary || entry.body || "";
-  const note = entry.platform === "xhs" && entry.kind === "image";
-  const brief = note ? noteCaption(originalBrief).text : originalBrief;
-  const noteTopics = note ? noteCaption(entry.body || entry.summary || originalBrief).topics : [];
-  return { ...entry, kind: entry.is_article ? "article" : entry.platform === "x" && ["text", "image"].includes(entry.kind) ? "xpost" : entry.kind, c: entry.id, ago: feedTime(entry.discovered), tags: entry.light?.tags || [], noteTopics, brief,
+  const brief = entry.is_article ? originalBrief : entry.kind === "video" ? videoCaption(entry, true) :
+    (entry.description || entry.post_description || entry.body || entry.post_body || "");
+  const noteTopics = [];
+  return { ...entry, kind: entry.is_article ? "article" : entry.platform === "x" && ["text", "image"].includes(entry.kind) ? "xpost" : entry.kind, c: entry.id, ago: feedTime(entry.discovered), tags: entry.tags || [], noteTopics, brief,
     summary: typeof ai.summary === "string" ? ai.summary : brief, points: ai.points || [], topics: ai.topics || [],
     briefModel: entry.brief?.model || null, briefLevel: entry.brief?.level || entry.level || null,
     images: entry.images || [], imageCount: entry.image_count ?? entry.images?.length ?? 0, state: entry.jobs?.some((job) => job.state === "failed") ? "fail" : "",
@@ -83,9 +116,26 @@ function normalize(entry) {
 }
 async function loadDetail(id, signal) {
   if (!id) return;
+  if (id.startsWith("cloud-feed-")) {
+    await Light.refresh();
+    if (signal?.aborted) return;
+    const feed = Light.feedEntry(id);
+    if (!feed) throw Object.assign(new Error("动态已移除"), {status: 404});
+    return D.details[id] = feed;
+  }
   const entry = await request("/contents/" + id, "GET", undefined, { signal });
   if (signal?.aborted) return;
-  const detail = normalize(entry);
+  const post = Light.cloudMode && researchFrom() === "creators" &&
+    subscriptionState(subscriptionFilter).rows.find(row => row.id === id && row.cloudMember);
+  const detail = normalize(post ? {
+    ...entry, cloudFeedId: post.cloudFeedId, cloudMember: true,
+    platform: entry.platform === "cloud" ? post.platform : entry.platform,
+    kind: entry.platform === "cloud" ? post.kind : entry.kind,
+    external_id: entry.platform === "cloud" ? null : entry.external_id,
+    url: entry.url || post.url, cover: entry.cover || post.cover,
+    images: entry.images?.length ? entry.images : post.images,
+    author: entry.author || post.author, author_avatar: entry.author_avatar || post.author_avatar,
+  } : entry);
   const previous = D.details[id]?.reading;
   if (previous?.version > detail.reading.version) detail.reading = previous;
   else if (previous?.version === detail.reading.version) {
@@ -108,11 +158,11 @@ function filteredFeedPath() {
   if (route.name === "today" && feedState.history) return feedRequestPath(feedState.historyView, feedState.query);
   return route.name === "today" || (route.name === "research" && researchFrom() === "today") ? pendingSearchPath() : "";
 }
-async function loadFilteredFeed() {
+async function loadFilteredFeed(current = () => true) {
   const path = filteredFeedPath();
   if (!path) return;
   const entries = await request(path);
-  if (path !== filteredFeedPath()) return;
+  if (!current() || path !== filteredFeedPath()) return;
   const rows = entries.map(normalize);
   if (route.name === "today" && feedState.history) D.history = rows;
   else D.pendingSearch = { path, rows };
@@ -120,54 +170,143 @@ async function loadFilteredFeed() {
 let libraryRevision = 0;
 let ideaRevision = 0;
 const deletingHighlights = new Set();
-let overviewStatus="loading";
+let overviewStatus = "loading";
+let overviewLoad;
+let overviewSaved = [];
+let overviewCreators = 0;
+
+function loadOverview() {
+  if (overviewLoad) return overviewLoad;
+  const profile = desktopProfile;
+  const routeEntry = route;
+  const current = () => route === routeEntry && desktopProfile === profile;
+  const controller = new AbortController();
+  const visible = () => current() && !controller.signal.aborted;
+  const timer = setTimeout(() => {
+    if (visible() && overviewStatus === "loading") showOverviewSkeleton();
+  }, 180);
+  let reapply;
+  const light = Light.refresh({overview: true, onImages: () => reapply?.()});
+  request("/agents").then(state => {
+    if (!visible()) return;
+    D.approvals = state.approvals.filter(row => row.state === "pending");
+    updateRailApprovals();
+  }).catch(() => {});
+
+  const promise = (async () => {
+    try {
+      let data, revision;
+      do {
+        revision = ideaRevision;
+        data = await request("/overview/library", "GET", undefined, {signal: controller.signal});
+      } while (visible() && revision !== ideaRevision);
+      if (!visible()) return;
+      const apply = () => {
+        D.recent = data.recent.map(normalize);
+        const recent = new Map(D.recent.map(row => [row.id, row]));
+        overviewSaved = data.saved.map(row => recent.get(row.id) || Light.overviewWork(row));
+        D.ideas = data.ideas.filter(row => !deletingHighlights.has(row.id)).map(normalizeIdea);
+        overviewCreators = data.creatorCount;
+        overviewStatus = "ready";
+        const stamp = JSON.stringify([homeDate(new Date()), overviewSaved, D.ideas, overviewCreators,
+          Light.creatorCount, Light.data?.review, Light.data?.reviewIds]);
+        if (home.dataStamp !== stamp || home.pendingSections || !$(".page.ov[data-state=ready]")) {
+          home.dataStamp = stamp;
+          paintOverview();
+        } else {
+          const status = $("#ov-status");
+          if (status?.textContent) status.textContent = "";
+        }
+      };
+      apply();
+      reapply = () => {
+        if (visible() && revision === ideaRevision && overviewLoad?.id === promise) apply();
+      };
+      light.then(reapply);
+    } catch (error) {
+      if (!visible()) return;
+      if (overviewStatus === "ready") {
+        const status = $("#ov-status");
+        if (status) status.textContent = "暂时无法更新概览，稍后会自动重试。";
+      } else {
+        overviewStatus = "error";
+        paintOverview();
+      }
+    } finally {
+      clearTimeout(timer);
+      if (overviewLoad?.id === promise) overviewLoad.running = false;
+    }
+  })();
+  overviewLoad = {id: promise, running: true, cancel: () => controller.abort()};
+  return overviewLoad;
+}
+async function retryOverview() {
+  if (overviewLoad?.running) return;
+  overviewStatus = "loading";
+  paintOverview();
+  $("#view")?.focus({preventScroll: true});
+  return refreshOverview();
+}
+function refreshOverview(force = false) {
+  if (overviewLoad?.running && !force) return overviewLoad.id;
+  overviewLoad?.cancel();
+  overviewLoad = null;
+  return loadOverview().id;
+}
 async function loadLibrary() {
   const revision = ++libraryRevision;
+  const profile = desktopProfile;
+  const current = () => revision === libraryRevision && profile === desktopProfile;
+  const initial = route.name === "today" && feedPhase !== "ready";
+  if (initial) showFeedPhase("loading");
+  try {
+    if (!await readLibrary(current)) return false;
+  } catch (error) {
+    if (!current()) return false;
+    if (!initial) throw error;
+    showFeedPhase("error");
+    return false;
+  }
+  if (!current()) return false;
+  if (initial) {
+    showFeedPhase("ready");
+    return false; // Only the result stage changed. Keep the toolbar and focus.
+  }
+  feedPhase = "ready";
+  return true;
+}
+
+async function readLibrary(current) {
   const selection = route.name === "today" && !feedState.history ? feedList()[feedState.idx]?.id : null;
   let snapshot = ideaRevision;
-  const overview = route.name === "overview";
-  const light = Light.refresh();
-  const [feed, contents, initialIdeas, creators, counts, recent, favoriteWorks, tags] = await Promise.all([
+  const [feed, contents, initialIdeas, creators, counts, favoriteWorks, tags] = await Promise.all([
     request("/contents?view=today&source=manual"), request("/contents"), request("/ideas"), request("/creators"),
-    request("/reading/counts"), route.name === "overview" ? loadSavedWorks("saved") : null,
+    request("/reading/counts"),
     route.name === "favorites" || (route.name === "research" && researchFrom() === "favorites") ? loadSavedWorks() : null,
-    request("/idea-tags"), loadFilteredFeed(), overview ? null : light,
-  ]).catch(error=>{
-    if (revision===libraryRevision && route.name==="overview") {
-      overviewStatus="error";
-      render(false);
-    }
-    throw error;
-  });
+    request("/idea-tags"), loadFilteredFeed(current), Light.refresh(),
+  ]);
   // A highlight can change while other route requests are still loading.
   let ideas = initialIdeas;
-  while (revision === libraryRevision && snapshot !== ideaRevision) {
+  while (current() && snapshot !== ideaRevision) {
     snapshot = ideaRevision;
     ideas = await request("/ideas");
   }
-  if (revision !== libraryRevision) return;
-  const apply = () => {
-    for (const tag of tags) D.ideaTags.add(tag);
-    D.readingCounts = counts;
-    if (recent) overviewStatus="ready";
-    if (recent) D.recent = [...new Map(recent.map(row => [row.id, normalize(row)])).values()];
-    D.feed = feed.map(normalize);
-    if (selection) {
-      const index = feedList().findIndex((entry) => entry.id === selection);
-      if (index >= 0) feedState.idx = index;
-    }
-    D.contents = contents.map(normalize);
-    if (favoriteWorks) D.favoriteWorks = favoriteWorks.map(normalize);
-    D.creators = creators;
-    D.ideas = ideas.filter(row => !deletingHighlights.has(row.id)).map(normalizeIdea);
-  };
-  apply();
-  if (overview) light.then(() => {
-    if (revision !== libraryRevision || snapshot !== ideaRevision || route.name !== "overview") return;
-    apply();
-    render(false);
-  });
+  if (!current()) return false;
+  if (route.name === "overview") return;
+  for (const tag of tags) D.ideaTags.add(tag);
+  D.readingCounts = counts;
+  D.feed = feed.map(normalize);
+  if (selection) {
+    const index = feedList().findIndex(entry => entry.id === selection);
+    if (index >= 0) feedState.idx = index;
+  }
+  D.contents = contents.map(normalize);
+  if (favoriteWorks) D.favoriteWorks = favoriteWorks.map(normalize);
+  D.creators = creators;
+  D.ideas = ideas.filter(row => !deletingHighlights.has(row.id)).map(normalizeIdea);
+  return true;
 }
+
 function normalizeIdea(entry) {
   entry=Light.idea(entry);
   const date = new Date(entry.created * 1000);
@@ -236,13 +375,19 @@ async function changeRouteData() {
   if (route.name === "creators") {
     const key = route.arg || "";
     await Light.refresh();
-    if (Light.cloudMode) return;
+    if (Light.cloudMode) {
+      const rows = Light.subscriptionRows(key);
+      if (rows && route.name === "creators" && (route.arg || "") === key) {
+        Object.assign(subscriptionState(key), {rows, snapshot: 0, more: false});
+      }
+      return;
+    }
     await refreshSubscriptionData(key);
     if (route.name !== "creators" || key !== subscriptionFilter) return;
     await Promise.all(subscriptionState(key).rows.filter(row => openPostNotes.has(row.id)).map(row => loadPostNotes(row.id)));
   }
-  if (["overview", "today", "ideas", "favorites"].includes(route.name)) await loadLibrary();
-  if (["overview", "agent"].includes(route.name)) await loadAgent();
+  if (["today", "ideas", "favorites"].includes(route.name)) return loadLibrary();
+  if (route.name === "agent") await loadAgent();
   if (route.name === "settings") await loadSettings();
   if (route.name === "data") {
     const range = dcRange;
@@ -251,20 +396,20 @@ async function changeRouteData() {
   }
 }
 function liveView() {
-  if (route.name === "overview") return JSON.stringify([overviewStatus,D.recent.map(({id,saved_at,title,cover}) => [id,saved_at,title,cover]), D.ideas, D.creators.length, D.approvals.length, Light.creatorCount, Light.data?.review, Light.data?.reviewIds]);
   if (route.name === "agent") return JSON.stringify([D.agents, D.approvals, D.runs]);
   if (route.name === "today") return JSON.stringify([todayFeed(), D.readingCounts, D.creators, Light.creatorCount]);
   return "";
 }
 async function refreshPage(force = true, beforeRender) {
+  if (route.name === "overview") return refreshOverview(force);
   const previous = route.name + route.arg;
   const before = force ? "" : liveView();
   const retryFocused = document.activeElement.id === "research-retry";
   if (route.name === "research") {
     if (!await loadResearchRoute(route.arg)) return;
-  } else await changeRouteData();
+  } else if (await changeRouteData() === false) return false;
   if (readerMotion?.done) await readerMotion.done;
-  if (previous !== route.name + route.arg || (!force && before === liveView() && !(route.name === "overview" && home.today !== homeDate(new Date())))) return;
+  if (previous !== route.name + route.arg || (!force && before === liveView())) return;
   if (route.name === "today" && feedChangingView && !beforeRender) return;
   if (beforeRender && !(await beforeRender())) return;
   if (previous !== route.name + route.arg) return;
@@ -322,6 +467,7 @@ async function contentAction(id, action, button) {
   await run(async () => {
     const f = item(id);
     if (action === "favorite") {
+      if (f?.cloudFeedId) return Light.feedAction(f, "bookmark", button);
       if (button?.disabled) return;
       if (button) button.disabled = true;
       try {

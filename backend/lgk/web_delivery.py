@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from cloud.desktop_sync import Desktop, Rejected, light, asset_source
+from cloud.desktop_sync import Desktop, Rejected, light, asset_source, schedule
 from cloud.desktop_sync.codec import encode_asset
 from . import db, jobs, library, delivery_guard
 from .delivery_urls import canonical
@@ -89,6 +89,39 @@ def progress(conn,cid):
     return 'done'
 
 
+def delivery_source(client, profile, identity, url):
+    # The claim contains an ID and a URL, but no revision or object body.
+    # Read from the shared cursor and project only the claimed source. Leave
+    # the cursor untouched so the next library sync still sees every change.
+    source = client.rows.get(client.ids.get(identity))
+    if source and source["local"] and source["local"].get("url") == url:
+        return source
+    after, remote = client.cursor, None
+    while True:
+        page = profile.api.pull(epoch=client.epoch, after=after, limit=100)
+        changes = page["changes"]
+        end = changes[-1]["seq"] if changes else after
+        if page["epoch"] != client.epoch or page["next"] != end or page["hasMore"] and int(end) <= int(after):
+            raise ValueError("invalid delivery source page")
+        for change in changes:
+            if change["id"] == identity and change["lib"] == client.lib:
+                remote = change
+        if not page["hasMore"]:
+            break
+        after = end
+    if not remote or remote["kind"] != "item" or (remote["body"] or {}).get("url") != url:
+        return None
+    with client.db:
+        if source is None:
+            source = client.new("post:" + db.uid(), "item", identity)
+        if int(remote["rev"]) > int(source["rev"]):
+            source["remote"] = remote
+            client.reconcile(source)
+    if source["local"] and not source["error"] and source["local"].get("url") == url:
+        return source
+    return None
+
+
 def poll(profile):
     from . import cloud_host as host
     with host.lock, closing(profile.open()) as conn:
@@ -106,10 +139,8 @@ def poll(profile):
             nonlocal client
             x,lease,cid = r['id'],r['lease'],r['cid']
             if not cid:
-                host.sync()
-                client.load()
-                source = client.rows.get(client.ids.get(x))
-                if not source or not source['local'] or source['local'].get('url')!=r['url']:
+                source = delivery_source(client, profile, x, r['url'])
+                if not source:
                     return
                 cid = source['key'][5:]
                 call('begin',id=x,lease=lease)
@@ -138,12 +169,6 @@ def poll(profile):
                 lease=call('resume',id=x,lease=lease)['lease']
                 with conn:
                     conn.execute("UPDATE web_delivery SET lease=?,reported=? WHERE id=?",(lease,time.time(),x))
-            if phase=='done':
-                pending=host.sync()['pending']
-                if pending:
-                    obj=conn.execute("SELECT data FROM sync_objects WHERE key=?",('post:'+cid,)).fetchone()
-                    if not obj or json.loads(obj[0]).get('error') or any(x in str(k) or cid in str(k) for k in pending):
-                        phase='waiting'
             call('report',id=x,lease=lease,phase=phase)
             with conn:
                 conn.execute("UPDATE web_delivery SET phase=?,reported=? WHERE id=?", (phase,time.time(),x))
@@ -162,7 +187,17 @@ def poll(profile):
                         conn.execute("DELETE FROM web_delivery WHERE id=? AND cid IS NULL",(row['id'],))
                 if str(err)!='conflict':
                     raise
-        claim=call('take')
+        epoch = client.epoch
+    # Waiting for a new claim is safe outside the local lock. A stale claim
+    # must not create a receipt after an account change or epoch reset.
+    claim = call('take')
+    with host.lock, closing(profile.open()) as conn:
+        if profile is not host.active:
+            return
+        client = Desktop(conn,profile.account,profile.library)
+        if client.epoch != epoch:
+            return
+        schedule.connected(conn)
         if claim:
             with conn:
                 conn.execute("""INSERT INTO web_delivery(id,epoch,url,lease,phase) VALUES(?,?,?,?,'claimed')
@@ -209,8 +244,8 @@ def restore_sources(client, profile):
                 (url or '').startswith(('https://www.bilibili.com/video/','https://youtu.be/','https://www.douyin.com/video/'))) else None
             conn.execute("""INSERT OR IGNORE INTO sources VALUES(?,?,'share',NULL,NULL,?)""",
                          ('web:'+identity,cid,meta.get('savedAt') or created))
-            conn.execute("""UPDATE contents SET kind=coalesce(?,kind),description=coalesce(?,description)
-                            WHERE id=? AND kind IN ('text','video')""",(kind,meta.get('summary'),cid))
+            conn.execute("""UPDATE contents SET kind=coalesce(?,kind)
+                            WHERE id=? AND kind IN ('text','video')""",(kind,cid))
 
 
 def public_image(value):
@@ -223,6 +258,8 @@ def public_image(value):
 
 
 def project_public(conn, cid, meta, *, old_url=None):
+    from .capture_topics import fields
+    meta = fields(meta, captured=True)
     current = conn.execute("SELECT url,kind FROM contents WHERE id=? AND cloud_member=1", (cid,)).fetchone()
     if not current or current['url'] not in {meta['url'], old_url}:
         return
@@ -255,6 +292,8 @@ def restore_public(client, metadata):
     for identity, meta in metadata.items():
         old = conn.execute("SELECT body FROM capture_public WHERE id=?", (identity,)).fetchone()
         if meta['kind'] == 'item':
+            from .capture_topics import fields
+            meta = fields(meta, captured=True)
             key = client.ids.get(identity)
             if not key or not key.startswith('post:') or not client.rows[key]['local']:
                 continue
@@ -278,7 +317,7 @@ def retry_public(profile, resolver=None):
     from .public_meta import resolve
 
     with host.lock, closing(profile.open()) as conn, conn:
-        if profile is not host.active or not host.options.automatic(profile):
+        if profile is not host.active or jobs.paused():
             return
         job = conn.execute("""SELECT id,epoch,body FROM capture_public
             WHERE json_extract(body,'$.metadataStatus')='fallback'
@@ -301,7 +340,7 @@ def retry_public(profile, resolver=None):
         profile.api.request('POST', 'deliveries', json=dict(
             action='complete', id=job['id'], epoch=job['epoch'], lib=profile.library,
             url=original['url'], metadata=result), timeout=5)
-        host.dirty.set()
+
 
 
 def authorize_job(profile,cid,job_id=None):
@@ -346,18 +385,22 @@ def restored_detail(result):
     from . import cloud_host
     if not cloud_host.current.get():
         return {}
-    raw=db.one("""SELECT coalesce(d.pending,d.body) AS body FROM sources s
-        JOIN light_docs d ON d.k='meta:'||substr(s.id,5)
-        WHERE s.id LIKE 'web:%' AND s.content_id=?""",(result['id'],))
-    if not raw:
-        return {}
-    meta=json.loads(raw['body'] or '{}')
+    from cloud.desktop_sync import detail
+    with db.connect() as conn:
+        meta = detail.read(conn, result["id"])
+    rich = meta.get("detail") or {}
+    if result.get("kind") == "video" and not detail.dimensions(result.get("video_width"), result.get("video_height")):
+        size = meta.get("videoSize")
+        if isinstance(size, list) and len(size) == 2 and detail.dimensions(*size):
+            result["video_width"], result["video_height"] = size
     if result['kind']=='video' and not result['transcript']:
         segments=[dict(text=c['text'],start=c['startMs']/1000,end=c['endMs']/1000)
                   for c in meta.get('cues',[])]
         original=meta.get('transcript','')
         if original and ''.join(original.split())!=''.join(''.join(c['text'].split()) for c in segments):
             segments=[dict(text=original,start=0,end=0)]
+        if rich.get("schema") == 1 and rich.get("segments"):
+            segments = rich["segments"]
         if segments:
             result['transcript']=dict(segments=segments,engine='cloud',model=None,language=None)
             result['capture']['transcript']=dict(state='done',engine='cloud')
@@ -369,6 +412,24 @@ def restored_documents(result,meta):
         return
     ai=result['work_ai']
     ai['restored']=True
+    from . import work_ai
+    from cloud.desktop_sync.detail import source_key
+    rich = meta.get("detail") or {}
+    kind, blocks = work_ai.source(result, result["transcript"])
+    try:
+        matches = rich.get("schema") == 1 and rich.get("source") == source_key(kind, blocks)
+    except (KeyError, TypeError, ValueError):
+        matches = False
+    if matches:
+        if rich.get("edited"):
+            ai["documents"].setdefault("edited", rich["edited"])
+        if rich.get("overview") and not any(
+            r["kind"] == "full" and not r["agent_id"] for r in result["analyses"]
+        ):
+            ai["available"] = True
+            result["analyses"].append(dict(kind="full", agent_id=None, body=json.dumps(
+                {**rich["overview"], "version": ai["version"]}
+            )))
     if meta.get('summary') and not any(r['kind']=='full' and not r['agent_id'] for r in result['analyses']):
         ai['available']=True
         result['analyses'].append(dict(kind='full',agent_id=None,body=json.dumps(dict(
@@ -378,3 +439,35 @@ def restored_documents(result,meta):
         lines=meta['polished'].splitlines()
         ai['documents'].setdefault('edited',[dict(index=i,end_index=i,text=line,
             start=cues[i]['start'] if len(lines)==len(cues) else 0) for i,line in enumerate(lines)])
+
+    if result.get("id") and ai.get("translatable"):
+        from . import jobs
+        ai["manual_translation"] = {}
+        with db.connect() as connection:
+            connection.execute("BEGIN")
+            local_kind, local_blocks = work_ai.current_source(result["id"], connection)
+            if local_kind != kind or work_ai.version_of(local_kind, local_blocks) != ai["version"]:
+                ai["translation_error"] = ("仅有云端临时字幕，请先在本机准备原稿再翻译。"
+                    if local_kind == "description" else "本机原文版本已变化，请重新打开作品。")
+                return
+            for task in ("translation", "edited_zh"):
+                if task == "edited_zh" and not ai["documents"].get("edited"):
+                    continue
+                try:
+                    bound = work_ai.translation_source(connection, result["id"], kind, blocks, task)
+                except jobs.JobError as exc:
+                    ai["translation_error"] = exc.message
+                    continue
+                if not bound:
+                    continue
+                binding, edited, storage_version = bound
+                if edited and edited != ai["documents"]["edited"]:
+                    continue
+                ai["manual_translation"][task] = binding
+                if storage_version != ai["version"]:
+                    ai["documents"].pop(task, None)
+                    row = connection.execute(
+                        "SELECT body FROM work_ai_documents WHERE content_id=? AND version=? AND kind=?",
+                        (result["id"], storage_version, task)).fetchone()
+                    if row:
+                        ai["documents"][task] = json.loads(row[0])

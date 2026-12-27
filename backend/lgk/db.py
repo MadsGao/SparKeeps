@@ -55,8 +55,6 @@ def connect(*, write=False, enqueue=False):
             if changed:
                 cloud_host.capture(connection)
             connection.commit()
-            if changed:
-                cloud_host.dirty.set()
         except BaseException:
             connection.rollback()
             raise
@@ -91,14 +89,14 @@ def initialize():
     iris_index.refresh()
 
 
-def snapshot_before_upgrade(connection):
+def snapshot_before_upgrade(connection, version="036"):
     import tempfile
     path = Path(connection.execute("PRAGMA database_list").fetchone()[2])
     if not path.is_file() or not connection.execute("SELECT 1 FROM migrations LIMIT 1").fetchone():
         return
     folder = path.parent/"backups"
     folder.mkdir(mode=0o700,exist_ok=True)
-    target = folder/(path.name+".before-036")
+    target = folder/(path.name+".before-"+version)
     if target.exists():
         with closing(sqlite3.connect(target.as_uri()+"?mode=ro",uri=True)) as check:
             if check.execute("PRAGMA quick_check").fetchone()[0]!="ok" or not check.execute("SELECT 1 FROM migrations LIMIT 1").fetchone():
@@ -120,6 +118,8 @@ def migrate(connection):
     )
     if not connection.execute("SELECT 1 FROM migrations WHERE name='036_recovery.sql'").fetchone():
         snapshot_before_upgrade(connection)
+    if not connection.execute("SELECT 1 FROM migrations WHERE name='038_work_detail_history.sql'").fetchone():
+        snapshot_before_upgrade(connection, "038")
     for migration in sorted(Path(__file__).with_name("migrations").glob("*.sql")):
         if connection.execute(
             "SELECT 1 FROM migrations WHERE name=?", (migration.name,)

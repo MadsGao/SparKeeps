@@ -137,5 +137,4 @@ def install(host,data):
                     state=json.loads(bound[1])
                     state["review"]=max(0,state.get("review",0)-1)
                     db.execute("UPDATE history_scope SET status=?",(encode(state),))
-                host.dirty.set()
                 return dict(saved=True,pending=choice=="copy")

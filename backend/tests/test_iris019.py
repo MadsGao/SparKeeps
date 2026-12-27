@@ -558,8 +558,10 @@ def test_background_sync_wakes_one_authorized_cover_job(lab, monkeypatch):
     profile = host.Profile(server.account, server.lib, server, "fixture@example.invalid")
     profile.initialize()
     host.active = host.signed_in = profile
-    monkeypatch.setattr(host, "dirty", type(host.dirty)())
-    monkeypatch.setattr(host.options, "automatic", lambda selected: selected is profile)
+    stamp = host.schedule.now()
+    monkeypatch.setattr(host.schedule, "now", lambda: stamp)
+    with closing(profile.open()) as conn, conn:
+        conn.execute("UPDATE sync_schedule SET pending=1")
     connected = False
     calls = []
 
@@ -598,22 +600,20 @@ def test_background_sync_wakes_one_authorized_cover_job(lab, monkeypatch):
         return task()
 
     async def check():
-        nonlocal connected
+        nonlocal connected, stamp
         worker = asyncio.create_task(jobs.work({"cover": covers.fetch}))
         sync = asyncio.create_task(host.pump())
         try:
             waiting = await wait_for("waiting")
             assert waiting["error_code"] == "COVER_OFFLINE" and waiting["attempts"] == 0
             assert calls == []
-            host.dirty.set()
             await asyncio.sleep(1.2)
             assert task()["state"] == "waiting" and not calls
             connected = True
-            host.dirty.set()
+            stamp += 31
             done = await wait_for("done")
             assert done["id"] == waiting["id"]
             assert done["attempts"] == 1 and calls == ["7234567890123456789"]
-            host.dirty.set()
             await asyncio.sleep(1.2)
             assert db.one("SELECT count(*) AS n FROM jobs WHERE dedupe='cover:missing'")["n"] == 1
             assert covers.local_cover("missing")

@@ -87,7 +87,8 @@ body:has(.drawer.iris-closing):not(:has(#overlay.on)) #iris-launch {
 .iris-choices { display:grid; gap:6px; margin:0 0 10px 8px; }
 .iris-choices button { display:flex; align-items:center; gap:10px; padding:10px; text-align:left; font-size:13px; border-radius:10px; border:1px solid var(--hairline); }
 .iris-choices button:hover { background:var(--surface-2); }
-.iris-choices span { color:var(--text-3); font-size:11px; }
+.iris-choices button > span:first-child { flex:none; color:var(--text-3); font-size:11px; }
+.iris-choice-label { min-width:0; overflow-wrap:anywhere; }
 .turn-source { justify-self:end; max-width:92%; font-size:11px; color:var(--text-3); overflow-wrap:anywhere; }
 .iris-context { display:grid; gap:4px; }
 .work-chip,.quoted-chip { display:flex; align-items:center; gap:5px; min-width:0; }

@@ -27,6 +27,54 @@ function retryResearch(button) {
   run(refreshPage);
 }
 
+// Preferences belong to the library. Permission to spend lasts only for this navigation.
+const languageWrites = new Map();
+function languageKey(f) { return JSON.stringify([desktopProfile, f.id]); }
+function preferredLanguage(f) {
+  const docs = f.work_ai?.documents;
+  return languageWrites.get(languageKey(f))?.value ?? f.reader_bilingual ?? Boolean(docs?.translation?.length || docs?.edited_zh?.length);
+}
+function rememberLanguage(f, value) {
+  R.chinese = f.reader_bilingual = value;
+  if (!value) R.editionIntent = null;
+  const key = languageKey(f), previous = languageWrites.get(key);
+  const write = { value };
+  const profile = desktopProfile;
+  const save = () => request("/contents/" + f.id + "/reading", "PUT", { bilingual:value },
+    { keepalive:true, headers:{"Content-Type":"application/json","X-SparKeeps-Profile":profile} });
+  languageWrites.set(key, write);
+  write.done = (previous ? previous.done.then(save) : save()).catch(() => {
+    if (languageWrites.get(key) === write) toast("阅读语言未保存，请重试");
+  }).finally(() => {
+    if (languageWrites.get(key) === write) languageWrites.delete(key);
+  });
+}
+function armEdition(f) {
+  const ai = f.work_ai;
+  R.editionIntent = R.chinese && ai?.translatable && !ai.documents.edited_zh ?
+    { key:languageKey(f), route, version:ai.version, job:workDocumentJob(ai,"edited")?.state === "running" ? ai.jobs.edited.id : null } : null;
+}
+function continueEdition(f) {
+  const intent = R.editionIntent, ai = f.work_ai;
+  if (!intent) return;
+  const job = ai && workDocumentJob(ai, "edited");
+  if (intent.route !== route || intent.key !== languageKey(f) || currentFid() !== f.id ||
+      !R.chinese || intent.version !== ai?.version || (intent.job && intent.job !== job?.id) ||
+      (!ai.documents.edited && ["failed","waiting"].includes(job?.state))) {
+    R.editionIntent = null;
+    return;
+  }
+  if (!ai.documents.edited) {
+    if (job?.id && busyWorkDocument(ai,"edited")) intent.job = job.id;
+    else if (!busyWorkDocument(ai,"edited")) R.editionIntent = null;
+    return;
+  }
+  R.editionIntent = null;
+  if (!ai.documents.edited_zh && !busyWorkDocument(ai,"edited_zh"))
+    generateWorkDocument("edited_zh", false, true, false, true);
+}
+window.addEventListener("pagehide", () => { R.editionIntent = null; });
+
 function pageResearch(id) {
   const f = researchLoadError ? null : readerDetail(id);
   researchDetailId = f ? id : null;
@@ -46,28 +94,31 @@ function pageResearch(id) {
     return '<div class="research-loading muted" role="status">正在读取作品…</div>';
   }
   const from = researchFrom();
-  if (R.work !== id) Object.assign(R, { work: id, mode: "original", chinese: false, pointsOpen: false, waitingDocs: new Map() });
+  if (R.work !== id || R.readerRoute !== route) Object.assign(R, { work:id, readerRoute:route,
+    editionIntent:null, mode:"original", chinese:preferredLanguage(f), pointsOpen: false, waitingDocs: new Map() });
   const origin = ({ creators: "博主", overview: "概览", history: "内容库历史", ideas: "灵感", favorites: "收藏", "favorite-ideas": "收藏 · 灵感" })[from] || "内容库";
   R.deep = false; R.floated = false;
   const post = isReaderPost(f);
   const compactDock = post || ["article", "video"].includes(f.kind);
+  const cloudOnly = f.cloudFeedId && !f.cloudMember;
+  const collect = `<button id="research-disposition" class="btn sm ghost" onclick="Light.feedAction(item(route.arg),'add',this)">收录</button>`;
   const back = `<button class="ibtn" onclick="backFromResearch()" title="返回 Esc" aria-label="返回">${ic("back")}</button>`;
   if (compactDock) {
     $("#topbar").replaceChildren();
   } else {
-    renderTop(`${back}<div class="crumb"><span>${origin}</span><span>/</span><b class="r-crumb">${esc(previewText(workTitle(f.title), 18))}</b></div>`);
+    renderTop(`${back}<div class="crumb"><span>${origin}</span><span>/</span><b class="r-crumb">${esc(previewText(workTitle(f.title, f.kind === "video"), 18))}</b></div>`);
     $("#topbar .top-right").insertAdjacentHTML("afterbegin", `
       ${workRound ? '<span id="round-status" role="status"></span>' : ""}
-      <button class="btn sm" onclick="openDrawer()">${ic("pen")}记一笔</button>
+      ${cloudOnly ? "" : `<button class="btn sm" onclick="openDrawer()">${ic("pen")}记一笔</button>`}
       <button id="research-bookmark" class="btn sm" aria-pressed="false" onclick="contentAction('${f.id}','favorite',this)"></button>
-      <button id="research-disposition" class="btn sm ghost"></button>`);
+      ${cloudOnly ? collect : '<button id="research-disposition" class="btn sm ghost"></button>'}`);
   }
   const body = { xpost: researchPost, article: researchXArticle, video: researchVideo, text: researchPost, image: researchImage }[f.kind](f, cr(f.c));
   return `<div class="research${$("#drawer.on") && drawerState.id === id ? " drawer-open" : ""}" id="research">
     <div class="research-main">
       ${compactDock ? `<div class="reader-nav">${back}${workRound ? '<span id="round-status" class="btn sm" role="status"></span>' : ""}</div>
-      <button id="notes-launch" aria-controls="drawer" onclick="openDrawer()">
-        ${ic("notebook")}<span>查看笔记</span><b class="num"></b></button>` : ""}
+      ${cloudOnly ? "" : `<button id="notes-launch" aria-controls="drawer" onclick="openDrawer()">
+        ${ic("notebook")}<span>查看笔记</span><b class="num"></b></button>`}` : ""}
       <div class="reader" id="reader" data-read data-fid="${f.id}">${body}</div>
       ${hasResearchQueue() || compactDock ? `<nav ${compactDock ? "" : "hidden"} class="work-dock${compactDock ? " dock-pinned" : ""}" aria-label="${compactDock ? "作品操作与切换" : "切换作品"}"
           onpointerenter="if(event.pointerType === 'mouse') setWorkDock(this,true)"
@@ -80,7 +131,7 @@ function pageResearch(id) {
           <div id="work-directions" role="group" aria-label="详情操作" inert>
             <button class="dock-prev" aria-label="上一条" title="上一条" onclick="stepResearch(-1)">${ic("back")}</button>
             ${compactDock ? `<i class="dock-separator" aria-hidden="true"></i><button class="dock-back" aria-label="返回" title="返回" onclick="backFromResearch()">${ic("left")}</button><button id="research-bookmark" class="dock-bookmark" aria-label="收藏" title="收藏" aria-pressed="false" onclick="contentAction('${f.id}','favorite',this)"></button>
-              ${post ? '<button id="research-disposition" type="button"></button>' : `<button class="confirm-control dock-delete" type="button" aria-label="删除" aria-expanded="false" onclick="confirmAction(event,this,'删除',()=>deleteCurrentArticle('${f.id}'))">${ic("trash")}<span class="confirm-word">确认删除</span></button>`}
+              ${cloudOnly ? collect : post ? '<button id="research-disposition" type="button"></button>' : `<button class="confirm-control dock-delete" type="button" aria-label="删除" aria-expanded="false" onclick="confirmAction(event,this,'删除',()=>deleteCurrentArticle('${f.id}'))">${ic("trash")}<span class="confirm-word">确认删除</span></button>`}
               <i class="dock-separator" aria-hidden="true"></i>` : ""}
             <button class="dock-next" aria-label="下一条" title="下一条" onclick="stepResearch(1)">${ic("back")}</button>
           </div>
@@ -108,12 +159,12 @@ async function deleteCurrentArticle(id) {
   backFromResearch();
 }
 
-function head(f, c) {
+function head(f, c, showTags = true) {
   const original = f.url ? `<a class="muted r-orig" href="${esc(f.url)}" target="_blank" rel="noreferrer">${ic("external")}原链接</a>` : "";
   return `<header class="r-head">
     ${c ? `<div class="r-meta">${workSource(f, c)}<span class="kind">${f.link_pending ? "链接已保存 · 待补全" : KIND[f.kind]}</span><span id="research-reading"></span>${f.pick ? `<span class="ai-badge">${f.pick}</span>` : ""}</div>` : ""}
-    <h1 class="serif" data-annotation="title">${esc(workTitle(f.title))}</h1>
-    ${f.tags.length || c ? `<div class="r-tags">${tagList(f.tags)}${c ? original : ""}</div>` : ""}
+    <h1 class="serif" data-annotation="title">${esc(workTitle(f.title, f.kind === "video"))}</h1>
+    ${showTags && (f.tags.length || c) ? `<div class="r-tags">${tagList(f.tags)}${c ? original : ""}</div>` : ""}
   </header>`;
 }
 
@@ -144,13 +195,18 @@ function readerAuthor(f, creator, published = f.published) {
 
 function researchVideo(f, c) {
   R.document = researchDocument(f);
-  const wash = S.get("ambient", true) && f.cover ? coverStyle(f.cover) : "none";
-  return `<div class="video-stage" style="--cover-wash:${esc(wash)}"><div class="vslot" id="vslot" style="--player-ratio:${window.onlinePlayer.dimensions(f, false).ratio}">${researchPlayer(f)}${researchDownloadButton(f)}</div></div>
+  const ambientCover = S.get("ambient", true) && f.cover;
+  return `<div class="video-stage"${ambientCover ? " data-ambient" : ""}><div class="vslot" id="vslot" style="--player-ratio:${window.onlinePlayer.stageRatio}">${researchPlayer(f)}${researchDownloadButton(f)}</div></div>
   <button class="back-video glass" id="backVideo" onclick="backToVideo()" hidden>${ic("play")}返回视频</button>
-  <article class="article video-paper video-reader"><div class="manuscript">${head(f)}
+  <article class="article video-paper video-reader"><div class="manuscript">${head(f, null, false)}
     ${videoDescription(videoCaption(f))}
     ${workOverview(f)}
     <div id="research-document">${R.document.heading}${readerAuthor(f, c)}${R.document.tools}<div class="doc-status">${R.document.status}</div>${R.document.body}</div>
+    <details class="rp-online-actions" inert>
+      <summary>播放遇到问题？</summary>
+      <button type="button">重试播放</button>
+      <a target="_blank" rel="noreferrer">打开平台原帖 ↗</a>
+    </details>
   </div></article>`;
 }
 
@@ -172,8 +228,9 @@ function researchLocalControls(f) {
 }
 
 function researchPlaceholder(f) {
-  return `<div class="media${f.cover ? "" : " media-empty"}" style="background-image:${esc(coverStyle(f.cover))}"></div>
-      <button class="rp-load" disabled>正在读取播放设置</button>`;
+  const poster = f.cover ? ` style="background-image:${esc(coverStyle(f.cover))}"` : "";
+  return `<div class="media${f.cover ? "" : " media-empty"}"${poster}></div>
+      <button class="rp-load" type="button" disabled>正在读取播放设置</button>`;
 }
 
 function researchPlayer(f) {
@@ -186,17 +243,11 @@ function researchPlayer(f) {
 
 function workDescription(f) {
   const description = (f.description || f.body || f.title).trim();
-  const title = workTitle(f.title);
+  const title = workTitle(f.title, f.kind === "video");
   const caption = description.startsWith(title) ? description.slice(title.length).replace(/^[\s|｜]+/, "") : description;
   if (!caption) return "";
   return `<details class="r-description"><summary>作品简介 <span class="r-desc-preview">${esc(caption)}</span></summary>
     <p data-annotation="description">${esc(caption)}</p></details>`;
-}
-
-function videoCaption(f) {
-  const description = f.description?.trim() || f.body?.trim() || "";
-  const title = workTitle(f.title);
-  return title && description.startsWith(title) ? description.slice(title.length).replace(/^[\s|｜]+/, "") : description;
 }
 
 function videoCaptionText(caption) {
@@ -314,45 +365,43 @@ function researchDocument(f) {
   const segments = f.transcript?.segments || [];
   const ai = f.work_ai || {};
   const docs = ai.documents || {};
-  const timeline = R.mode === "timeline" || (R.mode === "edited" && !docs.edited && R.fallbackView === "timeline");
+  const timeline = R.mode === "timeline";
+  const preparing = R.mode === "edited" && !docs.edited;
+  const background = R.mode === "edited" ? (busyWorkDocument(ai,"translation") ? "original" : "") :
+    (busyWorkDocument(ai,"edited") || busyWorkDocument(ai,"edited_zh") ? "edited" : "");
   const chinese = R.chinese && ai.translatable;
   const task = R.mode === "edited" ? (chinese ? "edited_zh" : "edited") : "translation";
   const needs = R.mode === "edited" && !docs.edited ? "edited" : (R.mode === "edited" || chinese) ? task : null;
   const busy = needs && busyWorkDocument(ai, needs);
 
-  const translated = chinese && docs.translation;
-  const cues = translated ? segments.map((cue, i) => ({ ...cue, text: translated[i]?.text ?? cue.text })) : segments;
-  const edited = R.mode === "edited" && (docs[task] || docs.edited);
-  const cueVersion = translated ? "translation" : "original";
-  const editedVersion = docs[task] === edited && task === "edited_zh" ? "edited_zh" : "edited";
-  const paras = edited ? edited.map((p) => `<section class="edited-paragraph" data-layer="ai" data-read>
+  const cues = segments;
+  const edited = R.mode === "edited" && docs.edited;
+  const cueVersion = "original", editedVersion = "edited";
+  const paras = preparing ? (busy ? `<div class="edition-placeholder" aria-hidden="true">${"<i></i><i></i><i></i>".repeat(3)}</div>` :
+    '<p class="muted">整理稿尚未生成</p>') : edited ? edited.map((p) => `<section class="edited-paragraph" data-layer="ai" data-read>
       ${p.heading ? `<h3 data-t="${p.start}" data-annotation="${editedVersion}:${p.index}:heading" data-reading-text>${esc(p.heading)}</h3><button class="transcript-cue-key" type="button" data-cue-key data-t="${p.start}" aria-label="跳到 ${mmss(p.start)}：${esc(p.heading)}"></button>` : ""}<p data-i="${p.index}" data-end-i="${p.end_index}" data-t="${p.start}" data-annotation="${editedVersion}:${p.index}" data-reading-text>${esc(p.text)}</p><button class="transcript-cue-key" type="button" data-cue-key data-t="${p.start}" aria-label="跳到 ${mmss(p.start)}：${esc(p.text)}"></button></section>`).join("") : timeline
     ? cues.map((cue, i) => `<p class="tp" data-cue data-t="${cue.start}" data-i="${i}">
         <button class="tts num" aria-label="跳到 ${mmss(cue.start)}">${mmss(cue.start)}</button><span data-annotation="${cueVersion}:${i}" data-reading-text>${esc(cue.text)}</span></p>`).join("")
     : transcriptParagraphs(cues, cueVersion);
-  const taskStatus = needs ? workDocumentControl(ai, needs, { edited: "生成 AI 整理稿", translation: "生成中文译文", edited_zh: "翻译整理稿" }[needs]) : "";
-  const fallback = edited ? "原语言整理稿" : translated ? "中文译文" : "原稿";
-  const hasAction = needs && !busy && !["failed", "waiting"].includes(workDocumentJob(ai, needs)?.state);
-  const status = busy ? `<div class="doc-wait" data-doc-wait="${needs}">
-    <div class="doc-wait-caption">${taskStatus}<span>可继续阅读${fallback}</span></div>
-    <div class="doc-wait-track" aria-hidden="true"></div>
-    <details class="doc-first-passage" hidden><summary>生成中预览<span class="doc-excerpt"></span></summary><div class="doc-stream"></div></details></div>` :
-    taskStatus && !hasAction ? `<div class="work-ai-status">${taskStatus}</div>` : "";
-  const source = f.transcript?.engine === "cloud" ? "云端同步" : f.transcript?.engine === "platform" ? ["平台字幕", f.transcript.language].filter(Boolean).join(" · ") : ["本地转写", f.transcript?.model].filter(Boolean).join(" · ");
+  const status = busy && needs === "edited" ? `<div data-doc-wait="${needs}">
+    <details class="doc-first-passage" hidden><summary>生成中预览<span class="doc-excerpt"></span></summary><div class="doc-stream"></div></details></div>` : "";
   const heading = `<div class="doc-bar"><div class="doc-heading"><h2>完整文稿</h2>
-    <span class="doc-action">${hasAction ? taskStatus : ""}</span>
-    ${f.transcript ? `<details class="doc-source"><summary>来源</summary><small>${esc(source)}</small></details>` : transcriptStatus(f)}</div></div>`;
+    ${f.transcript || (f.cloudFeedId && !f.cloudMember) ? "" : transcriptStatus(f)}</div></div>`;
+  const action = preparing ? (ai.available && ai.source === "transcript" ?
+    documentAction(ai, "edited", "生成 AI 整理稿") : '<span role="status">请先准备匹配的本机原稿</span>') +
+    (chinese ? languageAction(true,"toggleTranscriptLanguage") : "") :
+    ai.translatable && segments.length ? readingAction(ai, edited ? "edited_zh" : "translation", chinese, "toggleTranscriptLanguage") : "";
   const tools = `<div class="doc-tools">
-    ${segments.length ? `<div class="seg glass transcript-modes" role="group" aria-label="文稿显示方式">
+    ${segments.length ? `<div class="transcript-modes" role="group" aria-label="文稿显示方式">
       ${[["original", "原始文稿"], ["edited", "AI 整理稿"], ["timeline", "时间轴"]].map(([mode, label]) =>
-        `<button data-mode="${mode}" class="${R.mode === mode ? "on" : ""}" aria-pressed="${R.mode === mode}" onclick="setTranscriptView('${mode}')">${label}</button>`).join("")}</div>` : ""}
-    ${ai.translatable ? `<button class="btn sm" data-translation aria-pressed="${R.chinese}" onclick="toggleTranscriptLanguage()">${R.chinese ? "查看原文" : "译为中文"}</button>` : ""}</div>`;
-  const body = `<div class="transcript reader-prose${timeline ? "" : " continuous"}" id="transcript" data-view="${edited ? "edited" : timeline ? "timeline" : "original"}" data-chinese="${Boolean(edited ? editedVersion === "edited_zh" : translated)}" data-reading-track="transcript">${paras}</div>`;
+        `<button data-mode="${mode}" class="${R.mode === mode ? "on" : ""}" aria-pressed="${R.mode === mode}" onclick="setTranscriptView('${mode}', event)">${label}${background === mode ? '<i class="doc-busy" aria-label="后台处理中" role="img"></i>' : ""}</button>`).join("")}</div>` : ""}
+    ${action || segments.length ? `<div class="doc-action">${action}</div>` : ""}</div>`;
+  const body = `<div class="transcript reader-prose${timeline ? "" : " continuous"}" id="transcript" data-view="${R.mode === "edited" ? "edited" : timeline ? "timeline" : "original"}" data-reading-track="transcript">${paras}</div>`;
   return { heading, tools, status, body, hasModes: Boolean(segments.length), canTranslate: Boolean(ai.translatable) };
 
 }
 
-function transcriptParagraphs(segments, version, interactive = true) {
+function transcriptGroups(segments) {
   const paragraphs = [];
   let parts = [], length = 0, previous = null;
   segments.forEach((cue, index) => {
@@ -360,17 +409,31 @@ function transcriptParagraphs(segments, version, interactive = true) {
     const pause = previous ? cue.start - (previous.end ?? previous.start) : 0;
     if (parts.length && ((length >= 52 && pause >= .75) ||
         (length >= 95 && /[。！？.!?]\s*$/u.test(previous.text)) || length + size > 155)) {
-      paragraphs.push(parts.join(""));
+      paragraphs.push(parts);
       parts = [];
       length = 0;
     }
-    if (parts.length && /[A-Za-z0-9,.!?;:]$/.test(previous.text) && /^[A-Za-z0-9]/.test(cue.text)) parts.push(" ");
-    parts.push(interactive ? `<span class="transcript-cue" title="跳到 ${mmss(cue.start)}" data-cue data-t="${cue.start}" data-i="${index}" data-annotation="${version}:${index}">${esc(cue.text)}</span><button class="transcript-cue-key" type="button" data-cue-key data-t="${cue.start}" aria-label="跳到 ${mmss(cue.start)}：${esc(cue.text)}"></button>` :
-      `<span data-annotation="${version}:${index}">${esc(cue.text)}</span>`);
+    parts.push(index);
     length += size;
     previous = cue;
   });
-  if (parts.length) paragraphs.push(parts.join(""));
+  if (parts.length) paragraphs.push(parts);
+  return paragraphs;
+}
+
+function transcriptParagraphs(segments, version, interactive = true) {
+  const paragraphs = transcriptGroups(segments).map(indices => {
+    const parts = [];
+    let previous;
+    for (const index of indices) {
+      const cue = segments[index];
+      if (parts.length && /[A-Za-z0-9,.!?;:]$/.test(previous.text) && /^[A-Za-z0-9]/.test(cue.text)) parts.push(" ");
+      parts.push(interactive ? `<span class="transcript-cue" title="跳到 ${mmss(cue.start)}" data-cue data-t="${cue.start}" data-i="${index}" data-annotation="${version}:${index}">${esc(cue.text)}</span><button class="transcript-cue-key" type="button" data-cue-key data-t="${cue.start}" aria-label="跳到 ${mmss(cue.start)}：${esc(cue.text)}"></button>` :
+        `<span data-annotation="${version}:${index}">${esc(cue.text)}</span>`);
+      previous = cue;
+    }
+    return parts.join("");
+  });
   return paragraphs.map((part) => `<p${interactive ? " data-reading-text" : ""}>${part}</p>`).join("");
 }
 
@@ -420,18 +483,17 @@ function updateResearchDocument(f, immediate = false) {
   const next = researchDocument(f), prev = R.document;
   const old = $("#transcript");
   const anchor = transcriptAnchor();
+  const positionBeforeTools = pairAnchor(old);
   const status = $(".doc-status", container);
   const shownBody = old.shownBody ?? prev.body;
   // Keep the space occupied by the waiting message until the outgoing text has faded.
   const collapseOnSwap = !next.status && status.hasChildNodes() && next.body !== shownBody;
   if (prev.heading !== next.heading) {
-    const sourceOpen = $(".doc-source", container)?.open;
     $(".doc-bar", container).outerHTML = next.heading;
-    if (sourceOpen && $(".doc-source", container)) $(".doc-source", container).open = true;
   }
   if (prev.tools !== next.tools) {
     const tools = $(".doc-tools", container);
-    if (prev.hasModes !== next.hasModes || prev.canTranslate !== next.canTranslate) {
+    if (!prev.hasModes || prev.hasModes !== next.hasModes || prev.canTranslate !== next.canTranslate) {
       tools.outerHTML = next.tools;
     } else {
       for (const button of tools.querySelectorAll("[data-mode]")) {
@@ -439,19 +501,30 @@ function updateResearchDocument(f, immediate = false) {
         button.classList.toggle("on", active);
         button.setAttribute("aria-pressed", String(active));
       }
-      const translation = tools.querySelector("[data-translation]");
-      if (translation) {
-        translation.setAttribute("aria-pressed", String(R.chinese));
-        translation.textContent = R.chinese ? "查看原文" : "译为中文";
+      const slot = $(".doc-action", tools);
+      const focused = slot.contains(document.activeElement);
+      const template = document.createElement("template");
+      template.innerHTML = next.tools;
+      for (const button of tools.querySelectorAll("[data-mode]")) {
+        const dot = template.content.querySelector(`[data-mode="${button.dataset.mode}"] .doc-busy`);
+        const oldDot = button.querySelector(".doc-busy");
+        if (!dot) oldDot?.remove();
+        else if (!oldDot) button.append(dot);
       }
+      slot.replaceChildren(...$(".doc-action", template.content).childNodes);
+      if (focused) focusDocumentAction(tools);
     }
   }
   if (!collapseOnSwap && (prev.status !== next.status || (!next.status && status.hasChildNodes()))) {
     status.innerHTML = next.status;
   }
   R.document = next;
+  if (next.body === shownBody) {
+    pairReading(f, old, R.chinese, false, positionBeforeTools);
+    if (immediate || R.chinese) renderAnnotations(f);
+  }
   if (next.body === old.targetBody && !immediate) {
-    if (prev.status !== next.status || prev.tools !== next.tools) restoreTranscriptAnchor(anchor, old);
+    if (prev.status !== next.status) restoreTranscriptAnchor(anchor, old);
     return;
   }
   const animate = !immediate && !reduced;
@@ -475,6 +548,7 @@ function updateResearchDocument(f, immediate = false) {
     old.outerHTML = next.body;
     const body = $("#transcript");
     body.targetBody = body.shownBody = next.body;
+    pairReading(item(f.id), body, R.chinese);
     renderAnnotations(f);
     R.playback.active = setT($("#actualVideo")?.currentTime ?? R.playback.saved.watch?.time ?? -1);
     restoreTranscriptAnchor(position, body);
@@ -483,7 +557,8 @@ function updateResearchDocument(f, immediate = false) {
       const frames = [{ opacity: .06, transform: timeline ? "none" : "translateY(4px)", "--timecode-opacity": 0 }];
       if (timeline) frames.push({ offset: .32, "--timecode-opacity": 0 });
       frames.push(transcriptRest);
-      body.viewMotion = body.animate(frames, { duration: 180, easing: "cubic-bezier(.28,.64,.28,1)" });
+      const enter = body.viewMotion = body.animate(frames, { duration: 180, easing: "cubic-bezier(.28,.64,.28,1)" });
+      setTimeout(() => { if (body.viewMotion === enter && enter.playState === "running") enter.finish(); }, 450);
     }
   };
   restoreTranscriptAnchor(anchor, old);
@@ -493,36 +568,59 @@ function updateResearchDocument(f, immediate = false) {
   frames.push({ opacity: .06, transform: "none", "--timecode-opacity": 0 });
   const exit = old.animate(frames, { delay: 24, duration: 100, easing: "ease-in", fill: "both" });
   old.viewMotion = exit;
-  exit.finished.then(() => { if (old.viewMotion === exit) swap(); }, () => {});
+  // A background WKWebView can suspend animation frames while timers and
+  // translation callbacks continue. Never leave a different manuscript mounted.
+  const commit = () => {
+    if (old.viewMotion !== exit || !old.isConnected) return;
+    old.viewMotion = null;
+    swap();
+  };
+  const fallback = setTimeout(commit, 400);
+  exit.finished.then(commit, () => {}).finally(() => clearTimeout(fallback));
 }
 
-function setTranscriptView(mode) {
-  if (R.mode === mode) return;
+function setTranscriptView(mode, event) {
+  if (R.mode === mode && mode !== "edited") return;
   for (const wait of R.waitingDocs.values()) wait.deferred = true;
-  R.fallbackView = $("#transcript")?.dataset.view;
   R.mode = mode;
-  const f = item(route.arg);
+  const waiting = R.waitingDocs.get("edited");
+  if (mode === "edited" && waiting) Object.assign(waiting,{deferred:false,y:scrollY});
+  const f = item(route.arg), ai = f.work_ai;
+  const trusted = event?.isTrusted === true;
+  if (trusted && mode === "edited") armEdition(f);
   updateResearchDocument(f);
-  const docs = f.work_ai?.documents || {};
-  const requested = mode === "edited" ? (R.chinese && docs.edited ? "edited_zh" : "edited") : R.chinese ? "translation" : null;
-  const wait = R.waitingDocs.get(requested);
-  if (wait) Object.assign(wait, { deferred: false, y: scrollY, mode, chinese: R.chinese });
-  if (mode === "edited" && !docs.edited) generateWorkDocument("edited", false, true);
-  else if (R.chinese) generateWorkDocument(mode === "edited" ? "edited_zh" : "translation", false, true);
+  if (mode === "edited" && !ai?.documents?.edited) {
+    if (!ai?.available || ai.source !== "transcript") {
+      R.editionIntent = null;
+      return toast("请先准备匹配的本机原稿");
+    }
+    generateWorkDocument("edited", false, true, false, trusted);
+    if (!busyWorkDocument(ai,"edited")) R.editionIntent = null;
+  } else if (mode === "edited") continueEdition(f);
 }
 
-function toggleTranscriptLanguage() {
-  for (const wait of R.waitingDocs.values()) wait.deferred = true;
-  R.chinese = !R.chinese;
+function restoreSourceView(f, task, reason) {
+  if (f.kind === "article") updateArticleLanguage(f, false);
+  else if ((R.mode === "edited" && f.work_ai.documents.edited ? "edited_zh" : "translation") === task) {
+    if (task !== "edited_zh") R.chinese = false;
+    updateResearchDocument(f);
+  }
+  renderAnnotations(f);
+  toast(reason);
+}
+
+function toggleTranscriptLanguage(event) {
   const f = item(route.arg);
+  rememberLanguage(f, !R.chinese);
   updateResearchDocument(f);
-  if (R.chinese) generateWorkDocument(R.mode === "edited" ? (f.work_ai?.documents.edited ? "edited_zh" : "edited") : "translation", false, true);
+  if (R.chinese && (R.mode !== "edited" || f.work_ai?.documents.edited)) generateWorkDocument(R.mode === "edited" ? "edited_zh" : "translation", false, true, false, event?.isTrusted === true);
 }
 
 function settleDocumentWaits(f) {
   for (const [task, wait] of R.waitingDocs || []) {
     const ai = f.work_ai;
-    if (!ai || ai.version !== wait.version || ["failed", "waiting"].includes(ai.jobs?.[task]?.state)) {
+    const job = f.kind === "article" && ai ? workDocumentJob(ai, task) : ai?.jobs?.[task];
+    if (!ai || ai.version !== wait.version || ["failed", "waiting"].includes(job?.state)) {
       R.waitingDocs.delete(task);
       continue;
     }
@@ -530,15 +628,15 @@ function settleDocumentWaits(f) {
     R.waitingDocs.delete(task);
     if (!wait.deferred) continue;
     // The reader moved on while the result was coming in. Leave the visible source in place.
-    if (R.mode === wait.mode && R.chinese === wait.chinese) {
-      const body = $("#transcript");
-      R.mode = body?.dataset.view || "original";
-      R.chinese = body?.dataset.chinese === "true";
-    }
     toast(task === "edited" ? "整理稿已就绪" : "译文已就绪", {
       label: "查看", run: () => {
         if (currentFid() !== f.id) return;
-        R.chinese = wait.chinese;
+        if (f.kind === "article") {
+          const bar = $("[data-article-version]");
+          if (bar?.dataset.articleVersion === wait.version && !bar.translated) toggleArticleLanguage();
+          return;
+        }
+
         R.mode = wait.mode;
         updateResearchView(item(f.id));
       }
@@ -555,23 +653,28 @@ function updateResearchView(f) {
       node.innerHTML = clipTranscript(block,index);
     }
   }
+  if (f.kind === "article") {
+    updateArticleLanguage(f, Boolean($("[data-article-version]")?.translated));
+  }
   settleDocumentWaits(f);
   updateReadStatus(f);
   if (f.kind === "video") updateVideoDescription(f);
   updateResearchDocument(f);
   updateWorkOverview(f);
-  if (R.playback?.item.id === f.id) R.playback.syncMedia(f.media, f);
+  if (R.playback?.item.id === f.id && (!f.cloudFeedId || f.cloudMember)) R.playback.syncMedia(f.media);
   const imageText = $("#image-text");
   const textMarkup = imageText && imageTextContent(f);
   if (imageText && R.imageText !== textMarkup) {
+    const focused = imageText.contains(document.activeElement);
+    const mode = document.activeElement?.dataset.mode;
     imageText.innerHTML = textMarkup;
+    if (focused && mode) $(`[data-mode="${mode}"]`, imageText)?.focus({preventScroll:true});
+    else if (focused) focusDocumentAction(imageText);
     R.imageText = textMarkup;
   }
   refreshDrawer(f);
-  renderAnnotations(f);
-  if (R.mode === "edited" && R.chinese && f.work_ai?.translatable && f.work_ai.documents.edited) {
-    generateWorkDocument("edited_zh", false, true);
-  }
+  if (!f.cloudFeedId || f.cloudMember) renderAnnotations(f);
+  continueEdition(f);
 }
 
 async function refreshResearchDocument() {
@@ -631,6 +734,193 @@ function xArticleDescription(article, description) {
   }) || "";
 }
 
+function articleBar(f) {
+  return `<div class="doc-bar" data-article-version="${esc(f.work_ai?.version || "")}">
+    <div class="doc-heading"><h2>正文</h2>${articleControl(f, false)}</div></div>`;
+}
+
+function articleTextBlocks(f) {
+  return f.article?.blocks.filter(b => !["image", "video"].includes(b.type));
+}
+
+function articleControl(f, translated) {
+  const ai = f.work_ai;
+  if (!ai?.available || ai.source !== "article" || !ai.translatable) return "";
+  if (f.article && !f.article.blocks.some(b => b.text?.trim())) return "";
+  return readingAction(ai, "translation", translated, "toggleArticleLanguage");
+}
+
+function languageAction(showing, handler) {
+  return `<button class="doc-language" data-translation aria-pressed="${showing}" onclick="${handler}(event)">${showing ? "仅看原文" : "译为中文"}</button>`;
+}
+
+function documentAction(ai, task, label) {
+  const control = workDocumentControl(ai, task, label, false, true);
+  return control ? `<span class="doc-task" data-task="${task}">${control}</span>` : "";
+}
+
+function focusDocumentAction(root) {
+  const target = $(".doc-task button, [data-translation], .doc-task [role=status]", root) || $(".on", root);
+  if (target?.matches("[role=status]")) target.tabIndex = -1;
+  target?.focus({preventScroll:true});
+}
+
+function translationRows(ai, task) {
+  if (ai.documents?.[task]) return ai.documents[task];
+  const job = ai.jobs?.[task];
+  if (["STALE_SOURCE", "STALE_EDITED"].includes(job?.error_code)) return [];
+  const preview = job?.preview;
+  if (task === "edited_zh" && JSON.stringify(preview?.editedSource) !== JSON.stringify(ai.documents?.edited)) return [];
+  return preview?.pairs || [];
+}
+
+function readingAction(ai, task, enabled, handler) {
+  const job = workDocumentJob(ai, task);
+  const state = enabled && !ai.documents?.[task] && (busyWorkDocument(ai,task) || ["failed","waiting"].includes(job?.state)) ? documentAction(ai, task, "") : "";
+  if (enabled && !state && !ai.documents?.[task]) {
+    const reason = ai.restored && !ai.manual_translation?.[task] ? ai.translation_error || "没有匹配的本机原稿" : "";
+    return (reason ? `<span role="status">${esc(reason)}</span>` : documentAction(ai,task,"生成中文译文")) + languageAction(true,handler);
+  }
+  return state + languageAction(enabled, handler);
+}
+
+// Only patch adjacent siblings. Original rich text, marks, media and cue nodes stay mounted.
+function pairAnchor(body) {
+  const line = Math.max(90, ($("#topbar")?.getBoundingClientRect().bottom || 0) + 12);
+  const anchor = $$("[data-reading-text]", body).find(node => node.getBoundingClientRect().bottom > line);
+  return {anchor,top:anchor?.getBoundingClientRect().top};
+}
+
+// Long documents keep static placeholders outside the viewport.
+function watchTranslationSlot(body, slot) {
+  body.translationVisibility ??= new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      target.classList.toggle("in-view", isIntersecting && target.classList.contains("waiting"));
+    }
+  });
+  body.translationVisibility.observe(slot);
+}
+
+function pairReading(f, body, enabled, article = false, position = null) {
+  if (!body || !f.work_ai) return;
+  const edited = body.dataset.view === "edited";
+  const task = edited ? "edited_zh" : "translation";
+  const ai = f.work_ai;
+  const rows = translationRows(ai, task);
+  const pending = busyWorkDocument(ai, task);
+  const sources = $$("[data-reading-text]", body);
+  const {anchor, top} = position || pairAnchor(body);
+  const animate = !ai.documents?.[task] || body.wasPending;
+  body.wasPending = pending;
+  if (!pending || !enabled) {
+    body.translationVisibility?.disconnect();
+    delete body.translationVisibility;
+  }
+  function place(node, parts, join = "") {
+    let slot = node.nextElementSibling;
+    if (!slot?.matches(".parallel-text")) slot = null;
+    const ready = parts.length && parts.every(p => p.text?.trim());
+    if (!enabled || (!ready && !pending)) {
+      slot?.remove();
+      return;
+    }
+    if (!slot) {
+      slot = document.createElement(node.matches("li") ? "li" : "div");
+      slot.className = "parallel-text";
+      slot.lang = "zh-Hans";
+      if (edited) {
+        slot.dataset.layer = "ai";
+        slot.dataset.read = "";
+      }
+      node.after(slot);
+    }
+    if (!ready) {
+      if (!slot.classList.contains("waiting")) {
+        slot.classList.add("waiting");
+        slot.setAttribute("aria-hidden", "true");
+        watchTranslationSlot(body, slot);
+      }
+      return;
+    }
+    if (slot.classList.contains("waiting")) {
+      body.translationVisibility?.unobserve(slot);
+      slot.classList.remove("waiting", "in-view");
+      slot.removeAttribute("aria-hidden");
+    }
+    const markup = parts.map(p => {
+      const time = edited ? $("p[data-t]", node)?.dataset.t : p.start;
+      const cue = time == null ? "" : ' data-t="' + Number(time) + '" data-cue';
+      return '<span data-annotation="' + p.key + '"' + cue + '>' + esc(p.text) + '</span>';
+    }).join(join);
+    if (slot.contentKey === markup) return;
+    slot.contentKey = markup;
+    slot.innerHTML = markup;
+    if (animate && !reduced && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+      slot.animate([{opacity:0},{opacity:1}], {duration:170,easing:"ease-out"});
+  }
+  if (!enabled) {
+    for (const slot of $$(".parallel-text", body)) slot.remove();
+  } else if (article) {
+    const texts = articleTextBlocks(f)?.map(b => b.text) || articleParagraphs(f.body);
+    let offset = 0;
+    const grouped = texts.map(text => {
+      const n = articleParagraphs(text).length;
+      const lines = rows.slice(offset, offset + n);
+      offset += n;
+      return lines.length === n ? lines.map(l => l.text).join("\n") : "";
+    });
+    for (const node of sources) {
+      const i = Number(node.dataset.i);
+      place(node, [{key:"translation:" + i, text:grouped[i]}]);
+    }
+  } else if (edited) {
+    $$(".edited-paragraph", body).forEach((section, i) => {
+      const p = $("p[data-i]", section), row = rows[i], key = "edited_zh:" + p.dataset.i;
+      const aligned = row && String(row.index) === p.dataset.i && String(row.end_index) === p.dataset.endI;
+      place(section, [...(row?.heading ? [{key:key + ":heading",text:row.heading}] : []),
+        {key,text:aligned ? row.text : ""}], "\n");
+    });
+  } else {
+    const timeline = body.dataset.view === "timeline";
+    const groups = timeline ? f.transcript.segments.map((_, i) => [i]) : transcriptGroups(f.transcript.segments);
+    groups.forEach((indices, i) => {
+      const node = timeline ? sources[indices.at(-1)]?.closest(".tp") : sources[i];
+      if (node) place(node, indices.map(index => ({key:"translation:" + index,start:f.transcript.segments[index].start,text:rows[index]?.text})));
+    });
+  }
+  if (top < innerHeight) {
+    const delta = anchor.getBoundingClientRect().top - top;
+    if (delta) scrollBy({top:delta,behavior:"instant"});
+  }
+}
+
+function toggleArticleLanguage(event) {
+  const f = item(currentFid()), bar = $("[data-article-version]");
+  if (!bar) return;
+  const show = !bar.translated;
+  rememberLanguage(f, show);
+  updateArticleLanguage(f, show);
+  renderAnnotations(f);
+  if (show) generateWorkDocument("translation", false, true, false, event?.isTrusted === true);
+}
+
+function updateArticleLanguage(f, show) {
+  const bar = $("[data-article-version]");
+  const ai = f.work_ai;
+  if (!bar || !ai || bar.dataset.articleVersion !== ai.version) return;
+  const position = pairAnchor(bar.nextElementSibling);
+  const heading = $(".doc-heading", bar);
+  const control = articleControl(f, show);
+  if (bar.control !== control) {
+    const focused = heading.contains(document.activeElement);
+    heading.innerHTML = "<h2>正文</h2>" + control;
+    bar.control = control;
+    if (focused) focusDocumentAction(heading);
+  }
+  bar.translated = show;
+  pairReading(f, bar.nextElementSibling, show, true, position);
+}
+
 function researchXArticle(f,c) {
   let paragraph = 0;
   const article = f.article;
@@ -654,7 +944,7 @@ function researchXArticle(f,c) {
   const description = xArticleDescription(article, f.description);
   return `<article class="article video-paper x-article">${readerAuthor(f, c)}${f.cover ? `<img class="x-cover" src="${esc(f.cover)}" alt="">` : ""}<div class="manuscript">${head(f)}
     ${description ? `<p class="r-description x-article-description" data-annotation="description">${esc(description)}</p>` : ""}
-    ${workOverview(f)}<div class="doc-bar"><div class="doc-heading"><h2>正文</h2></div></div>
+    ${workOverview(f)}${articleBar(f)}
     <div class="prose x-body reader-prose" data-reading-track="article">${body || `<p>正文待补全</p><button class="btn sm" onclick="openIntake(item(route.arg).url)">重新投递</button>`}</div>
     </div></article>`;
 }
@@ -663,7 +953,7 @@ function researchXArticle(f,c) {
 function researchTextArticle(f, c) {
   return `<article class="article video-paper x-article">${readerAuthor(f, c)}
     <div class="manuscript">${head(f)}${workDescription(f)}${workOverview(f)}
-      ${workArticle(f, "reader-prose x-body")}
+      ${articleBar(f)}${workArticle(f, "reader-prose x-body")}
     </div></article>`;
 }
 
@@ -689,8 +979,12 @@ function researchPost(f, c) {
   </div></article>`;
 }
 
+function articleParagraphs(body) {
+  return (body || "").trim().split(/\n+/).map((p) => p.trim()).filter(Boolean);
+}
+
 function workArticle(f, classes = "") {
-  const paragraphs = (f.body || "").trim().split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  const paragraphs = articleParagraphs(f.body);
   return `<div class="prose ${classes}" data-reading-track="article">${paragraphs.map((p, i) =>
     `<p data-i="${i}" data-annotation="article:${i}" data-reading-text>${esc(p)}</p>`).join("")}</div>`;
 }
@@ -723,10 +1017,10 @@ function zoomImage(index) {
   if (image) openOverlay(`<img alt="作品原图" src="${esc(image)}" class="gallery-original">`, "gallery-reader");
 }
 let imageDocSelection = {};
-function setImageDocMode(mode) {
+function setImageDocMode(mode, event) {
   imageDocSelection = {id: route.arg, mode};
   updateResearchView(item(route.arg));
-  if (mode === "edited") generateWorkDocument("edited", false, true);
+  if (mode === "edited") generateWorkDocument("edited", false, true, false, event?.isTrusted === true);
 }
 
 function imageTextContent(f) {
@@ -740,12 +1034,12 @@ function imageTextContent(f) {
   const byPage = mode === "pages";
   const modes = [["original", "原始文稿"], ["edited", "AI 整理稿"], ["pages", "按图阅读"]];
   return `<div class="doc-bar"><div class="doc-heading"><h2>完整文稿</h2>
-    <details class="doc-source"><summary>来源</summary><small>本机图片文字识别 · ${f.images.length} 张图</small></details></div></div>
+    </div></div>
     ${status ? `<p role="status" class="muted">${esc(status)}</p>` : ""}
     ${!active && (!hasText || job?.error) ? `<button class="btn sm" onclick="recognizeImageText(this)">${job?.error ? "重试识图" : "识别图中文字"}</button>` : ""}
-    ${hasText ? `<div class="doc-tools"><div class="seg glass transcript-modes" role="group" aria-label="文稿显示方式">${modes.map(([key,label]) =>
-      `<button data-mode="${key}" aria-pressed="${key === mode}" class="${key === mode ? "on" : ""}" onclick="setImageDocMode('${key}')">${label}</button>`).join("")}</div></div>
-    ${mode === "edited" && !edited ? workDocumentControl(f.work_ai, "edited", "生成整理稿") : ""}
+    ${hasText ? `<div class="doc-tools"><div class="transcript-modes" role="group" aria-label="文稿显示方式">${modes.map(([key,label]) =>
+      `<button data-mode="${key}" aria-pressed="${key === mode}" class="${key === mode ? "on" : ""}" onclick="setImageDocMode('${key}', event)">${label}</button>`).join("")}</div>
+      <div class="doc-action">${mode === "edited" && !edited && f.work_ai ? documentAction(f.work_ai, "edited", "生成 AI 整理稿") : ""}</div></div>
     <div class="transcript continuous">${edited ? edited.map(p => `<section data-read data-layer="ai">${p.heading ? `<h3>${esc(p.heading)}</h3>` : ""}<p data-annotation="image-edited:${p.index}">${esc(p.text)}</p></section>`).join("") :
       pages.map((paragraphs, index) => paragraphs.length ? `<section>${byPage ? `<h3>第 ${index + 1} 张图</h3>` : ""}
       ${paragraphs.map((lines, paragraph) => `<p data-annotation="image-text:${index}:${paragraph}">${esc(lines.join("\n"))}</p>`).join("")}</section>` : "").join("")}</div>` : ""}`;
@@ -831,7 +1125,7 @@ function applyResearchSeek(video) {
   if (!jump || jump.id !== route.arg || video !== $("#actualVideo") ||
       video.readyState < HTMLMediaElement.HAVE_METADATA) return;
   const t = Number.isFinite(video.duration) ? Math.min(jump.time, video.duration) : jump.time;
-  video.currentTime = t;
+  if (video.currentTime !== t) video.currentTime = t;
   if (jump.playing) video.play().catch(() => {});
   R.seek = null;
   setT(t);
@@ -1054,23 +1348,25 @@ function wireResearchVideo(swapping = false) {
 function researchMounted(id) {
   const f = readerDetail(id);
   if (!f || researchDetailId !== id) return;
-  if (f.card_only) loadPostOriginal(id);
+  if (f.card_only && !f.cloudFeedId) loadPostOriginal(id);
   syncNoteLauncher(f);
   syncSplitTop();
   ambient(f.kind !== "video" && f.cover ? coverStyle(f.cover) : null);
   mountVideoDescription($(".video-description"));
-  if (!f.commentary) startReading(f);
+  if (!f.commentary && (!f.cloudFeedId || f.cloudMember)) startReading(f);
   R.playback?.dispose();
   R.playback = f.kind === "video" ? new ReaderPlayback(f) : null;
   wireResearchVideo();
   R.playback?.mount();
+  if (f.kind === "article") updateArticleLanguage(f, R.chinese);
+  else if (R.chinese) pairReading(f, $("#transcript"), true);
   const documentPanel = $("#research-document");
   documentPanel?.addEventListener("pointerdown", trackTranscriptPointer);
   documentPanel?.addEventListener("pointermove", trackTranscriptPointer);
   documentPanel?.addEventListener("click", followTranscriptClick);
   documentPanel?.addEventListener("keydown", followTranscriptClick);
   updateReadStatus(f);
-  if (!f.commentary) renderAnnotations(f);
+  if (!f.commentary && (!f.cloudFeedId || f.cloudMember)) renderAnnotations(f);
   if (!workRound && hasResearchQueue() && !researchQueue.includes(id)) researchQueue = researchFeed().map((entry) => entry.id);
   updateResearchQueue();
   const video = $("#actualVideo");

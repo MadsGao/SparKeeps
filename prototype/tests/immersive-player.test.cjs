@@ -163,3 +163,33 @@ test("portrait and square floating players keep intrinsic ratio and external act
     }
   }
 });
+
+const { mediaRatio, embedRatio, stageSize } = require("../js/immersive-player.js");
+const baseRatio = 896 / 539;
+test("poster dimensions never stand in for video or override Douyin's canvas", () => {
+  const src = "https://player.bilibili.com/player.html?bvid=BV1EUykz1EF1";
+  const item = { platform: "bilibili", cover_width: 438, cover_height: 330 };
+  assert.equal(embedRatio(item, src), null);
+  Object.assign(item, { video_width: 720, video_height: 1270 });
+  assert.equal(embedRatio(item, src), 720 / 1270);
+  assert.equal(embedRatio(item, src + "&p=2"), null);
+  assert.equal(embedRatio({ ...item, platform: "douyin" }, src), null);
+  for (const w of [NaN, Infinity, 0, -1, 65537, "1920"]) assert.equal(mediaRatio(w, 1080), null);
+});
+
+test("stage centres a decoded video and bounds manuscript travel in both directions", () => {
+  for (const [w,h] of [[1190,860],[480,860],[780,510],[320,450]]) {
+    const poster = stageSize(w, h, baseRatio, null);
+    for (const ratio of [4/3, 9/16, 16/9, 2.39, 1/4, 8]) {
+      const box = stageSize(w, h, baseRatio, ratio);
+      assert.ok(Math.abs(box.width / box.height - box.ratio) < .0001);
+      assert.ok(box.width <= poster.width + .001);
+      assert.ok(box.height <= Math.min(h - 132, 600));
+      assert.ok(Math.abs(box.height + box.reserve - poster.height) <= 48.001);
+    }
+  }
+  assert.equal(stageSize(1190,860,baseRatio,4/3).width, 800);
+  assert.equal(stageSize(1190,860,baseRatio,9/16).width, 337.5);
+  assert.equal(stageSize(480,860,baseRatio,9/16).ratio, 9/16);
+  assert.equal(stageSize(480,860,baseRatio,9/16,true).ratio, baseRatio);
+});

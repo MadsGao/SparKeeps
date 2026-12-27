@@ -40,6 +40,19 @@ test("Douyin preserves string IDs, has no start or progress protocol", () => {
     { ...item, external_id: item.external_id + "&autoplay=1" }]) assert.equal(mount(null, bad), null);
 });
 
+test("synced identifiers fall back to canonical official video URLs", () => {
+  const external_id = "8d34eceb-d5bd-47df-a130-685e53eec64c";
+  const url = "https://www.bilibili.com/video/BV1B7411m7LV?p=3&token=hidden";
+  assert.equal(describe({platform: "bilibili", external_id, url}).src,
+    "https://player.bilibili.com/player.html?bvid=BV1B7411m7LV&p=3&autoplay=0");
+  const path = "/video/7356906132482428172";
+  assert.equal(describe({platform: "douyin", external_id, url: "https://www.douyin.com" + path}).src,
+    "https://open.douyin.com/player/video?vid=7356906132482428172&autoplay=0");
+  for (const host of ["http://www.douyin.com", "https://notdouyin.com", "https://user@douyin.com"]) {
+    assert.equal(describe({platform: "douyin", external_id, url: host + path}), null);
+  }
+});
+
 test("video metadata overrides poster shape, only embedded Douyin adds its controls", () => {
   const { dimensions } = window.onlinePlayer;
   const item = { platform: "douyin", cover_width: 330, cover_height: 441 };
@@ -123,4 +136,47 @@ test("only the final Bilibili request replaces the frame, zero resets, close can
   handle.destroy();
   assert.equal(pending.size,0);
   assert.equal(locate(handle,8),false);
+});
+
+
+test("the desktop sets the official embed policy before assigning src", () => {
+  class ResizeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  const desktopWindow = { webkit: { messageHandlers: { desktopUpdates: {} } } };
+  const frameDocument = { createElement() {
+    return {
+      style: {},
+      set src(value) {
+        assert.equal(this.referrerPolicy, "strict-origin-when-cross-origin");
+        this.url = new URL(value);
+      },
+    };
+  } };
+  const source = fs.readFileSync(path.join(__dirname, "../js/online-player.js"), "utf8");
+  vm.runInNewContext(source, { window: desktopWindow, document: frameDocument, URL, ResizeObserver });
+  const host = { clientWidth: 896, replaceChildren(frame) { this.frame = frame; } };
+  for (const [platform, external_id, domain] of [
+    ["douyin", "7714746727739264282", "open.douyin.com"],
+    ["bilibili", "BV1Zs411876q", "player.bilibili.com"],
+  ]) {
+    desktopWindow.onlinePlayer.mount(host, { platform, external_id });
+    assert.equal(host.frame.url.hostname, domain);
+    assert.equal(host.frame.url.protocol, "https:");
+  }
+  assert.equal(desktopWindow.onlinePlayer.mount(host, { platform: "x", external_id: "123" }), null);
+});
+
+test("an explicit play request opts into autoplay and preserves the public fallback", () => {
+  const host = { replaceChildren(node) { this.frame = node; } };
+  const item = {
+    platform: "bilibili",
+    url: "https://www.bilibili.com/video/BV1B7411m7LV?p=3&token=secret",
+  };
+  mount(host, item, { autoplay: true, start: 12 });
+  assert.equal(host.frame.allow, "autoplay; fullscreen");
+  assert.equal(new URL(host.frame.src).searchParams.get("autoplay"), "1");
+  assert.equal(describe(item).original, "https://www.bilibili.com/video/BV1B7411m7LV?p=3");
+  assert.equal(window.onlinePlayer.stageRatio, 896 / 539);
 });

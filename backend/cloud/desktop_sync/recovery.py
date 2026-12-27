@@ -101,7 +101,6 @@ def install(host,data):
                     c.put(r)
                 db.execute("CREATE TABLE IF NOT EXISTS restore_undo(backup TEXT,key TEXT,staged TEXT,PRIMARY KEY(backup,key))")
                 db.executemany("INSERT INTO restore_undo VALUES(?,?,?)",[(backup.name,c.ids[x["id"]],encode(c.rows[c.ids[x["id"]]])) for x in plan["changes"]])
-            host.dirty.set()
             return dict(staged=len(plan["changes"]),backup=backup.name)
 
     def checked(*args):

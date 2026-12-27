@@ -1,11 +1,11 @@
 """In-process transport, temporary profiles, real SQLite migrations and router handlers."""
 
 import base64
-from contextlib import closing
+from contextlib import closing, nullcontext
 from hashlib import sha256
 import json
 import sqlite3
-from threading import Event, RLock
+from threading import RLock
 from types import SimpleNamespace
 import unittest
 
@@ -88,6 +88,7 @@ class Native(unittest.TestCase):
         host = SimpleNamespace(
             router=APIRouter(),
             lock=RLock(),
+            reserve_sync=nullcontext,
             active=profile,
             Desktop=Desktop,
             require_profile=lambda: profile,
@@ -252,7 +253,6 @@ class Native(unittest.TestCase):
             patch.object(db, "DATA", self.path.parent),
             patch.object(host, "active", profile),
             patch.object(host, "signed_in", profile),
-            patch.object(host, "dirty", Event()),
         ):
             profile.initialize()
             replacement.initialize()
@@ -261,7 +261,9 @@ class Native(unittest.TestCase):
                 self.assertEqual(routes["/session"]()["pending"], 0)
                 with db.connect(write=True) as conn:
                     conn.execute("INSERT INTO ideas(id,text,created) VALUES('id','本机观点',10)")
-                self.assertTrue(host.dirty.is_set())
+                host.scheduled_step(profile)
+                self.assertFalse(api.calls)
+                self.assertGreater(routes["/session"]()["pending"], 0)
                 result = routes["/sync"]()
                 self.assertEqual(result["progress"]["pending"], 0)
                 routes["/light/review"](dict(order=["ideas:id"], day="2026-12-22", position=1))

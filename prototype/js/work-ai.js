@@ -8,7 +8,7 @@ function activeWorkJob(job) {
 function workDocumentJob(ai, task) {
   const job = ai.jobs?.[task];
   if (["queued", "running"].includes(job?.state)) return job;
-  if (workRequests.has(`${currentFid()}:${task}`)) return { state: "submitting" };
+  if (workRequests.has(`${desktopProfile}:${currentFid()}:${ai.version}:${task}`)) return { state: "submitting" };
   return job;
 }
 
@@ -16,17 +16,20 @@ function busyWorkDocument(ai, task) {
   return ["submitting", "queued", "running"].includes(workDocumentJob(ai, task)?.state);
 }
 
-function workDocumentControl(ai, task, label, ready = Boolean(ai.documents?.[task])) {
+function workDocumentControl(ai, task, label, ready = Boolean(ai.documents?.[task]), compact = false) {
   if (ai.restored && ready) return "";
   if (ai?.jobs?.[task]?.error_code === "MODEL_CONFIRM") return '<span role="status">AI 请求结果未知，请在任务中心确认是否重新请求。</span>';
   const job = workDocumentJob(ai, task);
   if (busyWorkDocument(ai, task)) {
     const status = job.state === "submitting" ? "正在提交" : job.state === "queued" ?
-      (job.error ? `${job.error} 等待自动重试` : "等待 AI 处理") : (job.step || "正在连接 AI");
-    return `<span class="work-ai-progress" role="status">${esc(status)}</span>`;
+      (job.error ? `${job.error} 等待自动重试` : "等待 AI 处理") : (job.step || (task === "edited" ? "正在整理" : task === "overview" ? "正在连接 AI" : "正在翻译"));
+    const count = status.match(/(\d+\s*\/\s*\d+)/);
+    const stage = task === "edited" ? "整理中" : "翻译中";
+    const text = task !== "overview" && count ? `${stage} · ${count[1]}` : status;
+    return `<span class="work-ai-progress" role="status" title="${esc(status)}">${esc(text)}</span>`;
   }
   if (["failed", "waiting"].includes(job?.state)) return `<span class="muted" role="status">${esc(job.error || jobState[job.state])}</span>
-    <button class="btn sm" onclick="generateWorkDocument('${task}', true)">重试</button>${job.error_code?.startsWith("CLI_") ? `<button class="btn sm" onclick="generateWorkDocument('${task}', true, false, true)">本次使用默认 API</button>` : ""}`;
+    <button class="btn sm" onclick="generateWorkDocument('${task}', true)">重试</button>${!compact && job.error_code?.startsWith("CLI_") ? `<button class="btn sm" onclick="generateWorkDocument('${task}', true, false, true)">本次使用默认 API</button>` : ""}`;
   return `<button class="btn sm${ready ? " ghost" : ""}" onclick="generateWorkDocument('${task}', ${ready})">${ready ? "重新生成" : label}</button>`;
 }
 
@@ -73,14 +76,15 @@ async function pollWorkDocuments() {
   if (workPollRunning || route.name !== "research" || $("#overlay.on") || getSelection()?.toString()) return;
   const id = route.arg;
   const ai = item(id)?.work_ai;
-  const pending = Object.entries(ai?.jobs || {}).filter(([, job]) => ["queued", "running"].includes(job.state));
+  const pending = Object.entries(ai?.jobs || {}).filter(([, job]) => job.id != null && ["queued", "running"].includes(job.state));
   if (!pending.length) return;
+  const profile = desktopProfile;
   workPollRunning = true;
   try {
     const results = await Promise.allSettled(pending.map(async ([task, job]) =>
       [task, await request(`/jobs/${job.id}`, "GET", undefined, { cache: "no-store" })]));
     const f = item(id);
-    if (currentFid() !== id || f?.work_ai?.version !== ai.version) return;
+    if (desktopProfile !== profile || currentFid() !== id || f?.work_ai?.version !== ai.version) return;
     let changed = false;
     let finished = false;
     const previews = [];
@@ -89,12 +93,17 @@ async function pollWorkDocuments() {
       const [task, { preview, ...job }] = result.value;
       const old = f.work_ai.jobs[task];
       if (old?.id !== job.id || !["queued", "running"].includes(old.state)) continue;
-      if (job.state === "done") finished = true;
+      if (preview?.pairs || old.preview?.pairs) {
+        job.preview = (preview?.pairs?.length ?? 0) >= (old.preview?.pairs?.length ?? 0) ? preview : old.preview;
+        if (job.preview !== old.preview) changed = true;
+        if (job.state !== "done") f.work_ai.jobs[task] = job;
+      }
+      if (job.state === "done" || ["STALE_SOURCE", "STALE_EDITED"].includes(job.error_code)) finished = true;
       else if (job.state !== old.state || job.step !== old.step || job.error !== old.error) {
         f.work_ai.jobs[task] = job;
         changed = true;
       }
-      previews.push([task, preview]);
+      if (!preview?.pairs) previews.push([task, preview]);
     }
     if (finished) await run(refreshResearchDocument);
     else if (changed) updateResearchView(f);
@@ -105,32 +114,57 @@ async function pollWorkDocuments() {
 }
 setInterval(pollWorkDocuments, 400);
 
-async function generateWorkDocument(task, refresh = false, automatic = false, defaultApi = false) {
+async function generateWorkDocument(task, refresh = false, automatic = false, defaultApi = false, gesture = false) {
   const id = currentFid();
   const f = item(id);
   const ai = f?.work_ai;
-  const key = `${id}:${task}`;
+  const key = `${desktopProfile}:${id}:${ai?.version}:${task}`;
   const job = ai?.jobs?.[task];
-  if (!ai?.available) return;
-  if (task !== "overview" && !ai.documents?.[task] && R.waitingDocs && !R.waitingDocs.has(task)) {
+  const translation = task === "translation" || task === "edited_zh";
+  if (!ai?.available || (automatic && !gesture)) return;
+  if (translation && ai.restored && !ai.documents[task] && !ai.manual_translation?.[task]) {
+    restoreSourceView(f, task, ai.translation_error || "当前整理稿没有匹配的本机来源，请先同步原稿。");
+    return;
+  }
+  if (task === "edited" && !ai.documents?.[task] && R.waitingDocs && !R.waitingDocs.has(task)) {
     R.waitingDocs.set(task, { mode: R.mode, chinese: R.chinese, version: ai.version, y: scrollY, deferred: false });
   }
+  if (translation && ai.restored && ai.documents[task]) return;
   if (workRequests.has(key) || (activeWorkJob(job) && job.state !== "waiting")) return;
   if (automatic && (ai.documents?.[task] || ["failed", "waiting"].includes(job?.state))) return;
+  if (!automatic && task === "edited" && f.kind === "video" && R.mode === "edited") armEdition(f);
+  const profile = desktopProfile;
   workRequests.add(key);
   updateResearchView(f);
   try {
-    await run(async () => {
-      const result = job?.state === "waiting" ? await request(`/jobs/${job.id}/retry`, "POST") :
-        await request(`/contents/${id}/work-ai`, "POST", { task, refresh, default_api: defaultApi });
-      const latest = item(id)?.work_ai;
-      if (latest?.version === ai.version) {
-        latest.jobs[task] = { id: result.job_id, state: "queued" };
+    let failure;
+    const submitted = await run(async () => {
+      try {
+        const result = job?.state === "waiting" ? await request(`/jobs/${job.id}/retry`, "POST") :
+          await request(`/contents/${id}/work-ai`, "POST", { task, refresh, default_api: defaultApi, version: ai.version,
+            ...(task === "edited_zh" ? {edition_version:ai.edition_version} : {}),
+            ...(translation ? { binding: ai.manual_translation?.[task] } : {}) });
+        const latest = item(id)?.work_ai;
+        if (desktopProfile === profile && latest?.version === ai.version) {
+          latest.jobs[task] = { id: result.job_id, state: "queued",
+            preview: ["STALE_SOURCE", "STALE_EDITED"].includes(job?.error_code) ? undefined : job?.preview };
+        }
+        return true;
+      } catch (error) {
+        failure = error.message;
+        if (!translation || !ai.restored) throw error;
       }
     });
+    if (desktopProfile !== profile) return;
+    if (!submitted && task === "edited" && currentFid() === id) R.editionIntent = null;
+    if (!submitted && translation && ai.restored && currentFid() === id && item(id)?.work_ai?.version === ai.version) {
+      restoreSourceView(item(id), task, failure || "提交失败，请重试");
+    } else if (!submitted && item(id)?.work_ai === ai && (!job || job.state === "done")) {
+      ai.jobs[task] = {state:"failed",error:"提交失败，请重试"};
+    }
   } finally {
     workRequests.delete(key);
-    if (currentFid() === id) updateResearchView(item(id));
+    if (profile === desktopProfile && currentFid() === id && item(id)?.work_ai?.version === ai.version) updateResearchView(item(id));
   }
 }
 

@@ -133,10 +133,13 @@ def delta(db,key,body,current,counts):
                     return current
                 merged.pop(field)
     for field,value in body.items():
+        if field == "detail" and isinstance(previous := current.get(field), dict):
+            if previous.get("source") == value.get("source"):
+                value = {**previous, **value}
         if field in baseline and baseline[field]==value:continue
         if field not in current or (old and field in baseline and baseline[field]==current[field]):
             merged[field]=value
-        elif old and current.get(field)!=value:
+        elif (old or field in ("detail", "videoSize")) and current.get(field)!=value:
             counts["review"]+=1
             return current
     if key.startswith("meta:"):compact(merged)
@@ -199,7 +202,7 @@ def run(profile,client,data,previous):
                 values.append([st.st_ino,st.st_size,st.st_mtime_ns])
             except FileNotFoundError:
                 values.append(None)
-        return encode([consent[0],values])
+        return encode([consent[0],values,me.get("workDetailSupported") is True])
     tracked = db.execute("SELECT 1 FROM sqlite_master WHERE name='history_checkpoint'").fetchone()
     stamp = fingerprint() if tracked else None
     if tracked and not current.get() and not previous and not any(json.loads(consent[1]).values()) and db.execute(
@@ -247,14 +250,18 @@ def run(profile,client,data,previous):
     light.pull(client, api)
     assets.pull(client, api)
     problems=[]
-    force = bool(current.get() or previous or any(json.loads(consent[1]).values()))
+    stamp_row = db.execute("SELECT stamp FROM history_checkpoint WHERE id=1").fetchone() if tracked else None
+    old_stamp = json.loads(stamp_row[0]) if stamp_row else []
+    rich = me.get("workDetailSupported") is True
+    force = bool(current.get() or previous or any(json.loads(consent[1]).values())
+                 or (rich and (len(old_stamp) < 3 or old_stamp[2] is not True)))
     selection, receipt = history_changes.read(db,path,consent[0],full=force)
     native_selection, native_receipt = history_changes.read(
         db,profile.path,consent[0]+":native",full=force)
-    docs,aliases,replies=light.collect(client,path,problems=problems,selection=selection)
+    docs,aliases,replies=light.collect(client,path,problems=problems,selection=selection,rich=rich)
     # Account-side captures use their existing object ID and private cache.
     # Do not re-import cloud projections as if they were original source rows.
-    native,_,_=light.collect(client,profile.path,native=True,problems=problems,selection=native_selection)
+    native,_,_=light.collect(client,profile.path,native=True,problems=problems,selection=native_selection,rich=rich)
     for key,body in native.items():docs.setdefault(key,body)
     if scope(profile,data,me)!=consent[0]:raise ValueError("source changed")
     with db:
@@ -347,5 +354,4 @@ def install(host,data):
             if body.get("accountId")!=p.account or body.get("confirm") is not True:
                 raise HTTPException(409,"请确认此账户的历史资料范围")
             grant(p,data)
-            host.dirty.set()
             return {"authorized":True}
