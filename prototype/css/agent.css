@@ -83,6 +83,11 @@
 .x-account-status { grid-column: 2 / 5; overflow-wrap: anywhere; }
 .account-cell-status { display: grid; min-width: 0; gap: 3px; }
 .account-cell-status b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+#account-connections [data-account-state="signed_out"]::before { background: color-mix(in srgb, var(--text-1) 60%, var(--surface-1)); }
+#account-connections [data-account-state="signed_in"]::before { background: var(--ai); }
+#account-connections [data-account-state="ok"]::before { background: var(--up); }
+#account-connections [data-account-state="attention"]::before { background: var(--accent); }
+#account-connections [data-account-state="pending"]::before { background: light-dark(#89579b, #c58adf); }
 
 .agent-section-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
 .agent-section-head h2 { margin:0; }

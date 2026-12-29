@@ -329,6 +329,7 @@ async function loadSettings() {
     request("/agents"), request("/settings/reading"), request("/settings/x-api"), request("/settings/components"),
   ]);
   setConnectedAgents(agents);
+  D.approvals = agents.approvals.filter(row => row.state === "pending");
   D.settings = { accounts, asr, llm, video, reading, xApi, components };
 }
 let researchRequest = null;
@@ -491,11 +492,19 @@ async function contentAction(id, action, button) {
       } finally { if (button) button.disabled = false; }
       return;
     } else {
-      const result = await request("/contents/" + id + "/" + action, "POST");
-      if (result.job_id) followJob(result.job_id, () => refreshPage());
-      toast(({ transcribe: "转写已排队" })[action]);
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      try {
+        const result = await request("/contents/" + id + "/" + action, "POST");
+        if (result.job_id) followJob(result.job_id, job => {
+          const outcome = job.result?.transcript_outcome;
+          if (outcome) toast(transcriptOutcome(outcome));
+          return refreshPage();
+        });
+        if (action === "transcribe") toast(result.reused ? "该作品已有转写任务" : "转写已排队");
+        await refreshPage();
+      } finally { if (button) button.disabled = false; }
     }
-    await refreshPage();
   });
 }
 

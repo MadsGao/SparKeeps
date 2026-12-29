@@ -206,9 +206,7 @@ function workOverviewContent(f) {
     ${ai.source === "description" ? '<small class="muted">基于作品简介</small>' : ""}
     ${overview ? `<p>${esc(overview.summary)}</p>` : busyWorkDocument(ai, "overview") ? workDocumentLoading("overview") : ""}`;
   const points = overview?.points || [];
-  return { intro, count: points.length, points: points.map((point, i) => `<li><p>${esc(point.text)}</p>
-        <details data-point="${i}"><summary>查看依据</summary>${point.explanation ? `<p>${esc(point.explanation)}</p>` : ""}${workCitation(point)}
-          <button class="btn sm ghost" onclick="saveWorkPoint(${i})">存为灵感</button></details></li>`).join("") };
+  return { intro, count: points.length, points: points.map(point => `<li><p>${esc(point.text)}</p></li>`).join("") };
 }
 
 function updateWorkOverview(f) {
@@ -226,10 +224,8 @@ function updateWorkOverview(f) {
   else if (!disclosure) overview.insertAdjacentHTML("beforeend", workPoints(next.points, next.count));
   else if (R.overview.points !== next.points) {
     const list = $("ol", disclosure);
-    const expanded = new Set($$("details[open]", list).map(point => point.dataset.point));
     $(".work-points-count", disclosure).textContent = next.count;
     list.innerHTML = next.points;
-    $$("details", list).forEach(point => { point.open = expanded.has(point.dataset.point); });
   }
   R.overview = next;
 }

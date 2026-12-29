@@ -45,11 +45,11 @@
       <main id="view"></main>
     </div>
   </div>
-  <dialog class="support-card" id="early-support" aria-label="支持与更新" onkeydown="event.stopPropagation()" onpaste="event.stopPropagation()">
+  <dialog class="support-card" id="early-support" aria-label="更新与新功能" onkeydown="event.stopPropagation()" onpaste="event.stopPropagation()">
     <header class="support-bar">
-      <div class="support-tabs" role="tablist" aria-label="支持与更新" onkeydown="supportTabKey(event)">
+      <div class="support-tabs" role="tablist" aria-label="更新与新功能" onkeydown="supportTabKey(event)">
         <button role="tab" id="log-tab" aria-selected="true" aria-controls="log-panel" onclick="selectSupportTab(this)" autofocus>更新日志</button>
-        <button role="tab" id="offer-tab" aria-selected="false" aria-controls="offer-panel" tabindex="-1" onclick="selectSupportTab(this)">早期支持</button>
+        <button role="tab" id="offer-tab" aria-selected="false" aria-controls="offer-panel" tabindex="-1" onclick="selectSupportTab(this)">云同步</button>
       </div>
       <a href="https://madsgogo.com" target="_blank" rel="noopener noreferrer" class="support-author" aria-label="打开烧麦的作者主页"><img src="assets/shaomai.webp" alt="">作者 <span aria-hidden="true">↗</span></a>
       <form method="dialog"><button aria-label="关闭弹窗">×</button></form>
@@ -68,34 +68,15 @@
       <!-- desktop release notes -->
       <article data-update="2026-12-02-support-tabs">
         <time datetime="2026-12-02">2026.12.02</time>
-        <div><h3>支持与更新，有了固定入口</h3>
-          <p>从侧栏打开「支持与更新」，就能读到最近的变化。新日志会在入口显示小圆点，读过后自动消失。</p>
-          <p>灵感库桌面版免费使用，本地保存的素材数量不受限制。打开「早期支持」，可以了解早期支持者权益。</p>
+        <div><h3>更新与新功能，有了固定入口</h3>
+          <p>从侧栏打开「更新与新功能」，就能读到最近的变化。新日志会在入口显示小圆点，读过后自动消失。</p>
+          <p>灵感库桌面版免费使用，本地保存的素材数量不受限制。侧栏云朵可查看多端同步权益。</p>
         </div>
       </article>
       </div>
     </section>
     <section id="offer-panel" class="support-offer" role="tabpanel" aria-labelledby="offer-tab" tabindex="0" inert>
-      <div class="support-pass" onpointermove="lightSupportPass(event)" onpointerleave="this.removeAttribute('style')">
-        <div class="pass-copy">
-          <div class="pass-brand"><img src="assets/lingganku-logo.png" alt="">灵感库</div>
-          <div class="pass-intro">
-            <h3>成为早期支持者</h3>
-            <p>支持灵感库持续开发，陪我们一起成长。</p>
-          </div>
-          <div class="pass-price"><span>早期支持价</span><strong>¥29</strong></div>
-          <p>正式版上线后，赠送一年云同步服务。</p>
-        </div>
-        <figure class="support-payment">
-          <img src="assets/early-support.jpg" width="161" height="163" alt="早期支持付款二维码">
-          <figcaption>扫码支持时，请备注<strong>接收权益的邮箱</strong></figcaption>
-        </figure>
-      </div>
-      <div class="pass-benefits">
-        <h4>早期支持者权益</h4>
-        <ul><li>正式版上线后，赠送一年官方云同步服务。</li></ul>
-      </div>
-      <div class="support-rules"><p>灵感库桌面版免费使用，本地保存的素材数量不受限制。官方云同步服务按需订阅。赠送期满后，可自主选择是否续订，不续订也不影响本地使用。</p></div>
+
     </section>
   </dialog>
   <div class="sel-bar glass" id="selBar" role="group" aria-label="选中文字" hidden>
@@ -169,6 +150,8 @@
   <script src="js/cloud-light.js?v=desktop-overview-30"></script>
   <link rel="stylesheet" href="css/profile.css?v=sync-schedule"><script src="js/profile.js?v=sync-schedule"></script>
   <script src="js/cloud-account.js?v=desktop-overview-30"></script>
+  <link rel="stylesheet" href="css/sync-offer.css">
+  <script src="js/cloud-ui.js"></script>
   <script src="js/app.js?v=feed-3cac06"></script>
   <script src="js/scroll-overlay.js?v=b3-verify-fix"></script>
 </body>

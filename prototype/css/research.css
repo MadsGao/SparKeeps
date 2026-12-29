@@ -38,14 +38,14 @@
   background: color-mix(in srgb, var(--text-2) 58%, transparent);
   transition: width .24s cubic-bezier(.2,.8,.2,1), height .24s cubic-bezier(.2,.8,.2,1), background .18s, box-shadow .18s;
 }
-.work-dock.open .work-dock-bar::before {
+.work-dock.open:where(:not(.dock-pinned)) .work-dock-bar::before {
   width: 100%; height: 32px; background: color-mix(in srgb, var(--surface-1) 90%, transparent);
   backdrop-filter: blur(12px); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent), 0 2px 6px #0001;
 }
 .dock-grip { position: absolute; z-index: 1; width: 48px; height: 44px; border-radius: 22px; }
 .work-dock.open .dock-grip { width: 16px; }
 #work-directions { position: relative; width: 100%; display: flex; justify-content: space-between; opacity: 0; transition: opacity .09s; }
-.work-dock.open #work-directions { opacity: 1; transition: opacity .14s .07s; }
+.work-dock.open:where(:not(.dock-pinned)) #work-directions { opacity: 1; transition: opacity .14s .07s; }
 #work-directions button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 22px; }
 #work-directions button::before, #work-directions svg { grid-area: 1 / 1; }
 #work-directions button::before {
@@ -62,50 +62,82 @@
 }
 #work-directions button:focus-visible { --arrow-scale: 1.125; --arrow-tint: .10; }
 #work-directions button:disabled { opacity: .28; }
-.work-dock.dock-pinned { bottom: max(16px, env(safe-area-inset-bottom)); width: 96px; z-index: 45; }
-.dock-pinned .work-dock-bar { position: absolute; top: 4px; left: 50%; width: 32px; transform: translateX(-50%); transition: width .26s cubic-bezier(.2,.8,.2,1), transform .2s cubic-bezier(.2,.8,.2,1); }
-.dock-pinned:not(.open) .work-dock-bar { transition-duration: .2s; transition-timing-function: cubic-bezier(.4,0,.2,1); }
-.dock-pinned.open .work-dock-bar { width: 240px; }
-.dock-pinned.open:has(.dock-delete.confirm-armed) .work-dock-bar { width: 284px; transform: translateX(calc(-50% + 22px)); }
-.dock-pinned .work-dock-bar::before { bottom: 0; width: 32px; height: 4px; background: var(--text-3); box-shadow: 0 1px 3px #0003; transition: width .26s cubic-bezier(.2,.8,.2,1), height .26s cubic-bezier(.2,.8,.2,1), background-color .26s, box-shadow .26s; }
-.dock-pinned:not(.open) .work-dock-bar::before { transition-duration: .2s; transition-timing-function: cubic-bezier(.4,0,.2,1); }
-.dock-pinned.open .work-dock-bar::before { width: 100%; height: 44px; background: color-mix(in srgb, var(--surface-1) 76%, transparent); backdrop-filter: blur(20px) saturate(1.6); -webkit-backdrop-filter: blur(20px) saturate(1.6); box-shadow: inset 0 0 0 1px var(--glass-line), inset 0 1px 0 var(--glass-hi), var(--float-shadow); }
-.dock-pinned.open:has(.dock-delete.confirm-armed) .work-dock-bar::before { background: color-mix(in srgb, var(--surface-1) 98%, transparent); }
-.dock-pinned .dock-grip { left: 50%; width: 96px; transform: translateX(-50%); z-index: 0; }
-.dock-pinned.open .dock-grip { pointer-events: none; }
-.dock-pinned #work-directions { z-index: 1; width: max-content; display: flex; align-items: center; opacity: 0; transition: opacity .08s linear; }
-.dock-pinned.open #work-directions { opacity: 1; transition: opacity .13s .13s linear; }
-.dock-pinned:not(.open) #work-directions { pointer-events: none; }
-.dock-pinned #work-directions button { flex: none; position: relative; width: 44px; height: 44px; padding: 0; color: var(--text-1); }
-.dock-pinned #work-directions svg { width: 20px; height: 20px; stroke-width: 2.1; scale: 1; }
-.dock-pinned #work-directions .dock-back svg { transform: translateX(.5px); }
-.dock-pinned #work-directions .dock-next svg { transform: rotate(180deg); }
+/* A fixed centre and a transparent track keep the text beside the grip selectable. */
+.work-dock.dock-pinned {
+  bottom: max(16px, env(safe-area-inset-bottom)); width: min(258px, 100%); z-index: 45; pointer-events: none;
+  /* Phone .nav-shell tokens, with an extra surface wash over dense text. */
+  --nav-tint: rgb(0 0 0 / 40%); --nav-edge: rgb(255 255 255 / 18%);
+  --nav-shadow: rgb(0 0 0 / 28%); --glass-glint: rgb(255 255 255 / 18%);
+}
+[data-theme="light"] .dock-pinned {
+  --nav-tint: rgb(255 255 255 / 32%); --nav-edge: rgb(15 20 25 / 15%);
+  --nav-shadow: rgb(0 0 0 / 8%); --glass-glint: rgb(255 255 255 / 65%);
+}
+.dock-pinned .work-dock-bar {
+  position: absolute; width: 96px; height: 32px; border-radius: 999px;
+  grid-template-columns: minmax(0, 1fr); overflow: hidden; pointer-events: auto;
+  background: color-mix(in srgb, var(--nav-tint) 48%, var(--surface-1));
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  box-shadow: inset 0 1px var(--glass-glint), 0 0 0 1px var(--nav-edge), 0 4px 12px var(--nav-shadow);
+  transition: width 280ms cubic-bezier(.22,.8,.24,1), height 280ms cubic-bezier(.22,.8,.24,1);
+}
+.dock-pinned .work-dock-bar::before { content: none; }
+.dock-pinned.open .work-dock-bar { width: 258px; height: 54px; }
+.dock-pinned .dock-grip {
+  inset: 0; margin: auto; width: 96px; height: 32px;
+  display: flex; align-items: center; justify-content: space-evenly;
+  color: var(--text-1); transition: opacity 140ms ease-out 65ms;
+}
+.dock-pinned .dock-grip svg { width: 17px; height: 17px; stroke-width: 2.1; }
+.dock-pinned .dock-grip svg:last-child { transform: rotate(180deg); }
+.dock-pinned .dock-grip span { font: 600 12px/1 system-ui; letter-spacing: 2px; padding-left: 2px; }
+.dock-pinned.open .dock-grip { opacity: 0; pointer-events: none; transition-delay: 0s; }
+.dock-pinned:has(.dock-grip:focus-visible) .work-dock-bar { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dock-pinned #work-directions { position: absolute; width: 240px; align-items: center; opacity: 1; }
+.dock-pinned:not(.ready) #work-directions { pointer-events: none; }
+.dock-pinned #work-directions button { flex: none; position: relative; padding: 0; color: var(--text-1); }
+.dock-pinned #work-directions > * {
+  translate: 0 4px; opacity: 0;
+  transition: translate 140ms ease-in, opacity 100ms ease-in;
+}
+.dock-pinned.open #work-directions > * {
+  translate: 0 0; opacity: 1;
+  transition: translate 150ms ease-out var(--reveal, 80ms), opacity 140ms ease-out var(--reveal, 80ms);
+}
+.dock-pinned.open #work-directions button:disabled { opacity: .28; }
+.dock-pinned #work-directions .dock-bookmark { --reveal: 50ms; }
+.dock-pinned #work-directions :is(.dock-prev,.dock-next) { --reveal: 125ms; }
+.dock-pinned #work-directions button::before { width: 36px; height: 36px; border-radius: 50%; }
+.dock-pinned #work-directions button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.dock-pinned #work-directions svg { width: 21px; height: 21px; stroke-width: 1.9; scale: var(--arrow-scale, 1); }
+.dock-pinned #work-directions :is(.dock-prev,.dock-next) svg { stroke-width: 2.3; }
+.dock-pinned #work-directions button:enabled:active { --arrow-scale: .91; --arrow-tint: .15; }
 .dock-pinned #work-directions #research-disposition { font-size: 13px; line-height: 1.2; text-wrap: balance; }
 .dock-pinned #work-directions #research-disposition::before { position: absolute; }
 .dock-pinned #work-directions .dock-bookmark.saved { color: var(--accent); }
-.dock-pinned #work-directions .dock-delete { border: 0; background: transparent; transition: width .2s cubic-bezier(.2,.8,.2,1), box-shadow .2s; }
+.dock-pinned #work-directions .dock-delete { border: 0; background: transparent; }
 .dock-pinned #work-directions .dock-delete svg { transform: translateY(.25px); transition: opacity .08s; }
-.dock-pinned #work-directions .dock-delete::before { display: none; }
+.dock-pinned #work-directions .dock-delete:is(:hover, :focus-visible) { color: var(--down); }
+.dock-pinned #work-directions .dock-delete.confirm-armed::before { display: none; }
 .dock-pinned #work-directions .dock-delete .confirm-word { position: absolute; inset: 0; display: grid; place-items: center; max-width: none; margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .02em; }
 .dock-pinned #work-directions .dock-delete.confirm-armed .confirm-word { max-width: none; margin: 0; }
-.dock-pinned #work-directions .dock-delete.confirm-armed { width: 88px; color: var(--down); background: var(--down-soft); box-shadow: none; }
+.dock-pinned #work-directions .dock-delete.confirm-armed { width: 88px; margin-right: -44px; color: var(--down); background: var(--down-soft); box-shadow: none; }
 .dock-pinned #work-directions .dock-delete.confirm-armed svg { opacity: 0; }
 .dock-pinned #work-directions .dock-delete.confirm-armed .confirm-word { transition: opacity .1s .08s; }
-.dock-pinned #work-directions .dock-next { transition: opacity .08s, transform .2s; }
-.dock-pinned:has(.dock-delete.confirm-armed) #work-directions .dock-next { opacity: 0; transform: translateX(-44px); pointer-events: none; }
-.dock-pinned .dock-separator { flex: none; width: 1px; height: 20px; margin: 0 4.5px; background: var(--hairline-strong); }
+.dock-pinned:has(.dock-delete.confirm-armed) #work-directions .dock-next { opacity: 0; pointer-events: none; transition: none; }
+.dock-pinned .dock-separator { flex: none; width: 1px; height: 18px; margin: 0 4.5px; background: var(--hairline-strong); }
+.dock-pinned:has(.confirm-armed) .dock-separator:last-of-type { visibility: hidden; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .dock-pinned .work-dock-bar { background: var(--surface-1); }
+}
 @media (prefers-reduced-motion: reduce) {
   .work-dock, .work-dock-bar, .work-dock-bar::before, .work-dock #work-directions, #work-directions svg, #work-directions button::before { transition: none; }
-  .dock-pinned .work-dock-bar { width: 240px; transition: none; }
-  .dock-pinned .work-dock-bar::before { height: 44px; opacity: 0; transition: opacity .12s linear !important; }
-  .dock-pinned .dock-grip::after { content: ""; position: absolute; left: 32px; bottom: 0; width: 32px; height: 4px; border-radius: 2px; background: var(--text-3); opacity: 1; transition: opacity .12s linear !important; }
-  .dock-pinned.open .work-dock-bar::before { opacity: 1; }
-  .dock-pinned.open .dock-grip::after { opacity: 0; }
-  .dock-pinned.open #work-directions { transition: opacity .12s linear !important; }
+  .dock-pinned .work-dock-bar, .dock-pinned .dock-grip, .dock-pinned #work-directions > * { transition: none !important; translate: none; }
+  .dock-pinned .work-dock-bar::before, .dock-pinned #work-directions svg { transition: none; scale: 1; }
   .dock-pinned #work-directions .dock-delete, .dock-pinned #work-directions .dock-next, .dock-pinned #work-directions .confirm-word { transition: none !important; }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .dock-pinned.open .work-dock-bar::before { background: var(--surface-1); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1.5px var(--text-1), var(--float-shadow); }
+  .dock-pinned .work-dock-bar { background: var(--surface-1); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1.5px var(--text-1), var(--float-shadow); }
   .dock-pinned #work-directions svg { stroke-width: 2.4; }
   .dock-pinned .dock-separator { background: var(--text-2); }
 }
@@ -304,6 +336,14 @@ button.work-citation:hover { background: var(--ai-wash); }
 }
 @media (max-width: 760px) {
   .reader { padding-bottom: 32px; }
+  .reader:has(~ .dock-pinned) { padding-bottom: 96px; }
+}
+@media (max-width: 1100px) {
+  /* The local preview injects a fixed notice at bottom right. Keep it below the controls. */
+  body:has(.dock-pinned) > aside[style^="position:fixed;right:22px;bottom:22px;z-index:110"] {
+    bottom: 1px !important; padding: 0 6px !important; font: 11px/15px system-ui !important;
+    pointer-events: none;
+  }
 }
 
 /* Colour only, fading into the reader without duplicating the poster. */
@@ -347,6 +387,8 @@ button.work-citation:hover { background: var(--ai-wash); }
 .doc-heading, .doc-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .doc-heading { min-height: 32px; }
 .doc-heading .transcript-state { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.transcript-outcome { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.doc-heading .transcript-outcome .transcript-state { color: var(--text-2); }
 .doc-action:empty { display: none; }
 .doc-action .btn { font-weight: 400; color: var(--text-2); }
 .doc-heading h2 { font: 600 22px/1.45 var(--serif); margin-inline-end: auto; }

@@ -1,10 +1,12 @@
 """Keep the cache lease live until Whisper exits, including cancellation."""
 import asyncio
+import json
 import shutil
+import subprocess
 from contextlib import asynccontextmanager
 
 from . import jobs, platforms
-from .video_downloads import borrow, for_transcription
+from .video_downloads import borrow, cached as cached_video, for_transcription
 
 
 _ACCESS_ERRORS = {
@@ -17,6 +19,18 @@ def component_error(code):
     return code.startswith("COMPONENT_") or code in {"ASR_REQUIREMENTS", "BROWSER_UNAVAILABLE"}
 
 
+def confirms_no_audio(path):
+    try:
+        probe = subprocess.run([
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+            "-show_entries", "stream=codec_type", "-of", "json", str(path),
+        ], capture_output=True, check=True, timeout=10)
+        kinds = {stream["codec_type"] for stream in json.loads(probe.stdout)["streams"]}
+        return "video" in kinds and "audio" not in kinds and not probe.stderr.strip()
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return False
+
+
 @asynccontextmanager
 async def audio_source(job_id, content, *, local_only=False, subtitle_error="字幕不可用"):
     with platforms.capture_workspace() as scratch:
@@ -25,6 +39,10 @@ async def audio_source(job_id, content, *, local_only=False, subtitle_error="字
                 jobs.progress(job_id, "读取缓存音轨")
                 yield cached
                 return
+            # borrow holds the cache lease even for a video without a usable audio stream.
+            video = cached_video(content)
+            if video and await asyncio.to_thread(confirms_no_audio, video):
+                raise jobs.JobError("NO_AUDIO_TRACK", "视频没有音轨。")
             if local_only:
                 raise jobs.JobError("MEDIA_UNAVAILABLE", "本地缓存音轨不可用。")
             try:
@@ -55,11 +73,14 @@ async def audio_source(job_id, content, *, local_only=False, subtitle_error="字
                         retry=video_error.retry, wait=video_error.wait,
                     ) from video_error
                 source = scratch / "transcription-audio.m4a"
+                jobs.progress(job_id, "从视频提取音轨")
                 if not shutil.which("ffmpeg"):
                     raise jobs.JobError("ASR_REQUIREMENTS", "缺少 FFmpeg，无法提取音轨。")
                 try:
                     await extract_audio(video, source)
                 except (OSError, TimeoutError) as exc:
+                    if isinstance(exc, OSError) and await asyncio.to_thread(confirms_no_audio, video):
+                        raise jobs.JobError("NO_AUDIO_TRACK", "视频没有音轨。") from exc
                     raise jobs.JobError(
                         "AUDIO_EXTRACT_FAILED",
                         f"字幕读取失败（{subtitle_error}）；音频获取失败（{audio_error.message}）；已下载视频的音轨无法提取。",

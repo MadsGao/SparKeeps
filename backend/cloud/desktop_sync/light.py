@@ -475,9 +475,11 @@ def install(host, data, execute):
                 pending, issues = db.execute(
                     "SELECT count(*),coalesce(sum(conflict),0) FROM light_docs WHERE pending IS NOT NULL"
                 ).fetchone()
-                queued, failed = db.execute(
-                    "SELECT count(*),coalesce(sum(failed!=0),0) FROM asset_docs WHERE pending IS NOT NULL"
+                queued, failed, limited = db.execute(
+                    "SELECT count(*),coalesce(sum(failed!=0),0),coalesce(sum(failed=2),0) "
+                    "FROM asset_docs WHERE pending IS NOT NULL"
                 ).fetchone()
+            result["images"] = dict(pending=queued, failed=failed, limited=limited)
             result["pending"] += pending + queued
             result["issues"] += issues + failed
         return result

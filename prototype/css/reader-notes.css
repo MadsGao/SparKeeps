@@ -71,11 +71,6 @@
 @media (prefers-reduced-motion: reduce) {
   #research:has(#notes-launch) .research-side, #research, #drawer, #notes-launch, #notes-launch * { transition: none; }
 }
-/* Keep the invisible action group inside the viewport even with its grip collapsed. */
-.research:has(#notes-launch) .dock-pinned .work-dock-bar { grid-template-columns: minmax(0, 1fr); }
-@media (max-width: 400px) {
-  .research .dock-pinned.open:has(.dock-delete.confirm-armed) .work-dock-bar { transform: translateX(-50%); }
-}
 .drawer-head { margin-bottom:10px; }
 .note-count:empty { display:none; }
 .note-count { color:var(--text-3); font:normal 12px var(--sans); }

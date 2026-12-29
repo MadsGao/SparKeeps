@@ -120,18 +120,20 @@ function pageResearch(id) {
       ${cloudOnly ? "" : `<button id="notes-launch" aria-controls="drawer" onclick="openDrawer()">
         ${ic("notebook")}<span>查看笔记</span><b class="num"></b></button>`}` : ""}
       <div class="reader" id="reader" data-read data-fid="${f.id}">${body}</div>
-      ${hasResearchQueue() || compactDock ? `<nav ${compactDock ? "" : "hidden"} class="work-dock${compactDock ? " dock-pinned" : ""}" aria-label="${compactDock ? "作品操作与切换" : "切换作品"}"
-          onpointerenter="if(event.pointerType === 'mouse') setWorkDock(this,true)"
+      ${hasResearchQueue() || compactDock ? `<nav ${compactDock ? "" : "hidden"} class="work-dock${compactDock ? " dock-pinned open ready" : ""}" aria-label="${compactDock ? "作品操作与切换" : "切换作品"}"
+          onpointerenter="if(event.pointerType === 'mouse' && !event.buttons) setWorkDock(this,true)"
           onpointerleave="if(event.pointerType === 'mouse') delayWorkDockClose(this)"
-          onfocusin="setWorkDock(this,true)"
+          onfocusin="if(event.target.matches(':focus-visible') || !this.classList.contains('dock-pinned')) setWorkDock(this,true)"
           onfocusout="if(!this.contains(event.relatedTarget)) delayWorkDockClose(this)">
         <div class="work-dock-bar">
-          ${compactDock ? `<button class="dock-grip" aria-label="显示作品操作" aria-expanded="false" aria-controls="work-directions" onclick="setWorkDock(this.closest('nav'),true)"></button>` : `<button class="dock-grip" aria-label="切换作品" aria-expanded="false" aria-controls="work-directions"
+          ${compactDock ? `<button class="dock-grip" tabindex="-1" aria-expanded="true" aria-label="展开作品操作" aria-controls="work-directions" onclick="revealWorkDock(this.closest('nav'))">
+            ${ic("back")}<span aria-hidden="true">•••</span>${ic("back")}
+          </button>` : `<button class="dock-grip" aria-label="切换作品" aria-expanded="false" aria-controls="work-directions"
             onclick="setWorkDock(this.closest('nav'),this.getAttribute('aria-expanded') !== 'true')"></button>`}
-          <div id="work-directions" role="group" aria-label="详情操作" inert>
+          <div id="work-directions" role="group" aria-label="详情操作" ${compactDock ? "" : "inert"}>
             <button class="dock-prev" aria-label="上一条" title="上一条" onclick="stepResearch(-1)">${ic("back")}</button>
-            ${compactDock ? `<i class="dock-separator" aria-hidden="true"></i><button class="dock-back" aria-label="返回" title="返回" onclick="backFromResearch()">${ic("left")}</button><button id="research-bookmark" class="dock-bookmark" aria-label="收藏" title="收藏" aria-pressed="false" onclick="contentAction('${f.id}','favorite',this)"></button>
-              ${cloudOnly ? collect : post ? '<button id="research-disposition" type="button"></button>' : `<button class="confirm-control dock-delete" type="button" aria-label="删除" aria-expanded="false" onclick="confirmAction(event,this,'删除',()=>deleteCurrentArticle('${f.id}'))">${ic("trash")}<span class="confirm-word">确认删除</span></button>`}
+            ${compactDock ? `<i class="dock-separator" aria-hidden="true"></i><button class="dock-back" aria-label="返回" title="返回" onclick="backFromResearch()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v3"/></svg></button><button id="research-bookmark" class="dock-bookmark" aria-label="收藏" title="收藏" aria-pressed="false" onclick="contentAction('${f.id}','favorite',this)"></button>
+              ${cloudOnly ? collect : post ? '<button id="research-disposition" type="button"></button>' : `<button class="confirm-control dock-delete" type="button" aria-label="删除" title="删除" aria-expanded="false" onclick="confirmAction(event,this,'删除',()=>deleteCurrentArticle('${f.id}'))">${ic("trash")}<span class="confirm-word">确认删除</span></button>`}
               <i class="dock-separator" aria-hidden="true"></i>` : ""}
             <button class="dock-next" aria-label="下一条" title="下一条" onclick="stepResearch(1)">${ic("back")}</button>
           </div>

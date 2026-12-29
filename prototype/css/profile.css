@@ -39,3 +39,7 @@
 #sk-profile .timing input{appearance:auto;flex:0 1 128px;padding:4px 8px;font-variant-numeric:tabular-nums}
 #sk-profile .schedule-next{margin-bottom:3px}
 #sk-profile .schedule-result:empty{display:none}
+
+#sk-profile button.change-photo{display:block;min-height:26px;padding:2px 4px;margin:1px 0 0 -4px;color:var(--pa);font-size:13px}
+#sk-profile .idrow + .msg:empty{display:none}
+#sk-profile.ac.cloudOnly .idrow + .msg:not(:empty){display:block}

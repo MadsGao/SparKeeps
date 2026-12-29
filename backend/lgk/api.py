@@ -276,7 +276,12 @@ def save_reading_setting(body: ReadingSetting):
 def process(content_id: str):
     library.get(content_id)
     with db.connect(write=True) as connection:
-        return {"job_id": library.enqueue_content(connection, "process", content_id, manual=True)}
+        active = connection.execute("""SELECT id,state FROM jobs WHERE dedupe=?
+            AND state IN ('queued','running','waiting')""", ("process:" + content_id,)).fetchone()
+        if active:
+            return {"job_id": active["id"], "state": active["state"], "reused": True}
+        return {"job_id": library.enqueue_content(connection, "process", content_id, manual=True),
+                "state": "queued", "reused": False}
 
 
 @router.post("/contents/{content_id}/video", status_code=202)
@@ -795,6 +800,10 @@ def job_list():
 # Only expose display fields. Payloads and results can contain private text and credentials.
 _TASK_FIELDS = """
     SELECT j.id,j.kind,j.state,j.step,j.created,j.attempts,j.error_code,j.error,j.wait_account,
+           CASE WHEN j.kind='process' THEN j.first_error END first_error,
+           CASE WHEN j.kind='process' AND j.state='done' THEN json_extract(j.result,'$.transcript_outcome')
+                WHEN j.kind='process' AND j.state='failed' AND j.error_code='NO_SPEECH'
+                THEN CASE WHEN instr(j.error,'静音')>0 THEN 'NO_SPEECH' ELSE 'UNCLEAR_SPEECH' END END outcome,
            coalesce(c.title,author.name) title,c.url,c.id content_id,c.favorite,
            coalesce(c.platform,author.platform,json_extract(j.payload,'$.platform')) platform,
            json_extract(j.payload,'$.group') IN ('capture','driver') capture,
@@ -818,6 +827,7 @@ def active_jobs():
     rows = db.rows(_TASK_FIELDS + f"""
         WHERE j.state IN ('queued','running') OR (
           j.state IN ('waiting','failed') AND coalesce(j.error_code,'') NOT IN ('CANCELLED','REMOVED')
+          AND (j.kind!='process' OR coalesce(j.error_code,'')!='NO_SPEECH')
           AND (
             (c.id IS NOT NULL AND j.kind IN ('submit','process','cover','video')
              AND j.dedupe NOT LIKE 'avatar:%' AND (j.kind!='submit' OR c.link_pending=1))
@@ -835,12 +845,17 @@ def active_jobs():
 
 @router.get("/jobs/recent")
 def recent_jobs():
-    return db.rows(_TASK_FIELDS + f"""
-        WHERE j.state='done' AND j.kind NOT IN ('cover','gallery','monitor_detail')
+    rows = db.rows(_TASK_FIELDS + f"""
+        WHERE (j.state='done' OR (j.kind='process' AND j.state='failed' AND j.error_code='NO_SPEECH'))
+          AND j.kind NOT IN ('cover','gallery','monitor_detail')
           AND json_extract(j.result,'$.skipped') IS NULL
           AND (j.kind NOT IN ('submit','process','video','analyze','work_document') OR c.id IS NOT NULL)
           AND {_LATEST_TASK}
         ORDER BY j.created DESC,j.rowid DESC LIMIT 20""")
+    for row in rows:
+        if row["outcome"]:
+            row.update(state="done", error_code=None, error=None)
+    return rows
 
 
 @router.post("/jobs/{job_id}/cancel-queued")
@@ -888,15 +903,34 @@ def job_retry(job_id: str, confirm_model: bool = False):
         if not db.one("SELECT 1 FROM contents WHERE id=?", (cid,)):
             raise HTTPException(409, "原作品已删除。")
         return video(cid)
-    if row["kind"] in {"process", "cover", "submit"}:
+    if row["kind"] == "process":
+        payload = json.loads(row["payload"])
+        cid = payload["id"]
+        with db.connect(write=True, enqueue=True) as connection:
+            if not connection.execute("SELECT 1 FROM contents WHERE id=?", (cid,)).fetchone():
+                raise HTTPException(409, "原作品已删除。")
+            if library.full_text(cid, connection):
+                raise HTTPException(409, "文稿已生成，无需重试。")
+            latest = connection.execute("""SELECT id,state FROM jobs WHERE dedupe=?
+                ORDER BY created DESC,rowid DESC LIMIT 1""", (row["dedupe"],)).fetchone()
+            if latest and latest["state"] in {"queued", "running", "waiting"} and latest["id"] != row["id"]:
+                return {"job_id": latest["id"], "state": latest["state"], "reused": True}
+            if not latest or latest["id"] != row["id"] or latest["state"] not in {"failed", "waiting"}:
+                raise HTTPException(409, "任务状态已变化，请查看最新结果。")
+            if latest["state"] == "waiting":
+                connection.execute("""UPDATE jobs SET state='queued',due=?,wait_account=NULL,
+                    payload=json_set(payload,'$.manual',json('true')) WHERE id=?""", (time.time(), row["id"]))
+                return {"job_id": row["id"], "state": "queued", "reused": False}
+            retry_id = jobs.enqueue(connection, "process", {**payload, "manual": True, "retry_of": row["id"]}, row["dedupe"])
+            return {"job_id": retry_id, "state": "queued", "reused": False}
+    if row["kind"] in {"cover", "submit"}:
         payload = json.loads(row["payload"])
         cid = payload.get("id")
         if cid and not payload.get("avatar"):
             card = db.one("SELECT * FROM contents WHERE id=?", (cid,))
             if not card:
                 raise HTTPException(409, "原作品已删除。")
-            if ((row["kind"] == "process" and library.full_text(cid))
-                    or (row["kind"] == "cover" and covers.local_cover(cid))
+            if ((row["kind"] == "cover" and covers.local_cover(cid))
                     or (row["kind"] == "submit" and not card["link_pending"] and not card["card_only"]
                         and db.one("SELECT 1 FROM jobs WHERE dedupe=? AND state='done'", (row["dedupe"],)))):
                 raise HTTPException(409, "此项已完成，无需重试。")
@@ -930,7 +964,7 @@ def job_retry(job_id: str, confirm_model: bool = False):
                 raise HTTPException(409, "任务状态已变化。")
             return {"job_id": job_id}
         payload = json.loads(row["payload"])
-        if row["kind"] in {"process", "monitor"}:
+        if row["kind"] == "monitor":
             payload["manual"] = True
         return {"job_id": jobs.enqueue(connection, row["kind"], payload, row["dedupe"])}
 

@@ -282,17 +282,18 @@ async def ytdlp(*args):
     detail = stderr.lower()
     # This exact extractor diagnostic identifies the detail API failure, not
     # an access refusal for the page or media. The same lookup runs before
-    # subtitle extraction, so classify it consistently in both commands.
+    # subtitle extraction and independent audio selection.
     metadata_lookup = args[:-1] == ("--skip-download", "--dump-single-json", "--")
     subtitle_lookup = "--skip-download" in args and "--write-subs" in args and args[-2:-1] == ("--",)
-    if (process.returncode and (metadata_lookup or subtitle_lookup)
+    audio_lookup = len(args) == 6 and args[:3] == ("-f", "ba", "-o") and args[-2] == "--"
+    if (process.returncode and (metadata_lookup or subtitle_lookup or audio_lookup)
             and (match := re.fullmatch(r"https://www[.]douyin[.]com/video/([0-9]+)", args[-1]))):
         prefix = b"[douyin] " + match[1].encode() + b": "
         if detail.splitlines() == [
             b"warning: " + prefix + b"failed to download web detail json: http error 403: forbidden",
             b"error: " + prefix + b"fresh cookies (not necessarily logged in) are needed",
         ]:
-            jobs.remember_failure("YTDLP_DENIED")
+            jobs.remember_failure("YTDLP_AUDIO_DETAIL_403" if audio_lookup else "YTDLP_DENIED")
             raise jobs.JobError("PLATFORM_FETCH", "直解接口没有返回作品信息。")
     if "--write-subs" in args:
         # yt-dlp identifies an individual subtitle download in this diagnostic.
@@ -1555,6 +1556,8 @@ async def independent_audio(content, folder):
     audio = next((p for p in folder.glob("audio.*") if p.suffix not in {".part", ".ytdl"} and p.stat().st_size), None)
     if not audio:
         raise jobs.JobError("MEDIA_UNAVAILABLE", "平台返回了空音轨。")
+    if not await asyncio.to_thread(usable_track, audio, True):
+        raise jobs.JobError("AUDIO_DECODE", "独立音轨无法解码。")
     return audio
 
 

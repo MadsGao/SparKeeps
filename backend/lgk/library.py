@@ -82,6 +82,8 @@ def insert_content(connection, data, creator_id=None, historical=False):
 def enqueue_content(connection, kind, content_id, *, manual=False):
     if kind != "monitor":
         jobs.require_content(connection, content_id)
+    if kind == "process" and not manual and completed_empty_transcript(connection, content_id):
+        return None
     payload = {"id": content_id}
     if kind in {"process", "monitor"}:
         payload["manual"] = manual
@@ -145,7 +147,8 @@ def save_link(connection, payload, *, original=None, cloud_id=None):
                         (existing["id"], payload.get("agent_id"), payload.get("note"))).fetchone()
                     if saved:
                         if (video_downloads.setting(connection, "auto_transcribe", True)
-                                and not full_text(existing["id"], connection)):
+                                and not full_text(existing["id"], connection)
+                                and not completed_empty_transcript(connection, existing["id"])):
                             jobs.enqueue(connection, "process", {"id": existing["id"], "local_only": True},
                                          "process:" + existing["id"])
                         return saved["id"]
@@ -417,6 +420,24 @@ def full_text(content_id, connection=None):
             return {**dict(row), "segments": cues, "language": row["model"] if row["engine"] == "platform" else None}
 
 
+def empty_transcript_reason(job):
+    if job and job["state"] == "done" and job["result"]:
+        result = json.loads(job["result"])
+        reason = result.get("transcript_outcome") if isinstance(result, dict) else None
+        if reason in speech.EMPTY_RESULTS:
+            return reason
+    if job and job["state"] == "failed" and job["error_code"] == "NO_SPEECH":
+        return "NO_SPEECH" if "静音" in (job["error"] or "") else "UNCLEAR_SPEECH"
+
+
+def completed_empty_transcript(connection, content_id):
+    row = connection.execute("""SELECT state,error_code,error,result FROM jobs WHERE dedupe=?
+        AND ((state='done' AND json_extract(result,'$.transcript_outcome') IN ('NO_AUDIO_TRACK','NO_SPEECH','UNCLEAR_SPEECH'))
+            OR (state='failed' AND error_code='NO_SPEECH'))
+        ORDER BY created DESC,rowid DESC LIMIT 1""", ("process:" + content_id,)).fetchone()
+    return empty_transcript_reason(row)
+
+
 def enqueue_missing(connection, content_id, initial=False, *, transcribe=None):
     row = connection.execute("SELECT kind,cover FROM contents WHERE id=?", (content_id,)).fetchone()
     if (row["kind"] == "video" or row["cover"]) and not covers.local_cover(content_id):
@@ -474,6 +495,8 @@ def capture_status(content_id, receipt=None):
             stages["transcript"] = {"state": "off"}
     if transcript:
         stages["transcript"].update({k: transcript[k] for k in ("engine", "language", "model")})
+    elif video and (reason := empty_transcript_reason(latest.get("process"))):
+        stages["transcript"] = {"state": "done", "outcome": reason}
     states = {part["state"] for part in stages.values()}
     overall = next((s for s in ("failed", "waiting", "running", "queued", "missing") if s in states), "done")
     stages["video"] = stage("video", video_downloads.cached(card), video)
@@ -866,10 +889,12 @@ async def hydrate_card(content_id, *, monitor_job=None):
                 return
             connection.execute(
                 """UPDATE contents SET card_only=0,kind=?,body=?,description=?,title=?,author=?,images=?,
-                   cover=coalesce(?,cover),article=coalesce(?,article),author_avatar=coalesce(?,author_avatar)
+                   cover=coalesce(?,cover),article=coalesce(?,article),author_avatar=coalesce(?,author_avatar),
+                   capture_mode=CASE WHEN ? AND link_pending=0 THEN 'browser' ELSE capture_mode END
                    WHERE id=? AND card_only=1""",
                 (post.kind, post.body, post.description, post.title, post.author, db.pack(post.images),
-                 post.cover, db.pack(post.article) if post.article else None, post.author_avatar, content_id))
+                 post.cover, db.pack(post.article) if post.article else None, post.author_avatar,
+                 bool(post.public_page and post.platform == "douyin" and post.kind == "video"), content_id))
             reindex(connection, content_id)
     return get(content_id)
 
@@ -952,52 +977,65 @@ def store_transcript(content_id, engine, model, segments, kind="full"):
 _inference = asyncio.Lock()
 
 
+async def generate_transcript(job_id, payload, content):
+    content_id = content["id"]
+    # A previously denied subtitle request is never repeated for a local
+    # recovery. If the cache vanishes, stop instead of fetching more media.
+    previous = db.one("""SELECT error_code FROM jobs WHERE dedupe=? AND id<>?
+                       ORDER BY created DESC,rowid DESC LIMIT 1""", ("process:" + content_id, job_id))
+    local_only = payload.get("local_only", False) or bool(previous and previous["error_code"] in {
+        "PLATFORM_DENIED", "LOGIN_REQUIRED", "CHALLENGE", "PLATFORM_RATE_LIMIT", "PLATFORM_VERIFICATION"
+    } and video_downloads.cached(content))
+    subtitle_error = "字幕不可用"
+    if local_only:
+        captions = []
+    else:
+        jobs.progress(job_id, "查找平台字幕")
+        try:
+            captions = await platforms.subtitles(content)
+        except jobs.JobError as exc:
+            if exc.code == "PLATFORM_DENIED" and video_downloads.cached(content):
+                local_only = True
+            elif exc.code not in {"SUBTITLE_FAILED", "NO_FORMAT", "PLATFORM_FETCH",
+                                  "PLATFORM_TEMPORARY", "MEDIA_UNAVAILABLE"}:
+                raise
+            subtitle_error = exc.message
+            captions = []
+    if platforms.usable_captions(captions):
+        store_transcript(content_id, "platform", content.get("_subtitle_language"), captions)
+    else:
+        get(content_id)
+        name = await asyncio.to_thread(speech.verified_model)
+        if name is None:
+            message = ("此视频缺少可用字幕，请启用本地转写。" if speech.available()
+                       else "缺少转写引擎或 FFmpeg，请在设置中启用本地转写。")
+            raise jobs.JobError("ASR_NOT_CONFIGURED", message, wait=True)
+        from .transcription_media import audio_source
+        async with audio_source(job_id, content, local_only=local_only,
+                                subtitle_error=subtitle_error) as media_file:
+            jobs.progress(job_id, "等待本地转写")
+            async with _inference:
+                get(content_id)
+                jobs.progress(job_id, "本地转写")
+                try:
+                    segments = await speech.transcribe(media_file, name, terms=speech.title_terms(content.get("title")))
+                except TimeoutError as exc:
+                    raise jobs.JobError("ASR_TIMEOUT", "本地转写超时，文稿未生成。") from exc
+                store_transcript(content_id, "mlx-whisper", name, segments)
+
+
 async def process(job_id, payload):
     content = get(payload["id"])
     content_id = content["id"]
     if content["link_pending"]:
         raise jobs.JobError("INFO_PENDING", "链接已保存，请先补全作品信息。")
     if content["kind"] == "video" and not full_text(content_id):
-        # A previously denied subtitle request is never repeated for a local
-        # recovery. If the cache vanishes, stop instead of fetching more media.
-        previous = db.one("""SELECT error_code FROM jobs WHERE dedupe=? AND id<>?
-                           ORDER BY created DESC,rowid DESC LIMIT 1""", ("process:" + content_id, job_id))
-        local_only = payload.get("local_only", False) or bool(previous and previous["error_code"] in {
-            "PLATFORM_DENIED", "LOGIN_REQUIRED", "CHALLENGE", "PLATFORM_RATE_LIMIT", "PLATFORM_VERIFICATION"
-        } and video_downloads.cached(content))
-        subtitle_error = "字幕不可用"
-        if local_only:
-            captions = []
-        else:
-            jobs.progress(job_id, "查找平台字幕")
-            try:
-                captions = await platforms.subtitles(content)
-            except jobs.JobError as exc:
-                if exc.code == "PLATFORM_DENIED" and video_downloads.cached(content):
-                    local_only = True
-                elif exc.code not in {"SUBTITLE_FAILED", "NO_FORMAT", "PLATFORM_FETCH",
-                                      "PLATFORM_TEMPORARY", "MEDIA_UNAVAILABLE"}:
-                    raise
-                subtitle_error = exc.message
-                captions = []
-        if platforms.usable_captions(captions):
-            store_transcript(content_id, "platform", content.get("_subtitle_language"), captions)
-        else:
-            get(content_id)
-            name = await asyncio.to_thread(speech.verified_model)
-            if name is None:
-                message = ("此视频缺少可用字幕，请启用本地转写。" if speech.available()
-                           else "缺少转写引擎或 FFmpeg，请在设置中启用本地转写。")
-                raise jobs.JobError("ASR_NOT_CONFIGURED", message, wait=True)
-            from .transcription_media import audio_source
-            async with audio_source(job_id, content, local_only=local_only,
-                                    subtitle_error=subtitle_error) as media_file:
-                jobs.progress(job_id, "等待本地转写")
-                async with _inference:
-                    get(content_id)
-                    jobs.progress(job_id, "本地转写")
-                    segments = await speech.transcribe(media_file, name, terms=speech.title_terms(content.get("title")))
-                    store_transcript(content_id, "mlx-whisper", name, segments)
+        try:
+            await generate_transcript(job_id, payload, content)
+        except jobs.JobError as exc:
+            if exc.code not in speech.EMPTY_RESULTS:
+                raise
+            return {"content_id": content_id, "transcript_outcome": exc.code}
     # Keep legacy light correction separate from edition and overview jobs.
     with db.connect(write=True) as connection:
         enqueue_content(connection, "analyze", content_id)

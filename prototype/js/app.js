@@ -179,7 +179,14 @@ function drawLines() {
 
 document.addEventListener("keydown", (e) => {
   const typing = e.target.matches("input, textarea, select, [contenteditable]");
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openSearch(); return; }
+  if (e.isComposing || e.keyCode === 229) return;
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    const query = $("#overlay.on:not([inert]) .search-sheet #q");
+    if (query) query.select();
+    else openSearch();
+    return;
+  }
   if (e.key === "Escape") {
     if (roundOpening) roundOpening = null;
     else if ($("#overlay.on")) closeOverlay();

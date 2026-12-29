@@ -214,17 +214,55 @@ function updateReadStatus(f) {
 function setWorkDock(nav, open) {
   if (!nav) return;
   clearTimeout(nav.closeTimer);
-  if (!open && nav.classList.contains("dock-pinned") && activeConfirm?.button?.closest(".dock-pinned") === nav) return;
+  const pinned = nav.classList.contains("dock-pinned");
+  if (pinned && !open && nav.querySelector(".confirm-armed, [aria-haspopup][aria-expanded=true]")) return;
+  const grip = nav.querySelector(".dock-grip");
+  const directions = nav.querySelector("#work-directions");
+  if (pinned && nav.classList.contains("open") === open) return;
   nav.classList.toggle("open", open);
-  nav.querySelector(".dock-grip").setAttribute("aria-expanded", String(open));
-  nav.querySelector("#work-directions").inert = !open;
+  grip.setAttribute("aria-expanded", String(open));
+  directions.inert = !open;
+  if (!pinned) return;
+  grip.tabIndex = open ? -1 : 0;
+  // Keep the shell as the pointer target until all five controls have settled.
+  nav.opening = null;
+  nav.classList.remove("ready");
+  if (open) {
+    const motion = nav.getAnimations({ subtree: true }).filter(a =>
+      a.transitionProperty === "width" || a.transitionProperty === "translate");
+    if (!motion.length) nav.classList.add("ready");
+    else {
+      const opening = nav.opening = Promise.allSettled(motion.map(a => a.finished));
+      opening.then(() => {
+        if (nav.opening === opening && nav.isConnected) nav.classList.add("ready");
+      });
+    }
+  }
 }
-function delayWorkDockClose(nav) {
+function delayWorkDockClose(nav, delay = nav.classList.contains("dock-pinned") ? 600 : 120) {
   clearTimeout(nav.closeTimer);
   nav.closeTimer = setTimeout(() => {
-    if (!nav.matches(":hover, :has(:focus-visible)")) setWorkDock(nav, false);
-  }, 120);
+    if (!nav.isConnected || nav.matches(":hover, :has(:focus-visible)")) return;
+    setWorkDock(nav, false);
+  }, delay);
 }
+function revealWorkDock(nav) {
+  setWorkDock(nav, true);
+  delayWorkDockClose(nav, 2000);
+}
+
+// A small proximity band without an invisible overlay on selectable text.
+document.addEventListener("pointermove", event => {
+  if (event.pointerType !== "mouse" || event.buttons || event.clientY < innerHeight - 90) return;
+  const nav = $(".dock-pinned:not(.open)");
+  if (!nav || event.target.closest(".drawer, #overlay, .sel-bar, .rplayer")) return;
+  const rect = nav.getBoundingClientRect();
+  if (Math.abs(event.clientX - rect.left - rect.width / 2) <= 60 &&
+      Math.abs(event.clientY - rect.top - rect.height / 2) <= 26) {
+    setWorkDock(nav, true);
+    delayWorkDockClose(nav);
+  }
+}, { passive: true });
 
 document.addEventListener("pointerdown", event => {
   const dock = $(".work-dock.open");
@@ -316,6 +354,13 @@ function updateResearchQueue() {
   }
   const nav = $(".work-dock");
   if (!nav) return;
+  if (nav.classList.contains("dock-pinned") && !nav.dataset.initialized) {
+    nav.dataset.initialized = "true";
+    new MutationObserver(records => {
+      if (records.some(({ target }) => target.hasAttribute("aria-haspopup") && target.getAttribute("aria-expanded") === "false")) delayWorkDockClose(nav);
+    }).observe(nav, { subtree: true, attributes: true, attributeFilter: ["aria-expanded"] });
+    delayWorkDockClose(nav, 2000);
+  }
   const prev = nav.querySelector(".dock-prev"), next = nav.querySelector(".dock-next");
   prev.disabled = workRound ? !workRound.remaining.size : !adjacentWork(-1);
   next.disabled = workRound ? prev.disabled : !adjacentWork(1);
@@ -330,7 +375,7 @@ function updateResearchQueue() {
       nextButton.tabIndex = armed ? -1 : 0;
       if (armed) nextButton.setAttribute("aria-hidden", "true");
       else nextButton.removeAttribute("aria-hidden");
-      if (!armed && !nav.matches(":hover, :has(:focus-visible)")) setWorkDock(nav, false);
+      if (!armed) delayWorkDockClose(nav);
     }).observe(remove, { attributes: true, attributeFilter: ["class", "aria-expanded"] });
   }
 }

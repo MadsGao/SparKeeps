@@ -70,7 +70,7 @@ function openOverlay(html, cls = "") {
   o.classList.toggle("ov-dialog",overview);
   o.classList.toggle("ov-instant",overview && reduced);
   if (!o.classList.contains("on") || (!o.contains(active) && active !== document.body)) {
-    overlayTrigger = active === document.body && cls === "search-sheet" ? $('#rail [onclick="openSearch()"]') : active;
+    overlayTrigger = active === document.body && cls === "search-sheet" ? ($(".shell.open #rail-query") || $(".rail-find")) : active;
   }
   overlayExit?.cancel();
   overlayExit = null;
@@ -191,7 +191,7 @@ function captureSteps(capture, platform) {
   return intakeStep("链接", "done", "已保存") +
     stage("信息", capture.info, "已获取", "待获取") +
     stage("封面", capture.cover, "已缓存", "待补全") +
-    stage("文稿", text, source, "尚未安排转写") +
+    stage("文稿", text, text.outcome ? transcriptOutcome(text.outcome) || source : source, "尚未安排转写") +
     stage("原片", capture.video, "已缓存", platform === "douyin" ? "未保存" : "按需加载");
 }
 

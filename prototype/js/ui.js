@@ -72,6 +72,14 @@ function workTitle(value, video = false) {
   return episode?.trim() || firstSentence || lead || previewText(line, 52);
 }
 
+function transcriptOutcome(code) {
+  return ({
+    NO_AUDIO_TRACK: "视频没有音轨。",
+    NO_SPEECH: "未检测到有效语音。",
+    UNCLEAR_SPEECH: "有音频，但未识别到清晰语音。"
+  })[code] || "";
+}
+
 function transcriptStatus(f) {
   const status = text => `<span role="status" class="muted transcript-state">${esc(text)}</span>`;
   const tasks = '<button class="btn sm" onclick="openTaskList()">查看任务</button>';
@@ -80,10 +88,16 @@ function transcriptStatus(f) {
   }
   // The recent-job list is capped. The capture stage tracks this work independently.
   const task = f.capture?.transcript || f.jobs?.find(job => job.kind === "process");
+  const outcome = transcriptOutcome(task?.outcome || task?.result?.transcript_outcome ||
+    (task?.error_code === "NO_SPEECH" ? "UNCLEAR_SPEECH" : ""));
+  if (outcome) {
+    return `<div class="transcript-outcome">${status(outcome)}
+      <button class="btn sm" onclick="contentAction('${f.id}','transcribe',this)">重新转写</button></div>`;
+  }
   if (task?.state === "queued") return status("文稿排队中");
   if (task?.state === "running") return status(task.step || "正在准备完整文稿");
   if (task?.state === "off") {
-    return `<button class="btn sm" onclick="contentAction('${f.id}','transcribe')">生成完整文稿</button>`;
+    return `<button class="btn sm" onclick="contentAction('${f.id}','transcribe',this)">生成完整文稿</button>`;
   }
   if (task?.state !== "failed" && task?.state !== "waiting") return status("尚未安排转写");
   const reason = status(task.error || "暂时无法生成文稿");

@@ -17,7 +17,8 @@ current_job = ContextVar("current_job", default=None)
 
 def remember_failure(code):
     if code not in {"YTDLP_TIMEOUT","YTDLP_RATE_LIMIT","YTDLP_NETWORK","YTDLP_VERIFICATION",
-                    "YTDLP_DENIED","YTDLP_LOGIN","YTDLP_COOKIES","YTDLP_FETCH","PLATFORM_FETCH","PLATFORM_VERIFICATION"}:
+                    "YTDLP_DENIED","YTDLP_AUDIO_DETAIL_403","YTDLP_LOGIN","YTDLP_COOKIES","YTDLP_FETCH",
+                    "PLATFORM_FETCH","PLATFORM_VERIFICATION"}:
         code = "YTDLP_FETCH"
     if job_id := current_job.get():
         with db.connect(write=True) as connection:

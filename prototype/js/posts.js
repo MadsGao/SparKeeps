@@ -685,7 +685,7 @@ function subscriptionPanel(creators = D.creators, cloud = false) {
           const photo = c.avatar || (work && cr(work.c).avatar);
           return `<div class="local-person" data-creator-platform="${esc(c.platform)}" ${subscriptionPlatform && c.platform!==subscriptionPlatform?"hidden":""}><a href="#/creators/${encodeURIComponent(c.id)}"
             ${subscriptionFilter === c.id ? 'aria-current="page"' : ''}>
-            ${avatar({name:c.name, hue:210, avatar:photo})}<span>${esc(c.name)}</span></a>${Light.pauseButton(c,!cloud)}</div>`;
+            ${avatar({name:c.name, hue:210, avatar:photo})}<span>${esc(c.name)}</span></a>${Light.pauseButton(c,!cloud,true)}</div>`;
         }).join("")}
       </nav>
       ${cloud ? "" : `<details class="subscription-add" ontoggle="if(this.open)this.querySelector('input').focus({preventScroll:true})">

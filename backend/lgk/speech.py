@@ -8,10 +8,17 @@ import shutil
 import signal
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from . import components, db, jobs
 from .runtime_integrity import file_hash
+
+EMPTY_RESULTS = {
+    "NO_AUDIO_TRACK": "视频没有音轨。",
+    "NO_SPEECH": "未检测到有效语音。",
+    "UNCLEAR_SPEECH": "有音频，但未识别到清晰语音。",
+}
 
 MODELS = {
     "large-v3-turbo": (
@@ -257,7 +264,9 @@ async def transcribe(source, name, *, terms=""):
             await process.wait()
         raise
     if process.returncode == 20:
-        raise jobs.JobError("NO_SPEECH", "音轨为空或静音，未生成文稿。")
+        raise jobs.JobError("NO_SPEECH", EMPTY_RESULTS["NO_SPEECH"])
+    if process.returncode == 23:
+        raise jobs.JobError("UNCLEAR_SPEECH", EMPTY_RESULTS["UNCLEAR_SPEECH"])
     if process.returncode == 22:
         raise jobs.JobError("ASR_TIMING", "转写时间超出音轨长度，未保存为完整文稿。")
     if process.returncode == 21:
@@ -266,7 +275,7 @@ async def transcribe(source, name, *, terms=""):
         raise jobs.JobError("ASR_FAILED", "无法解码或转写音视频，请检查文件与本地模型。")
     segments = json.loads(output)
     if not segments:
-        raise jobs.JobError("NO_SPEECH", "这段音视频未识别到可用语音。")
+        raise jobs.JobError("UNCLEAR_SPEECH", EMPTY_RESULTS["UNCLEAR_SPEECH"])
     return restore_names(join_english_fragments(segments), terms)
 
 
@@ -346,11 +355,55 @@ def reliable_segment(segment):
                 and any(word["end"] <= word["start"] for word in words))
 
 
-def aligned_segments(segments, duration):
+def likely_no_voice(windows):
+    # Ambiguous and uncovered audio continues to Whisper. Music alone has no veto.
+    return (len(windows) >= 4
+            and sum(row["music"] >= .55 for row in windows) >= .85 * len(windows)
+            and all(row["speech"] < .22 and row["singing"] < .35 and row["rapping"] < .42 for row in windows))
+
+
+def clearly_instrumental(windows):
+    # Skip decoding only for sustained instrumental evidence with uniformly tiny
+    # voice scores. Even one plausible voice window leaves the decision to ASR.
+    return (len(windows) >= 12
+            and sum(row["music"] >= .55 for row in windows) >= .75 * len(windows)
+            and all(max(row["speech"], row["singing"], row["rapping"]) < .06 for row in windows))
+
+
+def weak_whisper(segment, voice_absent=False):
+    words = segment.get("words") or []
+    scores = [word.get("probability") for word in words if word.get("probability") is not None]
+    silence = segment.get("no_speech_prob", 0)
+    logprob = segment.get("avg_logprob", 0)
+    peak = max(scores, default=0)
+    compressed_loop = segment.get("compression_ratio", 0) >= 4.5 and logprob < -.65
+    return ((silence >= .65 and logprob < -.85 and peak < .45)
+            or (voice_absent and logprob < -.5 and (peak < .60 if scores else silence >= .65))
+            or (compressed_loop and (peak < .60 or voice_absent and peak < .88)))
+
+
+def plausible_cue(text, start, end, duration):
+    if not 0 <= start < end <= duration + 1 or not text.strip():
+        return False
+    if re.fullmatch(r"\s*(?:\[(?:music|applause|silence|音乐|掌声)\]|[♪♫\s]+)\s*", text, re.I):
+        return False
+    normalized = "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
+    if not normalized or len(normalized) >= 3 and end - start < .12:
+        return False
+    # Preserve short interjections and repeated words in otherwise realistic speech.
+    if len(normalized) >= 24 and len(normalized) / max(.35, end - start) > 36:
+        return False
+    if len(normalized) >= 24 and re.search(r"^(.{1,12})(?:\1){5,}$", normalized):
+        return False
+    return True
+
+
+def aligned_segments(segments, duration, voice_absent=False):
     """Split on real word boundaries only. Never estimate offsets from character count."""
     cues = []
     for segment in segments:
-        if not reliable_segment(segment) or not segment["text"].strip():
+        if (not reliable_segment(segment) or weak_whisper(segment, voice_absent)
+                or not plausible_cue(segment["text"], segment["start"], segment["end"], duration)):
             continue
         start = max(segment["start"], cues[-1]["end"] if cues else 0)
         end = min(duration, segment["end"])
@@ -370,11 +423,11 @@ def aligned_segments(segments, duration):
                 continue
             if (following["start"] - stop >= .8 or text.rstrip().endswith(("。", "？", "！", "?", "!"))
                     or (stop - start >= 8 and (following["word"].startswith(" ") or text.endswith(("，", ","))))):
-                if text.strip():
+                if plausible_cue(text, start, stop, duration):
                     cues.append({"start": start, "end": stop, "text": text.strip()})
-                    start, text = following["start"], ""
+                start, text = following["start"], ""
         tail = (text if words else segment["text"]).strip()
-        if tail:
+        if plausible_cue(tail, start, end, duration):
             cues.append({"start": start, "end": end, "text": tail})
     return cues
 
@@ -406,6 +459,7 @@ if __name__ == "__main__":
         import mlx_whisper
         import numpy as np
         import subprocess
+        import wave
 
         audio = subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
@@ -419,6 +473,25 @@ if __name__ == "__main__":
 
         prompt = sys.stdin.buffer.read().decode() or None
         duration = samples.size / 16000
+        quiet_voice_track = False
+        analyzer = os.environ.get("LGK_SPEECH_ANALYZER")
+        if analyzer and 2 <= duration <= 120:
+            # The development preview can use Apple's local classifier as extra evidence.
+            # The temporary PCM never leaves the machine and is removed even on failure.
+            try:
+                with tempfile.TemporaryDirectory(prefix="lgk-voice-check-") as tmp:
+                    source = Path(tmp) / "audio.wav"
+                    with wave.open(str(source), "wb") as stream:
+                        stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                        stream.writeframes(audio.stdout)
+                    result = subprocess.run([analyzer, str(source)], capture_output=True, timeout=25, check=True)
+                    windows = json.loads(result.stdout)
+                    if len(windows) >= (duration - 1.5) * 2:
+                        if clearly_instrumental(windows):
+                            sys.exit(20)
+                        quiet_voice_track = likely_no_voice(windows)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                pass
 
         def decode(start, end):
             clip = samples[round(start * 16000):round(end * 16000)]
@@ -429,7 +502,7 @@ if __name__ == "__main__":
             return result["segments"]
 
         segments = decode(0, duration)
-        if any(s["text"].strip() and s["end"] > duration + 1 for s in segments):
-            sys.exit(22)
-        cues = recover_sparse_windows(aligned_segments(segments, duration), decode)
+        cues = recover_sparse_windows(aligned_segments(segments, duration, quiet_voice_track), decode)
+        if not cues:
+            sys.exit(20 if quiet_voice_track and all(weak_whisper(s, True) for s in segments) else 23)
     print(json.dumps(cues, ensure_ascii=False))

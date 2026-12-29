@@ -15,6 +15,7 @@ function pageSettings() {
   if (!accounts) return '<div class="page set muted">正在读取设置…</div>';
   const deepseek = !llm.base || /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(llm.base);
   return `<div class="page set">
+    <div class="settings-group"><h2 class="serif">云同步</h2><div class="settings-surface"><section class="sgroup">${row("灵感库云同步", '<small data-cloud-status>'+esc(CloudAccount.status())+'</small>', '<button class="btn" onclick="CloudAccount.open(true)">同步设置</button>')}</section></div></div>
     <div class="settings-group"><h2 class="serif">外观与阅读</h2><div class="settings-surface">
     <section class="sgroup"><h3>外观</h3>
       ${row("跟随系统外观", "", `<button id="follow-system-theme" class="switch${pref ? "" : " on"}" role="switch" aria-label="跟随系统外观" aria-checked="${!pref}" onclick="setTheme(this.getAttribute('aria-checked') === 'true' ? theme() : null)"><i></i></button>`)}
@@ -40,6 +41,7 @@ function pageSettings() {
           ${["scout", "owner"].map((role) => accountCell(accounts, id, role)).join("")}</div>`).join("")}</div>
       ${!accounts.youtube_oauth ? '<p class="muted">YouTube 创作者中心需要先配置 Google 桌面 OAuth 应用。</p>' : ""}
       <div id="account-progress" aria-live="polite"></div>
+      ${row("在侧边栏显示数据中心", "", `<button class="switch${S.get("show-data", true) ? " on" : ""}" role="switch" aria-label="在侧边栏显示数据中心" aria-checked="${S.get("show-data", true)}" onclick="toggleDataLink(this)"><i></i></button>`)}
     </section>
     </div>
     <div class="settings-surface douyin-favorites">
@@ -155,6 +157,7 @@ function pageSettings() {
     </section>
     <section class="sgroup" id="agent-connections">
       <h3>已连接助手</h3>
+      ${row("待确认建议与执行记录", D.approvals.length ? D.approvals.length + " 项待确认" : "", '<a class="btn sm" href="#/agent">查看详情</a>')}
       <div class="panel" id="pair-list">${connectedAgentRows()}${agentCallHistory()}</div>
     </section>
     </div></div>
@@ -198,9 +201,18 @@ function settingInput(id, value, placeholder = "", type = "text", list = "") {
 function accountCell(settings, platform, role) {
   if (platform === "youtube" && role === "scout") return '<span class="muted">无需登录</span><span></span>';
   const account = settings.accounts.find((row) => row.platform === platform && row.role === role);
-  const status = { ok: "可读取", attention: "需要检查", signed_in: "已登录，待取数" }[account?.state];
-  return `<span class="account-cell-status" title="${esc(account?.error || dateText(account?.last_success))}">
-    ${account?.name ? `<b>${esc(account.name)}</b>` : ""}<span class="state ${account?.error ? "down" : ""}">${status || "待连接"}</span></span>
+  const needsLogin = !account && platform !== "youtube";
+  const status = { ok: "已成功获取数据", attention: "需要检查登录状态", signed_in: "已登录" }[account?.state];
+  const lastSuccess = account?.last_success;
+  const successTime = lastSuccess > 0 && Number.isFinite(new Date(lastSuccess * 1000).getTime())
+    ? dateText(lastSuccess) : "";
+  const tooltip = {
+    ok: successTime ? `上次成功获取数据：${successTime}` : "",
+    attention: account?.error || "登录可能已失效，请重新验证。",
+    signed_in: "已登录该平台，尚未获取过数据。",
+  }[account?.state] || (needsLogin ? "请点击「登录」连接该平台账号。" : "");
+  return `<span class="account-cell-status" title="${esc(tooltip)}">
+    ${account?.name ? `<b>${esc(account.name)}</b>` : ""}<span class="state ${account?.error ? "down" : ""}" data-account-state="${status ? account.state : needsLogin ? "signed_out" : "pending"}">${status || (needsLogin ? "未登录" : "待连接")}</span></span>
     <button class="btn sm${account && !account.error ? "" : " primary"}" onclick="startLogin('${platform}','${role}')" aria-label="${PLATFORM[platform]} ${role === "owner" ? "创作者中心" : "博主订阅"}">${platform === "youtube" ? "授权" : account ? "打开" : "登录"}</button>`;
 }
 function startLogin(platform, role) {

@@ -9,7 +9,6 @@ window.CloudAccount = (() => {
   const button = (id,label) => '<button type="button" data-go="'+id+'">'+label+'</button>';
   const titles = {enable:'开启云同步',login:'登录灵感库',register:'注册账户',reset:'找回密码',profile:'个人资料',renew:'年度会员',help:'帮助与反馈',compare:'核对同步冲突'};
   let entry, api, account = {}, email = '', mode, busy = false, revision = 0;
-  const name = () => account.nickname || account.email?.split('@')[0] || '账户';
   const status = () => account.reviews?.length ? '有 '+account.reviews.length+' 条本机修改未上传' : account.incomplete?.length ? account.incomplete.length+' 篇文稿未完整同步' : !account.enabled ? '云同步未开启' : account.automatic===false ? '自动同步已关闭' : account.offline ? '离线 · '+(account.pending ?? '—')+' 条待同步' : account.legacyPending ? '旧版修改待核对' : account.history?.missing ? account.history.missing+' 张图片缓存缺失' : account.history?.review || account.history?.renew || account.history?.waiting ? '本机资料待处理' : account.issues ? account.issues+' 项需处理' :
     account.pending ? account.pending+' 条待同步' : '已同步 '+(account.used ?? '—')+' 条';
   const quota = () => status()+' · '+(account.used??'—')+' / '+(account.limit??'不限');
@@ -95,45 +94,78 @@ window.CloudAccount = (() => {
     busy = false;
     show('compare');
   }
+  const summary = () => account.accountId ? status() : '未登录';
   function paint() {
-    const signed = !!account.accountId;
-    entry.innerHTML = '<i aria-hidden="true"></i><span class="lbl"><strong></strong><small></small></span>';
-    entry.querySelector('i').textContent = signed ? Array.from(name())[0] : '＋';
-    if (!signed) entry.querySelector('i').innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></svg>';
-    const photo=signed && account.image;
-    if (photo) {
-      const img=document.createElement('img');
-      img.alt=''; img.onerror=()=>img.remove(); img.src=photo;
-      entry.querySelector('i').append(img);
-    }
-    entry.querySelector('strong').textContent = signed ? name() : '登录或注册';
-    entry.querySelector('small').textContent = signed ? status() : '本机资料';
-    entry.title = signed ? name()+' · '+status() : '登录或注册';
-    entry.setAttribute('aria-label',entry.title);
+    document.querySelectorAll('[data-cloud-status]').forEach(el=>el.textContent=summary());
+    SparkProfile.rail(entry,account);
+    updateSyncTasks(account);
   }
+  const localKey=id=>'sk.local-avatar.'+id;
+  let readVersion=0;
   async function refresh() {
+    const version=++readVersion;
     const session = await api('/session');
+    if(version!==readVersion)return;
     if (account.accountId !== undefined && session.accountId !== account.accountId) {
       if (desktop) Light.clearImages?.();
-      if (dialog.open) throw new Error('账户已切换，请先保留草稿。');
+      account={};paint();document.querySelector('#sk-profile').close();
       return location.reload();
     }
-    session.image=session.digest?'/api/v1/cloud/assets/'+session.digest+'?accountId='+encodeURIComponent(session.accountId):'';
+    session.image='';
+    if(session.accountId&&!session.enabled){
+      try{session.image=localStorage.getItem(localKey(session.accountId))||''}catch{}
+    }else if(session.accountId&&session.digest){
+      const previous=session.accountId===account.accountId?account.image:'';
+      if(previous&&account.digest===session.digest&&!account.photoUnavailable)session.image=previous;
+      else try{
+        // Retain decoded bytes for this session. A failed replacement must not
+        // invalidate the previous avatar or send another request on each paint.
+        const url='/api/v1/cloud/assets/'+session.digest+'?accountId='+encodeURIComponent(session.accountId);
+        const response=await fetch(url,{headers:{'X-SparKeeps-Profile':desktopProfile}});
+        if(!response.ok)throw Error();
+        const blob=await response.blob();
+        if(blob.type!=='image/webp'||blob.size>98304)throw Error();
+        const image=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;
+          reader.readAsDataURL(blob);
+        });
+        const img=new Image();img.src=image;await img.decode();session.image=image;
+      }catch{
+        session.photoUnavailable=true;
+        session.image=previous;
+      }
+      if(version!==readVersion)return;
+    }
     account = session;
     SparkProfile.paint(account);
     paint();
   }
   const desktop = true;
   const afterLogin='lgk-import-check';
+  const purchaseReturn='lgk-pro-return';
+  let purchaseSource=null;
+  function loginForPurchase(source) {
+    purchaseSource=source;
+    show('login');
+  }
+  async function refreshMembership(id) {
+    if(!id||account.accountId!==id||!account.enabled)throw new Error('请先核对同步账户。');
+    const me=await api('/me');
+    if(me.accountId!==id)throw new Error('账户已切换，请重新打开个人资料。');
+    await refresh();
+    if(account.accountId!==id||!account.enabled)throw new Error('账户已切换，请重新打开个人资料。');
+    return account;
+  }
   function close() {
     if (busy || !dialog.open) return;
+    purchaseSource=null;
     const id = ++revision;
     dialog.classList.remove('visible');
     const finish = () => {
       if (id !== revision) return;
       dialog.close();
       dialog.replaceChildren();
-      entry.focus({preventScroll:true});
+      (document.querySelector('#early-support[open] [data-pro=login]')||document.querySelector('#sk-profile[open] .acPrimary')||entry).focus({preventScroll:true});
     };
     if (motion.matches) finish();
     else setTimeout(finish,190);
@@ -152,13 +184,16 @@ window.CloudAccount = (() => {
       if (route.name === 'overview') refreshOverview(true);
     };
   }
-  function openProfile(){
+  function openProfile(settings=false){
+    const trigger=document.activeElement;
     const id=account.accountId;
     const send=(path,data={})=>api(path,{...data,accountId:id});
     return SparkProfile.open({
       boundary:'编辑会立即保存在本机。网页和其他设备会在同步后看到修改。',
+      present: p=>CloudUI.present(p,settings,show,status),
       read:async()=>{await refresh();return account},
       edit:data=>send('/profile',data),toggle:(enabled,time)=>send('/automatic',time===undefined?{enabled}:{enabled,time}),
+      retryImages:runId=>send('/assets/retry?runId='+encodeURIComponent(runId),{confirm:true}),
       progress:()=>api('/progress'),
       sync:runId=>send('/sync'+(runId?'?runId='+encodeURIComponent(runId):'')),
       decide:(version,choice)=>send('/history/resolve',{version,choice,confirm:true}),
@@ -194,7 +229,7 @@ window.CloudAccount = (() => {
         }
         Light.clearImages?.();location.reload()
       }
-    },entry)
+    },trigger)
   }
   function show(next) {
     if (busy) return;
@@ -223,7 +258,7 @@ window.CloudAccount = (() => {
       content = '<div id="cloud-review"></div>'+button('profile','返回个人资料');
     } else {
       content = (mode === 'renew' ? '<p>'+membership+'。按年手动续费，到期不自动扣款。暂未开放支付。</p>' :
-        '<p>同步异常时，请先检查网络连接，再点「立即同步」。反馈时请附上操作步骤和错误提示，隐去私人资料。</p>'+button('support','打开支持与更新'))+button('profile','返回个人资料');
+        '<p>同步异常时，请先检查网络连接，再点「立即同步」。反馈时请附上操作步骤和错误提示，隐去私人资料。</p>'+button('support','打开更新与新功能'))+button('profile','返回个人资料');
     }
     dialog.innerHTML = '<form><header><h2 id="cloud-title">'+titles[mode]+'</h2><button type="button" aria-label="关闭" data-go="close">×</button></header>'+content+'<p role="alert"></p></form>';
     if (mode==='compare') renderConflict();
@@ -281,7 +316,12 @@ window.CloudAccount = (() => {
               '本机已退出，未能确认云端会话已撤销。' : '云端已退出，登录信息未完全清除。');
           }
           if (desktop && authResult?.accountId && action!=='logout') {
-            try { sessionStorage.setItem(afterLogin,authResult.accountId); } catch { /* Profile also has a manual entry. */ }
+            try {
+              sessionStorage.setItem(afterLogin,authResult.accountId);
+              if(purchaseSource && (mode==='login'||mode==='register')){
+                sessionStorage.setItem(purchaseReturn,JSON.stringify({accountId:authResult.accountId,source:purchaseSource}));
+              } else sessionStorage.removeItem(purchaseReturn);
+            } catch { /* Profile also has a manual entry. */ }
           }
           reloading = true;
           if (desktop) Light.clearImages?.();
@@ -308,7 +348,10 @@ window.CloudAccount = (() => {
     }
   }
   dialog.oncancel = event => { event.preventDefault(); close(); };
-  dialog.onkeydown = event => event.stopPropagation();
+  dialog.onkeydown = event => {
+    event.stopPropagation();
+    if (event.key === 'Escape') { event.preventDefault(); close(); }
+  };
   dialog.onclick = event => {
     const action = event.target.closest('[data-go]')?.dataset.go;
     if (action) act(action);
@@ -316,15 +359,28 @@ window.CloudAccount = (() => {
   };
   dialog.onsubmit = event => { event.preventDefault(); act('submit'); };
   setInterval(() => {
-    if (entry?.isConnected && account.accountId && !busy &&  !document.hidden) {
+    if (entry?.isConnected && account.accountId && !busy && !document.hidden) {
       refresh().catch(() => { account.offline = true; paint(); });
     }
   }, 5000);
-  return {profileId: () => account.enabled ? account.accountId : null, mount() {
+  async function open(settings=false) {
+    try {
+      await refresh();
+      if (account.enabled && account.accountId) return await openProfile(settings);
+      CloudUI.local(account,settings,show,async (id,data)=>{
+        const current=await api('/session');
+        if(current.accountId!==id||account.accountId!==id||current.enabled)throw Error('账户已变化，请重新打开个人资料');
+        const image='data:image/webp;base64,'+data;
+        localStorage.setItem(localKey(id),image);
+        account.image=image;paint();
+      });
+    } catch { toast('本机同步服务不可用，请稍后重试'); }
+  }
+  return {open,loginForPurchase,refreshMembership,status:summary,profileId: () => account.enabled ? account.accountId : null, mount() {
     api = ((path,body)=>request('/cloud'+path,body===undefined?'GET':'POST',body));
     entry = document.getElementById('cloud-entry');
-    entry.onclick = () => show(account.accountId?'profile':'login');
-    entry.setAttribute('aria-controls',dialog.id);
+    entry.onclick = () => account.accountId?open():show('login');
+    entry.setAttribute('aria-controls','sk-profile');
     paint();
     const warning=sessionStorage.getItem('cloud-logout-warning');
     if (warning) { sessionStorage.removeItem('cloud-logout-warning'); toast(warning); }
@@ -332,7 +388,19 @@ window.CloudAccount = (() => {
       if (!desktop || !account.accountId || dialog.open) return;
       const expected=sessionStorage.getItem(afterLogin);
       sessionStorage.removeItem(afterLogin);
-      if (expected===account.accountId && !account.enabled) return show('enable');
+      const saved=sessionStorage.getItem(purchaseReturn);
+      sessionStorage.removeItem(purchaseReturn);
+      if(expected!==account.accountId)return;
+      if(saved){
+        let intent;
+        try { intent=JSON.parse(saved); } catch { /* Invalid navigation state is ignored. */ }
+        if(intent?.accountId===expected && ['profile','cloud','settings'].includes(intent.source)){
+          return open(intent.source==='settings'?true:intent.source==='cloud'?'cloud':false).then(()=>{
+            if(account.accountId===expected)CloudUI.resumePurchase(account);
+          });
+        }
+      }
+      if(!account.enabled)return show('enable');
     }).catch(()=>{entry.title='本机同步服务不可用'});
   }};
 })();

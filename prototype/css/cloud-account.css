@@ -4,8 +4,7 @@
 }
 .rail button#cloud-entry:hover {background:var(--surface-2)}
 #cloud-entry i {flex:none;width:30px;height:30px;display:grid;place-items:center;background:var(--hairline);border-radius:50%;font:500 16px var(--sans)}
-#cloud-entry strong,#cloud-entry small {display:block;overflow:hidden;text-overflow:ellipsis;font-weight:500}
-#cloud-entry small {font-size:12px;color:var(--text-2);margin-top:2px}
+#cloud-entry strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}
 #cloud-account {
   width:400px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:0;margin:auto;
   border:1px solid var(--hairline);border-radius:20px;background:var(--surface-1);color:var(--text-1);
@@ -83,3 +82,43 @@
 #cloud-account section,#cloud-account footer,#cloud-review div {flex-wrap:wrap}
 
 #cloud-account section > span > small {display:block;margin-top:2px}
+
+/* Subscription list update status */
+.local-person:has(.creator-signal) { gap:3px }
+.local-person:has(.creator-signal) a { padding-right:4px }
+button.creator-signal {
+  position:relative; display:grid; place-items:center; flex:none;
+  width:32px; height:32px; border:none; padding:0; background:transparent;
+  border-radius:50%; cursor:pointer; color:#006fe3; transition:color 220ms ease, background-color 140ms ease;
+}
+[data-theme=dark] button.creator-signal { color:#55adff }
+button.creator-signal[data-paused=true] { color:#737982 }
+[data-theme=dark] button.creator-signal[data-paused=true] { color:#a4aab4 }
+button.creator-signal:is(:hover,:focus-visible) { background:color-mix(in srgb,currentColor 11%,transparent) }
+button.creator-signal:focus-visible { outline:2px solid currentColor; outline-offset:-1px }
+.creator-signal::before {
+  content:attr(data-action); position:absolute; right:36px; z-index:3; pointer-events:none;
+  white-space:nowrap; padding:4px 8px; font:12px/18px system-ui;
+  color:white; background:#303239; border-radius:7px; opacity:0; transition:opacity 100ms;
+}
+.creator-signal:is(:hover,:focus-visible)::before { opacity:1; transition-delay:300ms }
+.creator-signal svg { width:18px; height:18px; transition:transform 150ms ease-out }
+.creator-signal:active svg { transform:scale(.86); transition-duration:65ms }
+.creator-signal :where(circle,g,path.slash) {
+  transform-origin:9px 9px; transition:transform 190ms cubic-bezier(.2,.7,.25,1), opacity 190ms;
+}
+.creator-signal .inner { transition-delay:70ms }
+.creator-signal .outer { transition-delay:160ms }
+.creator-signal .slash { opacity:0; transform:scale(.35); transition-duration:100ms }
+.creator-signal[data-paused=true] g { transform:scale(.88); opacity:.52; transition-duration:145ms }
+.creator-signal[data-paused=true] .outer { transition-delay:0ms }
+.creator-signal[data-paused=true] .inner { transition-delay:45ms }
+.creator-signal[data-paused=true] circle { opacity:.38; transform:scale(.72); transition-delay:60ms }
+.creator-signal[data-paused=true] .slash { opacity:1; transform:none; transition-delay:150ms }
+@keyframes signalSweep { 0%,100% {opacity:1} 25% {opacity:.28} 65% {opacity:1} }
+.creator-signal.checking g path { animation:signalSweep 560ms ease-in-out 350ms 2 }
+.creator-signal.checking .outer path { animation-delay:490ms }
+@media (prefers-reduced-motion:reduce) {
+  button.creator-signal, .creator-signal::before, button.creator-signal * { transition:none!important; animation:none!important }
+  button.creator-signal:active svg { transform:none }
+}
